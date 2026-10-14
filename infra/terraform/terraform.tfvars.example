@@ -1,0 +1,36 @@
+# Copy to terraform.tfvars (gitignored) and fill in. Values with defaults are shown commented out.
+
+# --- required: deployment identity and network ---
+environment        = "prod"                       # names every resource: exiwave-prod-*
+vpc_id             = "vpc-xxxxxxxx"               # an existing VPC
+public_subnet_ids  = ["subnet-aaa", "subnet-bbb"] # ALB lives here (2+ AZs, public)
+private_subnet_ids = ["subnet-ccc", "subnet-ddd"] # ECS tasks, RDS, Redis (2+ AZs, private)
+
+# --- required: the container image to run ---
+# On the very first apply this image does not exist yet (the ECR repo is created by this stack).
+# See docs/DEPLOYMENT.md for the apply -> push -> apply order. The value is <ecr_repo_url>:<tag>.
+image = "0000.dkr.ecr.ap-south-1.amazonaws.com/exiwave/backend:REPLACE_WITH_SHA"
+
+# --- HTTPS: pick ONE of the two ---
+# A) Let Terraform manage the certificate and DNS (needs a Route 53 hosted zone for the domain):
+domain_name   = "exiwave.com"
+# api_subdomain = "api"            # -> api.exiwave.com
+# B) OR bring your own ACM certificate (in ap-south-1) and manage DNS yourself; leave domain_name = "":
+# certificate_arn = "arn:aws:acm:ap-south-1:0000:certificate/xxxx"
+
+# --- CORS / WebSocket origins the apps present (comma-separated) ---
+allowed_origins = "https://app.exiwave.com"
+
+# --- optional overrides (defaults shown) ---
+# region               = "ap-south-1"
+# desired_count        = 2
+# min_count            = 2
+# max_count            = 10
+# task_cpu             = 1024
+# task_memory          = 2048
+# db_instance_class    = "db.t4g.medium"
+# db_allocated_storage = 50
+# db_multi_az          = true
+# redis_node_type      = "cache.t4g.small"
+# alarm_sns_topic_arn  = "arn:aws:sns:ap-south-1:0000:exiwave-alarms"
+# monthly_budget_usd   = 500

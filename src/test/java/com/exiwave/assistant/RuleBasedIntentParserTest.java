@@ -27,8 +27,42 @@ class RuleBasedIntentParserTest {
     }
 
     @Test
+    void callMediaDefaultsToAudioUnlessVideoRequested() {
+        assertThat(p.parse("call Bob", List.of()).slot("media")).isEqualTo("AUDIO");       // no media → AUDIO
+        assertThat(p.parse("call Bob on video", List.of()).slot("media")).isEqualTo("VIDEO");
+        assertThat(p.parse("call Bob on audio", List.of()).slot("media")).isEqualTo("AUDIO");
+        assertThat(p.parse("facetime Alice", List.of()).slot("media")).isEqualTo("VIDEO"); // video-call pattern
+    }
+
+    @Test
+    void shoppingListNameIsOptional() {
+        Intent named = p.parse("add apples to my grocery list", List.of());
+        assertThat(named.type()).isEqualTo(Intent.Type.ADD_SHOPPING_ITEM);
+        assertThat(named.slot("item")).isEqualTo("apples");
+        assertThat(named.slot("list")).isEqualTo("grocery");
+        Intent unnamed = p.parse("add eggs to my list", List.of());
+        assertThat(unnamed.slot("item")).isEqualTo("eggs");
+        assertThat(unnamed.slot("list")).isNull();                                         // no named list
+    }
+
+    @Test
+    void reminderTaskVariants() {
+        Intent taskFirst = p.parse("remind me to buy milk at 5pm", List.of());
+        assertThat(taskFirst.slot("task")).isEqualTo("buy milk");
+        assertThat(taskFirst.slot("when")).isEqualTo("at 5pm");
+        Intent noTask = p.parse("remind me at 6 pm", List.of());
+        assertThat(noTask.slot("task")).isEqualTo("Reminder");                             // default when no task given
+        assertThat(noTask.slot("when")).isEqualTo("at 6 pm");
+    }
+
+    @Test
     void everythingElseIsUnsupported() {
         assertThat(p.parse("transfer 500 rupees to Bob", List.of()).type()).isEqualTo(Intent.Type.UNSUPPORTED);
         assertThat(p.parse("delete all my messages", List.of()).type()).isEqualTo(Intent.Type.UNSUPPORTED);
+    }
+
+    @Test
+    void parserNameIsRules() {
+        assertThat(p.name()).isEqualTo("rules");
     }
 }

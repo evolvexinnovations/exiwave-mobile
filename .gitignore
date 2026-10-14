@@ -10,3 +10,7 @@ target/
 infra/terraform/.terraform/
 infra/terraform/*.tfstate*
 infra/terraform/*.tfvars
+dump.rdb
+
+.env.rds
+.env.local

@@ -130,6 +130,12 @@ resource "aws_security_group" "alb" {
     protocol = "tcp"
     cidr_blocks = ["0.0.0.0/0"]
   }
+  ingress {
+    from_port = 80
+    to_port = 80
+    protocol = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
   egress {
     from_port = 0
     to_port = 0
@@ -169,10 +175,25 @@ resource "aws_lb_listener" "https" {
   port              = 443
   protocol          = "HTTPS"
   ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
-  certificate_arn   = var.certificate_arn
+  certificate_arn   = local.https_certificate_arn
   default_action {
     type = "forward"
     target_group_arn = aws_lb_target_group.app.arn
+  }
+}
+
+# Port 80 exists only to redirect to 443; no plaintext traffic is ever served.
+resource "aws_lb_listener" "http_redirect" {
+  load_balancer_arn = aws_lb.public.arn
+  port              = 80
+  protocol          = "HTTP"
+  default_action {
+    type = "redirect"
+    redirect {
+      port        = "443"
+      protocol    = "HTTPS"
+      status_code = "HTTP_301"
+    }
   }
 }
 
@@ -417,6 +438,10 @@ resource "aws_budgets_budget" "monthly" {
 }
 
 output "alb_dns_name" { value = aws_lb.public.dns_name }
+output "api_url" {
+  description = "Public HTTPS base URL for the backend API."
+  value       = local.manage_dns ? "https://${local.api_fqdn}" : "https://${aws_lb.public.dns_name}"
+}
 output "ecr_repository_url" { value = aws_ecr_repository.backend.repository_url }
 output "ecs_cluster" { value = aws_ecs_cluster.main.name }
 output "ecs_service" { value = aws_ecs_service.app.name }

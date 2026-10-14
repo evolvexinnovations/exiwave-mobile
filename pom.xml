@@ -194,6 +194,47 @@
           </execution>
         </executions>
       </plugin>
+      <!-- Mutation testing (PITest): run with `mvn -Pmutation test` -->
+      <plugin>
+        <groupId>org.pitest</groupId>
+        <artifactId>pitest-maven</artifactId>
+        <version>1.17.4</version>
+        <dependencies>
+          <dependency>
+            <groupId>org.pitest</groupId>
+            <artifactId>pitest-junit5-plugin</artifactId>
+            <version>1.2.1</version>
+          </dependency>
+        </dependencies>
+        <configuration>
+          <targetClasses>
+            <param>com.exiwave.privacy.PolicyEvaluator</param>
+            <param>com.exiwave.messaging.MessageDelivery</param>
+            <param>com.exiwave.assistant.TimeExpressionParser</param>
+            <param>com.exiwave.assistant.RuleBasedIntentParser</param>
+            <param>com.exiwave.payments.UpiService</param>
+            <param>com.exiwave.common.crypto.Hashing</param>
+            <param>com.exiwave.common.security.JwtService</param>
+          </targetClasses>
+          <targetTests>
+            <param>com.exiwave.privacy.PolicyEvaluatorTest</param>
+            <param>com.exiwave.messaging.MessageDeliveryTest</param>
+            <param>com.exiwave.assistant.TimeExpressionParserTest</param>
+            <param>com.exiwave.assistant.RuleBasedIntentParserTest</param>
+            <param>com.exiwave.payments.UpiServiceTest</param>
+            <param>com.exiwave.identity.JwtServiceTest</param>
+            <param>com.exiwave.common.crypto.HashingTest</param>
+          </targetTests>
+          <outputFormats>
+            <param>HTML</param>
+            <param>XML</param>
+          </outputFormats>
+          <timestampedReports>false</timestampedReports>
+          <mutators>
+            <mutator>STRONGER</mutator>
+          </mutators>
+        </configuration>
+      </plugin>
       <!-- Dependency vulnerability check (needs network to the NVD; run in CI) -->
       <plugin>
         <groupId>org.owasp</groupId>

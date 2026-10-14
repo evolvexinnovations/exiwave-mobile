@@ -174,7 +174,9 @@ class PolicyEvaluatorTest {
     void doNotDisturbRejectsCallsAndSilencesMessages() {
         Instant now = Instant.parse("2026-10-14T10:00:00Z");
         var p = new PolicySnapshot(ME, 1, BasePolicy.EVERYONE, BasePolicy.EVERYONE, "ALLOW", false, false, false, null, null, true, now.plusSeconds(600), "UTC", true, List.of(), List.of(), List.of());
-        assertThat(PolicyEvaluator.evaluate(p, SENDER, CONTACT, Channel.CALL, now).reason()).isEqualTo(Decision.Reason.DO_NOT_DISTURB);
+        var callDnd = PolicyEvaluator.evaluate(p, SENDER, CONTACT, Channel.CALL, now);
+        assertThat(callDnd.reason()).isEqualTo(Decision.Reason.DO_NOT_DISTURB);
+        assertThat(callDnd.authorized()).isFalse();   // CALL under DND is a hard deny, not a silent allow
         var m = PolicyEvaluator.evaluate(p, SENDER, CONTACT, Channel.MESSAGE, now);
         assertThat(m.authorized()).isTrue();
         assertThat(m.notifyAllowed()).isFalse();
@@ -194,5 +196,88 @@ class PolicyEvaluatorTest {
         assertThat(PolicyEvaluator.inWindow(LocalTime.of(6, 59), LocalTime.of(22, 0), LocalTime.of(7, 0))).isTrue();
         assertThat(PolicyEvaluator.inWindow(LocalTime.of(7, 0), LocalTime.of(22, 0), LocalTime.of(7, 0))).isFalse();
         assertThat(PolicyEvaluator.inWindow(LocalTime.of(12, 0), LocalTime.of(9, 0), LocalTime.of(9, 0))).isTrue();
+        // start < end (daytime window): inclusive start, exclusive end
+        assertThat(PolicyEvaluator.inWindow(LocalTime.of(9, 0), LocalTime.of(9, 0), LocalTime.of(17, 0))).isTrue();
+        assertThat(PolicyEvaluator.inWindow(LocalTime.of(8, 59), LocalTime.of(9, 0), LocalTime.of(17, 0))).isFalse();
+        assertThat(PolicyEvaluator.inWindow(LocalTime.of(17, 0), LocalTime.of(9, 0), LocalTime.of(17, 0))).isFalse();
+        // overnight: before the end is inside
+        assertThat(PolicyEvaluator.inWindow(LocalTime.of(2, 0), LocalTime.of(22, 0), LocalTime.of(7, 0))).isTrue();
+        assertThat(PolicyEvaluator.inWindow(LocalTime.of(21, 0), LocalTime.of(22, 0), LocalTime.of(7, 0))).isFalse();
+    }
+
+    @Test
+    void explicitAllowRuleOpensRestrictiveBasePolicies() {
+        // CONTACTS_ONLY: a stranger with an explicit allow rule gets through.
+        var allowCall = new PolicySnapshot.PersonRule(SENDER, Channel.CALL, true, false, false);
+        var contacts = with(base(BasePolicy.CONTACTS_ONLY, BasePolicy.EVERYONE), List.of(allowCall), List.of(), List.of(), false, false);
+        assertThat(PolicyEvaluator.evaluate(contacts, SENDER, STRANGER, Channel.CALL, Instant.now()).authorized()).isTrue();
+        // EVERYONE + unknownContactMode REJECT: a stranger with an explicit MESSAGE allow rule gets through.
+        var allowMsg = new PolicySnapshot.PersonRule(SENDER, Channel.MESSAGE, true, false, false);
+        var rejectUnknown = new PolicySnapshot(ME, 1, BasePolicy.EVERYONE, BasePolicy.EVERYONE, "REJECT", false, false,
+                false, null, null, false, null, "UTC", true, List.of(allowMsg), List.of(), List.of());
+        assertThat(PolicyEvaluator.evaluate(rejectUnknown, SENDER, STRANGER, Channel.MESSAGE, Instant.now()).authorized()).isTrue();
+    }
+
+    @Test
+    void dndBypassLetsVipCallsThrough() {
+        Instant now = Instant.parse("2026-10-14T10:00:00Z");
+        var vipRule = new PolicySnapshot.PersonRule(SENDER, Channel.CALL, true, false, true); // bypassQuietHours
+        var p = new PolicySnapshot(ME, 1, BasePolicy.EVERYONE, BasePolicy.EVERYONE, "ALLOW", false, false, false, null, null,
+                true, now.plusSeconds(600), "UTC", true, List.of(vipRule), List.of(), List.of());
+        assertThat(PolicyEvaluator.evaluate(p, SENDER, CONTACT, Channel.CALL, now).authorized()).isTrue();      // bypass beats DND
+        // A different (non-VIP) caller is still rejected by DND.
+        assertThat(PolicyEvaluator.evaluate(p, UUID.randomUUID(), CONTACT, Channel.CALL, now).reason()).isEqualTo(Decision.Reason.DO_NOT_DISTURB);
+    }
+
+    @Test
+    void openOverrideSuspendsScheduleWindow() {
+        Instant now = at("2026-10-14T23:00:00", "Asia/Kolkata"); // Wednesday night, outside a 09-17 window
+        var w = new PolicySnapshot.ScheduleWindow(Channel.CALL, 3, LocalTime.of(9, 0), LocalTime.of(17, 0));
+        var open = new PolicySnapshot.TemporaryOverride(UUID.randomUUID(), Channel.CALL, "OPEN", now.plusSeconds(3600));
+        var opened = with(base(BasePolicy.EVERYONE, BasePolicy.EVERYONE), List.of(), List.of(w), List.of(open), true, false);
+        assertThat(PolicyEvaluator.evaluate(opened, SENDER, CONTACT, Channel.CALL, now).authorized()).isTrue();
+        // Without the OPEN override the same instant is outside the schedule.
+        var closedSched = with(base(BasePolicy.EVERYONE, BasePolicy.EVERYONE), List.of(), List.of(w), List.of(), true, false);
+        assertThat(PolicyEvaluator.evaluate(closedSched, SENDER, CONTACT, Channel.CALL, now).reason()).isEqualTo(Decision.Reason.OUTSIDE_SCHEDULE);
+    }
+
+    @Test
+    void notifyNowAppliesDndQuietHoursAndBypass() {
+        Instant day = at("2026-10-14T12:00:00", "Asia/Kolkata");
+        Instant night = at("2026-10-14T23:30:00", "Asia/Kolkata");
+        // Plain: nothing suppresses notifications.
+        var plain = base(BasePolicy.EVERYONE, BasePolicy.EVERYONE);
+        assertThat(PolicyEvaluator.notifyNow(plain, SENDER, day)).isTrue();
+        // Quiet hours 22:00-07:00: suppressed at night, allowed by day.
+        var quiet = new PolicySnapshot(ME, 1, BasePolicy.EVERYONE, BasePolicy.EVERYONE, "ALLOW", false, false, true,
+                LocalTime.of(22, 0), LocalTime.of(7, 0), false, null, "Asia/Kolkata", true, List.of(), List.of(), List.of());
+        assertThat(PolicyEvaluator.notifyNow(quiet, SENDER, night)).isFalse();
+        assertThat(PolicyEvaluator.notifyNow(quiet, SENDER, day)).isTrue();
+        // A bypassQuietHours rule wins even during quiet hours (and even if DND were on).
+        var vip = new PolicySnapshot.PersonRule(SENDER, Channel.MESSAGE, true, false, true);
+        var quietVip = with(quiet, List.of(vip), List.of(), List.of(), false, false);
+        assertThat(PolicyEvaluator.notifyNow(quietVip, SENDER, night)).isTrue();
+        assertThat(PolicyEvaluator.notifyNow(quietVip, UUID.randomUUID(), night)).isFalse(); // non-VIP still suppressed
+        // DND with no expiry suppresses; an expired DND does not.
+        var dndForever = new PolicySnapshot(ME, 1, BasePolicy.EVERYONE, BasePolicy.EVERYONE, "ALLOW", false, false, false,
+                null, null, true, null, "UTC", true, List.of(), List.of(), List.of());
+        assertThat(PolicyEvaluator.notifyNow(dndForever, SENDER, day)).isFalse();
+    }
+
+    @Test
+    void scheduleIgnoresWindowsForOtherChannel() {
+        // A MESSAGE window must not satisfy a CALL schedule check, and vice versa.
+        var msgWindow = new PolicySnapshot.ScheduleWindow(Channel.MESSAGE, 3, LocalTime.of(0, 0), LocalTime.of(23, 59));
+        var p = with(base(BasePolicy.EVERYONE, BasePolicy.EVERYONE), List.of(), List.of(msgWindow), List.of(), true, false);
+        // Wednesday noon: the only window is for MESSAGE, so CALL is outside its (empty) schedule.
+        assertThat(PolicyEvaluator.evaluate(p, SENDER, CONTACT, Channel.CALL, at("2026-10-14T12:00:00", "Asia/Kolkata")).reason())
+                .isEqualTo(Decision.Reason.OUTSIDE_SCHEDULE);
+    }
+
+    @Test
+    void zoneFallsBackToUtcOnBadInput() {
+        assertThat(PolicyEvaluator.zone("Asia/Kolkata")).isEqualTo(ZoneId.of("Asia/Kolkata"));
+        assertThat(PolicyEvaluator.zone(null)).isEqualTo(ZoneId.of("UTC"));     // null → explicit UTC region
+        assertThat(PolicyEvaluator.zone("Not/AZone")).isEqualTo(ZoneOffset.UTC); // invalid → UTC offset fallback
     }
 }
