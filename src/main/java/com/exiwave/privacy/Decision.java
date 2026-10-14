@@ -6,7 +6,7 @@ package com.exiwave.privacy;
  * now), and the {@code reason} for the dominant rule. Deliverability for messages equals
  * {@code authorized}; the message is queued even when {@code notify} is false.
  */
-public record Decision(boolean authorized, boolean notify, Reason reason, long policyVersion) {
+public record Decision(boolean authorized, boolean notifyAllowed, Reason reason, long policyVersion) {
     public enum Reason {
         ALLOWED,
         BLOCKED_BY_RECIPIENT,

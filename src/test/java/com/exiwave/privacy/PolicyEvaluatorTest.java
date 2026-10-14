@@ -158,16 +158,16 @@ class PolicyEvaluatorTest {
         var p = new PolicySnapshot(ME, 1, BasePolicy.EVERYONE, BasePolicy.EVERYONE, "ALLOW", false, false, true, LocalTime.of(22, 0), LocalTime.of(7, 0), false, null, "Asia/Kolkata", true, List.of(), List.of(), List.of());
         var d = PolicyEvaluator.evaluate(p, SENDER, CONTACT, Channel.MESSAGE, at("2026-10-14T23:30:00", "Asia/Kolkata"));
         assertThat(d.authorized()).isTrue();
-        assertThat(d.notify()).isFalse();
+        assertThat(d.notifyAllowed()).isFalse();
         assertThat(d.reason()).isEqualTo(Decision.Reason.QUIET_HOURS);
         var day = PolicyEvaluator.evaluate(p, SENDER, CONTACT, Channel.MESSAGE, at("2026-10-14T12:00:00", "Asia/Kolkata"));
-        assertThat(day.notify()).isTrue();
+        assertThat(day.notifyAllowed()).isTrue();
         var call = PolicyEvaluator.evaluate(p, SENDER, CONTACT, Channel.CALL, at("2026-10-14T06:59:00", "Asia/Kolkata"));
         assertThat(call.authorized()).isTrue();
-        assertThat(call.notify()).isFalse();
+        assertThat(call.notifyAllowed()).isFalse();
         // bypass quiet hours
         var vip = with(p, List.of(new PolicySnapshot.PersonRule(SENDER, Channel.MESSAGE, true, false, true)), List.of(), List.of(), false, false);
-        assertThat(PolicyEvaluator.evaluate(vip, SENDER, CONTACT, Channel.MESSAGE, at("2026-10-14T23:30:00", "Asia/Kolkata")).notify()).isTrue();
+        assertThat(PolicyEvaluator.evaluate(vip, SENDER, CONTACT, Channel.MESSAGE, at("2026-10-14T23:30:00", "Asia/Kolkata")).notifyAllowed()).isTrue();
     }
 
     @Test
@@ -177,7 +177,7 @@ class PolicyEvaluatorTest {
         assertThat(PolicyEvaluator.evaluate(p, SENDER, CONTACT, Channel.CALL, now).reason()).isEqualTo(Decision.Reason.DO_NOT_DISTURB);
         var m = PolicyEvaluator.evaluate(p, SENDER, CONTACT, Channel.MESSAGE, now);
         assertThat(m.authorized()).isTrue();
-        assertThat(m.notify()).isFalse();
+        assertThat(m.notifyAllowed()).isFalse();
         assertThat(PolicyEvaluator.evaluate(p, SENDER, CONTACT, Channel.CALL, now.plusSeconds(601)).authorized()).isTrue();
         assertThat(PolicyEvaluator.notifyNow(p, SENDER, now)).isFalse();
         assertThat(PolicyEvaluator.notifyNow(p, SENDER, now.plusSeconds(601))).isTrue();

@@ -88,7 +88,7 @@ public class CallService implements AccountDataEraser {
         for (Device d : devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(req.calleeId())) {
             events.publishEvent(new DomainEvents.RealtimeFrame(req.calleeId(), d.getId(), "call.incoming", data));
         }
-        if (decision.notify()) {
+        if (decision.notifyAllowed()) {
             events.publishEvent(new DomainEvents.PushRequested(req.calleeId(), null, "call.incoming", "call:" + call.getId() + ":incoming",
                     data, true, false));
         }

@@ -35,7 +35,19 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     @Override
     public void registerStompEndpoints(StompEndpointRegistry registry) {
+        registry.setErrorHandler(new RootCauseStompErrorHandler());
         registry.addEndpoint("/ws").setAllowedOrigins(props.security().allowedOrigins().toArray(String[]::new));
+    }
+
+    /** ERROR frames carry our user-safe reason (e.g. "Your session is no longer valid.") instead of the channel wrapper text. */
+    static final class RootCauseStompErrorHandler extends org.springframework.web.socket.messaging.StompSubProtocolErrorHandler {
+        @Override
+        public org.springframework.messaging.Message<byte[]> handleClientMessageProcessingError(
+                org.springframework.messaging.Message<byte[]> clientMessage, Throwable ex) {
+            Throwable root = ex;
+            while (root.getCause() != null && root.getCause() != root) root = root.getCause();
+            return super.handleClientMessageProcessingError(clientMessage, new IllegalStateException(root.getMessage(), ex));
+        }
     }
 
     @Override

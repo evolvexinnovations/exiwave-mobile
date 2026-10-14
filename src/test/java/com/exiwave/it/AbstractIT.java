@@ -34,6 +34,8 @@ public abstract class AbstractIT {
     private static PostgreSQLContainer<?> postgres;
     private static GenericContainer<?> redis;
     private static final AtomicInteger PHONE = new AtomicInteger(1000);
+    /** Per-JVM random block so re-runs against a persistent database never reuse an account. */
+    private static final int RUN = (int) (Math.random() * 9000) + 1000;
 
     @Autowired protected MockMvc mvc;
     @Autowired protected ObjectMapper json;
@@ -71,37 +73,45 @@ public abstract class AbstractIT {
     public record Session(UUID userId, UUID deviceId, String token, String refreshToken, String phone) {}
 
     protected Session signUp() throws Exception {
-        String phone = "+9198765" + String.format("%05d", PHONE.incrementAndGet());
+        String phone = "+919" + RUN + String.format("%05d", PHONE.incrementAndGet());
         return signIn(phone, null);
     }
 
     protected Session signIn(String phone, UUID deviceId) throws Exception {
-        post("/api/v1/auth/otp/request", null, Map.of("phoneNumber", phone)).andExpect(status(200));
+        // Each sign-in comes from its own client address so the per-IP OTP limits (shared Redis) don't collide across tests.
+        String ip = "10." + (PHONE.get() % 200 + 1) + "." + ((PHONE.get() / 200) % 250 + 1) + "." + (int) (Math.random() * 250 + 1);
+        mvc.perform(post("/api/v1/auth/otp/request").with(r -> { r.setRemoteAddr(ip); return r; })
+                .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(Map.of("phoneNumber", phone)))).andExpect(status(200));
         Map<String, Object> body = new java.util.HashMap<>(Map.of("phoneNumber", phone, "code", "123456",
                 "device", Map.of("name", "Pixel", "platform", "ANDROID", "appVersion", "1.0.0")));
         if (deviceId != null) body.put("deviceId", deviceId.toString());
-        JsonNode d = data(post("/api/v1/auth/otp/verify", null, body).andExpect(status(200)).andReturn());
+        JsonNode d = data(mvc.perform(post("/api/v1/auth/otp/verify").with(r -> { r.setRemoteAddr(ip); return r; })
+                .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(body))).andExpect(status(200)).andReturn());
         return new Session(UUID.fromString(d.get("userId").asText()), UUID.fromString(d.get("deviceId").asText()), d.get("token").asText(),
                 d.get("refreshToken").asText(), phone);
     }
 
-    protected org.springframework.test.web.servlet.ResultActions post(String path, Session as, Object body) throws Exception {
+    protected org.springframework.test.web.servlet.ResultActions postJson(String path, Session as, Object body) throws Exception {
         return mvc.perform(auth(post(path), as).contentType(MediaType.APPLICATION_JSON).content(body == null ? "{}" : json.writeValueAsString(body)));
     }
 
-    protected org.springframework.test.web.servlet.ResultActions put(String path, Session as, Object body) throws Exception {
+    protected org.springframework.test.web.servlet.ResultActions postJson(String path, Session as) throws Exception {
+        return postJson(path, as, null);
+    }
+
+    protected org.springframework.test.web.servlet.ResultActions putJson(String path, Session as, Object body) throws Exception {
         return mvc.perform(auth(put(path), as).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(body)));
     }
 
-    protected org.springframework.test.web.servlet.ResultActions patch(String path, Session as, Object body) throws Exception {
+    protected org.springframework.test.web.servlet.ResultActions patchJson(String path, Session as, Object body) throws Exception {
         return mvc.perform(auth(patch(path), as).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(body)));
     }
 
-    protected org.springframework.test.web.servlet.ResultActions get(String path, Session as) throws Exception {
+    protected org.springframework.test.web.servlet.ResultActions getAs(String path, Session as) throws Exception {
         return mvc.perform(auth(get(path), as));
     }
 
-    protected org.springframework.test.web.servlet.ResultActions delete(String path, Session as) throws Exception {
+    protected org.springframework.test.web.servlet.ResultActions deleteAs(String path, Session as) throws Exception {
         return mvc.perform(auth(delete(path), as));
     }
 

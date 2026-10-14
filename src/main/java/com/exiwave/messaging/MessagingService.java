@@ -110,7 +110,7 @@ public class MessagingService implements AccountDataEraser {
         List<Device> targets = new ArrayList<>(devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(req.recipientUserId()));
         devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(me.userId()).stream()
                 .filter(d -> !d.getId().equals(me.deviceId())).forEach(targets::add);
-        int[] counts = fanOut(env, targets, perDevice, now, expiresAt, Map.of(req.recipientUserId(), decision.notify()), "message.new");
+        int[] counts = fanOut(env, targets, perDevice, now, expiresAt, Map.of(req.recipientUserId(), decision.notifyAllowed()), "message.new");
         metrics.counter("exiwave.messaging.accepted", "type", "direct").increment();
         return new SendResult(env.getId(), env.getClientMessageId(), env.getSequence(), now, expiresAt, counts[0], counts[1], false);
     }

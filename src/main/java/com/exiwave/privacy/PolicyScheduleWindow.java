@@ -15,7 +15,7 @@ public class PolicyScheduleWindow {
     @Enumerated(EnumType.STRING) @Column(nullable = false, length = 8)
     private Channel channel;
     @Column(name = "day_of_week", nullable = false)
-    private int dayOfWeek;
+    private short dayOfWeek;
     @Column(name = "start_time", nullable = false)
     private LocalTime startTime;
     @Column(name = "end_time", nullable = false)
@@ -27,7 +27,7 @@ public class PolicyScheduleWindow {
         this.id = UUID.randomUUID();
         this.userId = userId;
         this.channel = channel;
-        this.dayOfWeek = dayOfWeek;
+        this.dayOfWeek = (short) dayOfWeek;
         this.startTime = startTime;
         this.endTime = endTime;
     }

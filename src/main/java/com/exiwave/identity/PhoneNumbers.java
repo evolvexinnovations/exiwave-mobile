@@ -38,8 +38,12 @@ public class PhoneNumbers {
         }
     }
 
+    /**
+     * Account identifier: HMAC(pepper, "sha256:" + SHA-256(e164)). Deliberately the same derivation as
+     * discovery, so a device that only knows SHA-256(e164) of an address-book entry can be matched.
+     */
     public String hash(String e164) {
-        return Hashing.hmacSha256Hex(pepper, e164);
+        return hashFromClientDigest(Hashing.sha256Hex(e164));
     }
 
     /** For contact discovery: clients submit SHA-256(e164); the server re-keys with the pepper. */
@@ -47,7 +51,4 @@ public class PhoneNumbers {
         return Hashing.hmacSha256Hex(pepper, "sha256:" + sha256Hex.toLowerCase());
     }
 
-    public String hashForDiscovery(String e164) {
-        return hashFromClientDigest(Hashing.sha256Hex(e164));
-    }
 }
