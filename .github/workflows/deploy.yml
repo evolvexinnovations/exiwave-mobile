@@ -1,0 +1,56 @@
+name: Deploy (manual)
+
+# Manual, environment-gated deployment. GitHub Environments ("staging", "production") hold the
+# reviewers and the AWS OIDC role; nothing deploys without a human approval on the environment.
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        type: environment
+        required: true
+      image_tag:
+        description: Git SHA of a green main build
+        required: true
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: ${{ inputs.image_tag }} }
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+      - name: Build and push image
+        run: |
+          IMAGE=${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY }}:${{ inputs.image_tag }}
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+      - name: Run database migrations (one-off ECS task, waits for completion)
+        run: |
+          TASK=$(aws ecs run-task --cluster ${{ vars.ECS_CLUSTER }} --task-definition ${{ vars.ECS_MIGRATE_TASKDEF }} \
+            --launch-type FARGATE --network-configuration "${{ vars.ECS_NETWORK_CONFIG }}" \
+            --overrides "{\"containerOverrides\":[{\"name\":\"migrate\",\"environment\":[{\"name\":\"IMAGE\",\"value\":\"$IMAGE\"}]}]}" \
+            --query 'tasks[0].taskArn' --output text)
+          aws ecs wait tasks-stopped --cluster ${{ vars.ECS_CLUSTER }} --tasks "$TASK"
+          CODE=$(aws ecs describe-tasks --cluster ${{ vars.ECS_CLUSTER }} --tasks "$TASK" --query 'tasks[0].containers[0].exitCode' --output text)
+          test "$CODE" = "0"
+      - name: Roll out service (new task definition revision, rolling update with circuit breaker)
+        run: |
+          TD=$(aws ecs describe-task-definition --task-definition ${{ vars.ECS_TASKDEF }} --query 'taskDefinition')
+          NEW=$(echo "$TD" | jq --arg IMAGE "$IMAGE" '.containerDefinitions[0].image=$IMAGE | del(.taskDefinitionArn,.revision,.status,.requiresAttributes,.compatibilities,.registeredAt,.registeredBy)')
+          ARN=$(aws ecs register-task-definition --cli-input-json "$NEW" --query 'taskDefinition.taskDefinitionArn' --output text)
+          aws ecs update-service --cluster ${{ vars.ECS_CLUSTER }} --service ${{ vars.ECS_SERVICE }} --task-definition "$ARN"
+          aws ecs wait services-stable --cluster ${{ vars.ECS_CLUSTER }} --services ${{ vars.ECS_SERVICE }}
+      - name: Verify
+        run: curl -fsS "${{ vars.HEALTH_URL }}/actuator/health/readiness"

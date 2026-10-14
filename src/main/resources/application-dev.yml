@@ -1,0 +1,14 @@
+# Local development. Never deploy this profile.
+exiwave:
+  security:
+    jwt-secret: dev-only-secret-change-me-dev-only-secret-change-me-0123456789
+    hash-pepper: dev-only-pepper-change-me
+    internal-api-token: dev-internal-token
+  auth:
+    otp:
+      dev-code: "123456"
+  sms:
+    provider: log-metadata
+logging:
+  level:
+    com.exiwave: DEBUG

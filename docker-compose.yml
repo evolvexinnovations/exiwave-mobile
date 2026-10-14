@@ -1,0 +1,33 @@
+# Local development: PostgreSQL + Redis (+ optional backend container).
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: exiwave
+      POSTGRES_USER: exiwave
+      POSTGRES_PASSWORD: exiwave
+    ports: ["5432:5432"]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U exiwave"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    ports: ["6379:6379"]
+  backend:
+    build: .
+    profiles: ["full"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_started }
+    environment:
+      SPRING_PROFILES_ACTIVE: dev
+      EXIWAVE_DB_URL: jdbc:postgresql://postgres:5432/exiwave
+      EXIWAVE_REDIS_HOST: redis
+      EXIWAVE_ALLOWED_ORIGINS: http://localhost:5173,http://localhost:8081
+    ports: ["8080:8080"]
+volumes:
+  pgdata: {}

@@ -1,0 +1,51 @@
+package com.exiwave.memory;
+
+import jakarta.persistence.*;
+
+import java.time.Instant;
+import java.util.UUID;
+
+public final class MemoryEntities {
+    private MemoryEntities() {}
+
+    @Entity(name = "MemorySetting")
+    @Table(name = "memory_setting")
+    public static class Setting {
+        @Id @Column(name = "user_id") private UUID userId;
+        @Column(nullable = false) private boolean enabled;
+        @Column(name = "enabled_at") private Instant enabledAt;
+        @Column(name = "updated_at", nullable = false) private Instant updatedAt;
+
+        protected Setting() {}
+        public Setting(UUID userId, Instant now) { this.userId = userId; this.updatedAt = now; }
+        public UUID getUserId() { return userId; }
+        public boolean isEnabled() { return enabled; }
+        public Instant getEnabledAt() { return enabledAt; }
+        public void set(boolean enabled, Instant now) { this.enabled = enabled; this.enabledAt = enabled ? now : null; this.updatedAt = now; }
+    }
+
+    @Entity(name = "MemoryEntry")
+    @Table(name = "memory_entry")
+    public static class Entry {
+        @Id private UUID id;
+        @Column(name = "user_id", nullable = false) private UUID userId;
+        @Column(nullable = false, length = 1000) private String content;
+        @Column(nullable = false, length = 32) private String source;
+        @Column(name = "source_ref", length = 128) private String sourceRef;
+        @Column(name = "created_at", nullable = false) private Instant createdAt;
+        @Column(name = "updated_at", nullable = false) private Instant updatedAt;
+
+        protected Entry() {}
+        public Entry(UUID userId, String content, String source, String sourceRef, Instant now) {
+            this.id = UUID.randomUUID(); this.userId = userId; this.content = content; this.source = source; this.sourceRef = sourceRef; this.createdAt = now; this.updatedAt = now;
+        }
+        public UUID getId() { return id; }
+        public UUID getUserId() { return userId; }
+        public String getContent() { return content; }
+        public String getSource() { return source; }
+        public String getSourceRef() { return sourceRef; }
+        public Instant getCreatedAt() { return createdAt; }
+        public Instant getUpdatedAt() { return updatedAt; }
+        public void setContent(String content, Instant now) { this.content = content; this.updatedAt = now; }
+    }
+}

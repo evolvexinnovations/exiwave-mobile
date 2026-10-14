@@ -1,0 +1,74 @@
+package com.exiwave.identity;
+
+import com.exiwave.common.api.ApiResponse;
+import com.exiwave.common.crypto.Hashing;
+import com.exiwave.common.security.AuthenticatedUser;
+import com.exiwave.identity.dto.AuthDtos.*;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.UUID;
+
+@RestController
+@RequestMapping("/api/v1/auth")
+@Tag(name = "Auth", description = "Phone + OTP sign-in, token refresh, sessions")
+public class AuthController {
+    private final AuthService auth;
+
+    public AuthController(AuthService auth) {
+        this.auth = auth;
+    }
+
+    @PostMapping("/otp/request")
+    @Operation(summary = "Send a one-time code to a phone number (same response whether or not an account exists)")
+    public ApiResponse<OtpRequested> requestOtp(@Valid @RequestBody OtpRequest req, HttpServletRequest http) {
+        return ApiResponse.ok(auth.requestOtp(req, ipHash(http)));
+    }
+
+    @PostMapping("/otp/verify")
+    @Operation(summary = "Verify the code; creates the account on first sign-in and opens a device session")
+    public ApiResponse<AuthResponse> verifyOtp(@Valid @RequestBody OtpVerify req, HttpServletRequest http) {
+        return ApiResponse.ok(auth.verifyOtp(req, ipHash(http)));
+    }
+
+    @PostMapping("/refresh")
+    @Operation(summary = "Rotate the refresh token (X-Refresh-Token header) and issue a new access token")
+    public ApiResponse<AuthResponse> refresh(@RequestHeader(value = "X-Refresh-Token", required = false) String refreshToken) {
+        return ApiResponse.ok(auth.refresh(refreshToken));
+    }
+
+    @PostMapping("/logout")
+    @Operation(summary = "Revoke the session identified by X-Refresh-Token (or the bearer session)")
+    public ApiResponse<Void> logout(@RequestHeader(value = "X-Refresh-Token", required = false) String refreshToken,
+                                    @AuthenticationPrincipal AuthenticatedUser me) {
+        auth.logout(refreshToken, me);
+        return ApiResponse.ok();
+    }
+
+    @GetMapping("/sessions")
+    public ApiResponse<SessionList> sessions(@AuthenticationPrincipal AuthenticatedUser me) {
+        return ApiResponse.ok(auth.listSessions(me));
+    }
+
+    @DeleteMapping("/sessions/{sessionId}")
+    public ApiResponse<Void> revokeSession(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID sessionId) {
+        auth.revokeSession(me, sessionId);
+        return ApiResponse.ok();
+    }
+
+    @PostMapping("/sessions/revoke-others")
+    public ApiResponse<Void> revokeOthers(@AuthenticationPrincipal AuthenticatedUser me) {
+        auth.revokeAllSessions(me.userId(), "USER_REVOKED_OTHERS", me.sessionId());
+        return ApiResponse.ok();
+    }
+
+    /** Client IP is only ever used hashed, as a rate-limit key. */
+    static String ipHash(HttpServletRequest req) {
+        String ip = req.getRemoteAddr();
+        return Hashing.sha256Hex(ip == null ? "unknown" : ip).substring(0, 32);
+    }
+}

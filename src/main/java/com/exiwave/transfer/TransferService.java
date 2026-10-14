@@ -1,0 +1,188 @@
+package com.exiwave.transfer;
+
+import com.exiwave.common.config.ExiWaveProperties;
+import com.exiwave.common.error.ApiException;
+import com.exiwave.common.error.ErrorCode;
+import com.exiwave.common.lifecycle.AccountDataEraser;
+import com.exiwave.common.ratelimit.RateLimiter;
+import com.exiwave.common.security.AuthenticatedUser;
+import com.exiwave.groups.GroupMembershipQuery;
+import com.exiwave.privacy.Channel;
+import com.exiwave.privacy.CommunicationAuthorizationService;
+import io.micrometer.core.instrument.MeterRegistry;
+import jakarta.validation.constraints.*;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.security.MessageDigest;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+/**
+ * Bounded temporary relay for attachments when direct device-to-device transfer is not possible.
+ * Flow: sender creates a session (metadata validated, policy enforced) → uploads the encrypted bytes
+ * once → recipient(s) download → sender or last download completes it → blob deleted. Unfinished
+ * sessions expire after {@code transfer.session-ttl}. Filenames are sanitised; content is never logged.
+ * Direct transfer (WebRTC data channel) is the client's preferred path; this is the fallback.
+ */
+@Service
+public class TransferService implements AccountDataEraser {
+    private static final int MAX_OPEN_SESSIONS = 50;
+
+    private final TransferRepositories.Sessions sessions;
+    private final TransferBlobStore blobs;
+    private final CommunicationAuthorizationService authz;
+    private final GroupMembershipQuery groups;
+    private final RateLimiter rateLimiter;
+    private final ExiWaveProperties props;
+    private final Clock clock;
+    private final MeterRegistry metrics;
+
+    public TransferService(TransferRepositories.Sessions sessions, TransferBlobStore blobs, CommunicationAuthorizationService authz,
+                           GroupMembershipQuery groups, RateLimiter rateLimiter, ExiWaveProperties props, Clock clock, MeterRegistry metrics) {
+        this.sessions = sessions;
+        this.blobs = blobs;
+        this.authz = authz;
+        this.groups = groups;
+        this.rateLimiter = rateLimiter;
+        this.props = props;
+        this.clock = clock;
+        this.metrics = metrics;
+    }
+
+    public record CreateTransfer(UUID recipientUserId, UUID groupId, @NotBlank @Size(max = 255) String fileName,
+                                 @NotBlank @Size(max = 100) String contentType, @Min(1) long size,
+                                 @Pattern(regexp = "[0-9a-fA-F]{64}") String checksumSha256) {}
+    public record TransferView(UUID id, UUID senderId, UUID recipientUserId, UUID groupId, String fileName, String contentType, long declaredSize,
+                               long receivedSize, String checksumSha256, String state, Instant createdAt, Instant expiresAt, long maxBytes) {}
+
+    @Transactional
+    public TransferView create(AuthenticatedUser me, CreateTransfer req) {
+        rateLimiter.check("xfer:create:" + me.userId(), 120, Duration.ofHours(1));
+        if ((req.recipientUserId() == null) == (req.groupId() == null)) throw ApiException.badRequest("Specify a recipient or a group.");
+        if (req.size() > props.transfer().maxBytes()) throw new ApiException(ErrorCode.PAYLOAD_TOO_LARGE, "The file exceeds the relay limit of " + props.transfer().maxBytes() + " bytes.");
+        if (!props.transfer().allowedContentTypes().contains(req.contentType().toLowerCase())) throw new ApiException(ErrorCode.UNSUPPORTED_MEDIA_TYPE, "This file type is not supported.");
+        if (sessions.countBySenderIdAndStateIn(me.userId(), List.of("CREATED", "READY")) >= MAX_OPEN_SESSIONS) throw ApiException.badRequest("Too many open transfers.");
+        if (req.recipientUserId() != null) {
+            if (!authz.authorize(me.userId(), req.recipientUserId(), Channel.MESSAGE).authorized()) throw new ApiException(ErrorCode.COMMUNICATION_NOT_ALLOWED, "You can't send to this person right now.");
+        } else if (!groups.canPost(req.groupId(), me.userId())) {
+            throw new ApiException(ErrorCode.PERMISSION_DENIED, "You can't post to this group.");
+        }
+        Instant now = clock.instant();
+        TransferSession s = sessions.save(new TransferSession(me.userId(), req.recipientUserId(), req.groupId(), sanitize(req.fileName()),
+                req.contentType().toLowerCase(), req.size(), req.checksumSha256() == null ? null : req.checksumSha256().toLowerCase(), now, now.plus(props.transfer().sessionTtl())));
+        metrics.counter("exiwave.transfer.created").increment();
+        return view(s);
+    }
+
+    @Transactional
+    public TransferView upload(AuthenticatedUser me, UUID sessionId, byte[] data) {
+        TransferSession s = sessions.findById(sessionId).orElseThrow(() -> ApiException.notFound("Transfer"));
+        if (!s.getSenderId().equals(me.userId())) throw ApiException.notFound("Transfer");
+        if (!"CREATED".equals(s.getState())) throw ApiException.invalidState("The transfer already has content.");
+        if (s.getExpiresAt().isBefore(clock.instant())) throw ApiException.invalidState("The transfer has expired.");
+        if (data.length != s.getDeclaredSize()) throw ApiException.badRequest("Uploaded size does not match the declared size.");
+        String digest = sha256(data);
+        if (s.getChecksum() != null && !s.getChecksum().equals(digest)) throw ApiException.badRequest("Checksum mismatch.");
+        blobs.put(s.getId(), data);
+        s.uploaded(data.length, digest);
+        metrics.counter("exiwave.transfer.uploaded").increment();
+        metrics.summary("exiwave.transfer.bytes").record(data.length);
+        return view(sessions.save(s));
+    }
+
+    @Transactional(readOnly = true)
+    public TransferView get(AuthenticatedUser me, UUID sessionId) {
+        return view(authorized(me, sessionId));
+    }
+
+    @Transactional
+    public Downloaded download(AuthenticatedUser me, UUID sessionId) {
+        TransferSession s = authorized(me, sessionId);
+        if (!"READY".equals(s.getState())) throw ApiException.invalidState("The transfer is not ready.");
+        rateLimiter.check("xfer:download:" + me.userId(), 300, Duration.ofHours(1));
+        byte[] data = blobs.get(sessionId).orElseThrow(() -> ApiException.invalidState("The content is no longer available."));
+        s.downloaded();
+        sessions.save(s);
+        metrics.counter("exiwave.transfer.downloaded").increment();
+        return new Downloaded(s.getFileName(), s.getContentType(), data);
+    }
+
+    public record Downloaded(String fileName, String contentType, byte[] data) {}
+
+    /** Sender or recipient marks it done; the relay copy is deleted immediately. */
+    @Transactional
+    public TransferView complete(AuthenticatedUser me, UUID sessionId) {
+        TransferSession s = authorized(me, sessionId);
+        if (s.getGroupId() != null && !s.getSenderId().equals(me.userId())) {
+            // In groups only the sender ends the session (others may still need it); expiry bounds it anyway.
+            return view(s);
+        }
+        blobs.delete(sessionId);
+        if (s.getSenderId().equals(me.userId()) && "CREATED".equals(s.getState())) s.cancel(); else s.complete(clock.instant());
+        return view(sessions.save(s));
+    }
+
+    @Transactional
+    public int expire(int batch) {
+        Instant now = clock.instant();
+        int n = 0;
+        for (TransferSession s : sessions.findExpired(now, PageRequest.of(0, batch))) {
+            blobs.delete(s.getId());
+            s.expire();
+            sessions.save(s);
+            n++;
+        }
+        List<UUID> old = sessions.findFinishedBefore(now.minus(Duration.ofDays(7)), PageRequest.of(0, batch));
+        if (!old.isEmpty()) { old.forEach(blobs::delete); n += sessions.deleteByIds(old); }
+        if (n > 0) metrics.counter("exiwave.transfer.expired").increment(n);
+        return n;
+    }
+
+    private TransferSession authorized(AuthenticatedUser me, UUID sessionId) {
+        TransferSession s = sessions.findById(sessionId).orElseThrow(() -> ApiException.notFound("Transfer"));
+        boolean ok = s.getSenderId().equals(me.userId())
+                || (s.getRecipientUserId() != null && s.getRecipientUserId().equals(me.userId()))
+                || (s.getGroupId() != null && groups.isMember(s.getGroupId(), me.userId()));
+        if (!ok) throw ApiException.notFound("Transfer");
+        return s;
+    }
+
+    /** Strips path separators and control characters; keeps a bounded, display-safe name. */
+    static String sanitize(String name) {
+        String n = name.replace('\\', '/');
+        n = n.substring(n.lastIndexOf('/') + 1);
+        n = n.replaceAll("[\\p{Cntrl}]", "").replaceAll("^\\.+", "").trim();
+        if (n.isEmpty()) n = "file";
+        return n.length() > 255 ? n.substring(n.length() - 255) : n;
+    }
+
+    static String sha256(byte[] data) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private TransferView view(TransferSession s) {
+        return new TransferView(s.getId(), s.getSenderId(), s.getRecipientUserId(), s.getGroupId(), s.getFileName(), s.getContentType(),
+                s.getDeclaredSize(), s.getReceivedSize(), s.getChecksum(), s.getState(), s.getCreatedAt(), s.getExpiresAt(), props.transfer().maxBytes());
+    }
+
+    @Override
+    public String domain() { return "transfer"; }
+
+    @Override
+    public void eraseUserData(UUID userId) {
+        List<UUID> ids = sessions.idsInvolving(userId);
+        ids.forEach(blobs::delete);
+        if (!ids.isEmpty()) sessions.deleteByIds(ids);
+    }
+}

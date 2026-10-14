@@ -1,0 +1,350 @@
+package com.exiwave.messaging;
+
+import com.exiwave.common.config.ExiWaveProperties;
+import com.exiwave.common.error.ApiException;
+import com.exiwave.common.error.ErrorCode;
+import com.exiwave.common.events.DomainEvents;
+import com.exiwave.common.lifecycle.AccountDataEraser;
+import com.exiwave.common.ratelimit.RateLimiter;
+import com.exiwave.common.security.AuthenticatedUser;
+import com.exiwave.contacts.RelationshipQuery;
+import com.exiwave.groups.GroupMembershipQuery;
+import com.exiwave.identity.Device;
+import com.exiwave.identity.DeviceRepository;
+import com.exiwave.identity.DeviceService;
+import com.exiwave.identity.dto.DeviceDtos;
+import com.exiwave.messaging.dto.MessagingDtos.*;
+import com.exiwave.privacy.*;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.event.EventListener;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.*;
+
+/**
+ * Message transport. Accepts opaque envelopes, enforces the communication policy, fans out one
+ * delivery row per recipient device into a bounded, expiring queue, and reports lifecycle
+ * transitions back to the sender as metadata-only receipt envelopes.
+ *
+ * Ordering guarantee: envelopes from one sender carry a monotonic {@code sequence}; a recipient
+ * device receives a sender's envelopes in sequence order. No ordering is promised across senders.
+ *
+ * Idempotency: (senderId, clientMessageId) is unique; a retried send returns the original result.
+ */
+@Service
+public class MessagingService implements AccountDataEraser {
+    private static final Logger log = LoggerFactory.getLogger(MessagingService.class);
+    public static final String DIRECT = "DIRECT";
+    public static final String GROUP = "GROUP";
+    private static final String RECEIPT = "receipt";
+    private static final Set<String> SYSTEM_CONTENT_TYPES = Set.of(RECEIPT, "group-event");
+
+    private final MessagingRepositories.Envelopes envelopes;
+    private final MessagingRepositories.Deliveries deliveries;
+    private final DeviceRepository devices;
+    private final DeviceService deviceService;
+    private final CommunicationAuthorizationService authz;
+    private final PolicyService policies;
+    private final RelationshipQuery relationships;
+    private final GroupMembershipQuery groups;
+    private final RateLimiter rateLimiter;
+    private final ApplicationEventPublisher events;
+    private final ObjectMapper mapper;
+    private final ExiWaveProperties props;
+    private final Clock clock;
+    private final MeterRegistry metrics;
+
+    public MessagingService(MessagingRepositories.Envelopes envelopes, MessagingRepositories.Deliveries deliveries,
+                            DeviceRepository devices, DeviceService deviceService, CommunicationAuthorizationService authz,
+                            PolicyService policies, RelationshipQuery relationships, GroupMembershipQuery groups,
+                            RateLimiter rateLimiter, ApplicationEventPublisher events, ObjectMapper mapper,
+                            ExiWaveProperties props, Clock clock, MeterRegistry metrics) {
+        this.envelopes = envelopes;
+        this.deliveries = deliveries;
+        this.devices = devices;
+        this.deviceService = deviceService;
+        this.authz = authz;
+        this.policies = policies;
+        this.relationships = relationships;
+        this.groups = groups;
+        this.rateLimiter = rateLimiter;
+        this.events = events;
+        this.mapper = mapper;
+        this.props = props;
+        this.clock = clock;
+        this.metrics = metrics;
+    }
+
+    // ------------------------------------------------------------------ send
+
+    @Transactional
+    public SendResult sendDirect(AuthenticatedUser me, SendDirectRequest req) {
+        rateLimiter.check("msg:send:" + me.userId(), 600, Duration.ofMinutes(1));
+        if (SYSTEM_CONTENT_TYPES.contains(req.contentType())) throw ApiException.badRequest("Reserved content type.");
+        Optional<MessageEnvelope> existing = envelopes.findBySenderIdAndClientMessageId(me.userId(), req.clientMessageId());
+        if (existing.isPresent()) return duplicate(existing.get());
+
+        Decision decision = authz.authorize(me.userId(), req.recipientUserId(), Channel.MESSAGE);
+        if (!decision.authorized()) {
+            metrics.counter("exiwave.messaging.rejected", "reason", decision.reason().name()).increment();
+            throw new ApiException(ErrorCode.COMMUNICATION_NOT_ALLOWED, "You can't message this person right now.");
+        }
+        byte[] shared = decode(req.ciphertext());
+        Map<UUID, byte[]> perDevice = decodeMap(req.deviceCiphertexts());
+        Instant now = clock.instant();
+        Instant expiresAt = now.plus(ttl(req.ttlSeconds()));
+        MessageEnvelope env = envelopes.save(new MessageEnvelope(me.userId(), me.deviceId(), req.clientMessageId(), DIRECT,
+                req.recipientUserId(), null, req.contentType(), req.header(), shared, envelopes.nextSequence(), now, expiresAt));
+
+        // Recipient devices plus the sender's other devices (multi-device sync of outgoing messages).
+        List<Device> targets = new ArrayList<>(devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(req.recipientUserId()));
+        devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(me.userId()).stream()
+                .filter(d -> !d.getId().equals(me.deviceId())).forEach(targets::add);
+        int[] counts = fanOut(env, targets, perDevice, now, expiresAt, Map.of(req.recipientUserId(), decision.notify()), "message.new");
+        metrics.counter("exiwave.messaging.accepted", "type", "direct").increment();
+        return new SendResult(env.getId(), env.getClientMessageId(), env.getSequence(), now, expiresAt, counts[0], counts[1], false);
+    }
+
+    @Transactional
+    public SendResult sendGroup(AuthenticatedUser me, SendGroupRequest req) {
+        rateLimiter.check("msg:send:" + me.userId(), 600, Duration.ofMinutes(1));
+        if (SYSTEM_CONTENT_TYPES.contains(req.contentType())) throw ApiException.badRequest("Reserved content type.");
+        Optional<MessageEnvelope> existing = envelopes.findBySenderIdAndClientMessageId(me.userId(), req.clientMessageId());
+        if (existing.isPresent()) return duplicate(existing.get());
+        if (!groups.canPost(req.groupId(), me.userId())) {
+            throw new ApiException(ErrorCode.PERMISSION_DENIED, "You can't post to this group.");
+        }
+        List<UUID> members = groups.memberIds(req.groupId()).stream().filter(id -> !id.equals(me.userId())).toList();
+        // Membership authorizes the group; blocks are still absolute in both directions.
+        Set<UUID> blocked = relationships.blockedEitherDirectionAmong(me.userId(), members);
+        List<UUID> recipients = members.stream().filter(m -> !blocked.contains(m)).toList();
+
+        byte[] shared = decode(req.ciphertext());
+        Map<UUID, byte[]> perDevice = decodeMap(req.deviceCiphertexts());
+        Instant now = clock.instant();
+        Instant expiresAt = now.plus(ttl(req.ttlSeconds()));
+        MessageEnvelope env = envelopes.save(new MessageEnvelope(me.userId(), me.deviceId(), req.clientMessageId(), GROUP,
+                null, req.groupId(), req.contentType(), req.header(), shared, envelopes.nextSequence(), now, expiresAt));
+
+        Map<UUID, Boolean> notify = new HashMap<>();
+        for (UUID r : recipients) notify.put(r, PolicyEvaluator.notifyNow(policies.snapshot(r), me.userId(), now));
+        List<Device> targets = recipients.isEmpty() ? new ArrayList<>() : new ArrayList<>(devices.findActiveByUserIds(recipients));
+        devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(me.userId()).stream()
+                .filter(d -> !d.getId().equals(me.deviceId())).forEach(targets::add);
+        int[] counts = fanOut(env, targets, perDevice, now, expiresAt, notify, "message.new");
+        metrics.counter("exiwave.messaging.accepted", "type", "group").increment();
+        return new SendResult(env.getId(), env.getClientMessageId(), env.getSequence(), now, expiresAt, counts[0], counts[1], false);
+    }
+
+    /** Server-originated metadata envelope (receipts, group events) to every active device of a user. */
+    @Transactional
+    public void sendSystem(UUID toUserId, String contentType, Map<String, Object> payload, String frameType) {
+        byte[] body;
+        try {
+            body = mapper.writeValueAsBytes(payload);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+        Instant now = clock.instant();
+        Instant expiresAt = now.plus(props.messaging().queueRetention());
+        MessageEnvelope env = envelopes.save(new MessageEnvelope(toUserId, toUserId, "sys:" + UUID.randomUUID(), DIRECT, toUserId, null,
+                contentType, null, body, envelopes.nextSequence(), now, expiresAt));
+        List<Device> targets = devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(toUserId);
+        fanOut(env, targets, Map.of(), now, expiresAt, Map.of(), frameType);
+    }
+
+    private int[] fanOut(MessageEnvelope env, List<Device> targets, Map<UUID, byte[]> perDevice, Instant now, Instant expiresAt,
+                         Map<UUID, Boolean> notifyByUser, String frameType) {
+        int queued = 0, skipped = 0;
+        int cap = props.messaging().maxPendingPerRecipientDevice();
+        for (Device d : targets) {
+            if (deliveries.countPendingForDevice(d.getId()) >= cap) {
+                skipped++;
+                metrics.counter("exiwave.messaging.dropped", "reason", "device_queue_full").increment();
+                continue;
+            }
+            byte[] ct = perDevice.get(d.getId());
+            MessageDelivery del = deliveries.save(new MessageDelivery(env.getId(), d.getUserId(), d.getId(), ct, now, expiresAt));
+            queued++;
+            events.publishEvent(new DomainEvents.RealtimeFrame(d.getUserId(), d.getId(), frameType, inbound(env, del)));
+            boolean notify = !d.getUserId().equals(env.getSenderId()) && notifyByUser.getOrDefault(d.getUserId(), false);
+            if (notify) {
+                events.publishEvent(new DomainEvents.PushRequested(d.getUserId(), d.getId(), "message.new",
+                        "msg:" + env.getId() + ":" + d.getId(),
+                        Map.of("envelopeId", env.getId().toString(), "senderId", env.getSenderId().toString(),
+                                "conversationType", env.getConversationType(), "groupId", env.getGroupId() == null ? "" : env.getGroupId().toString()),
+                        true, false));
+            }
+        }
+        return new int[]{queued, skipped};
+    }
+
+    private SendResult duplicate(MessageEnvelope e) {
+        metrics.counter("exiwave.messaging.duplicate").increment();
+        return new SendResult(e.getId(), e.getClientMessageId(), e.getSequence(), e.getCreatedAt(), e.getExpiresAt(), 0, 0, true);
+    }
+
+    // ------------------------------------------------------------------ receive
+
+    @Transactional
+    public SyncResponse sync(AuthenticatedUser me, int limit) {
+        int size = Math.min(Math.max(limit, 1), props.messaging().syncPageSize());
+        List<MessageDelivery> pending = deliveries.findPendingForDevice(me.deviceId(), PageRequest.of(0, size + 1));
+        boolean hasMore = pending.size() > size;
+        List<InboundEnvelope> out = new ArrayList<>();
+        for (MessageDelivery d : pending.subList(0, Math.min(size, pending.size()))) {
+            envelopes.findById(d.getEnvelopeId()).ifPresent(e -> out.add(inbound(e, d)));
+        }
+        deviceService.touch(me.deviceId());
+        return new SyncResponse(out, hasMore);
+    }
+
+    @Transactional
+    public AckResponse ack(AuthenticatedUser me, AckRequest req) {
+        Instant now = clock.instant();
+        int applied = 0;
+        Set<UUID> touched = new HashSet<>();
+        for (Ack a : req.acks()) {
+            if (a.state() == DeliveryState.EXPIRED || a.state() == DeliveryState.DROPPED || a.state() == DeliveryState.QUEUED) continue;
+            Optional<MessageDelivery> od = deliveries.findByEnvelopeIdAndRecipientDeviceId(a.envelopeId(), me.deviceId());
+            if (od.isEmpty()) continue;
+            MessageDelivery d = od.get();
+            DeliveryState before = d.getState();
+            if (d.advance(a.state(), now)) {
+                deliveries.save(d);
+                applied++;
+                touched.add(d.getEnvelopeId());
+                notifySender(d, before, now);
+            }
+        }
+        if (!touched.isEmpty()) {
+            List<UUID> done = envelopes.findFullyAcknowledged(touched);
+            if (!done.isEmpty()) {
+                // The server's copy is gone as soon as every device has it (or never will).
+                envelopes.deleteByIds(done);
+                metrics.counter("exiwave.messaging.envelopes_deleted", "reason", "acknowledged").increment(done.size());
+            }
+        }
+        return new AckResponse(applied);
+    }
+
+    /** Receipts to the sender's devices: DELIVERED / PERSISTED on the first device, READ if the reader allows. */
+    private void notifySender(MessageDelivery d, DeliveryState before, Instant now) {
+        MessageEnvelope env = envelopes.findById(d.getEnvelopeId()).orElse(null);
+        if (env == null || SYSTEM_CONTENT_TYPES.contains(env.getContentType())) return;
+        if (env.getSenderId().equals(d.getRecipientUserId())) return; // the sender's own device syncing
+        DeliveryState state = d.getState();
+        if (state == DeliveryState.READ && !policies.snapshot(d.getRecipientUserId()).readReceiptsEnabled()) {
+            state = DeliveryState.PERSISTED;
+            if (before == DeliveryState.PERSISTED) return;
+        }
+        if (state == DeliveryState.DELIVERED && before != DeliveryState.QUEUED) return;
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("envelopeId", env.getId().toString());
+        payload.put("clientMessageId", env.getClientMessageId());
+        payload.put("recipientId", d.getRecipientUserId().toString());
+        payload.put("state", state.name());
+        payload.put("at", now.toString());
+        sendSystem(env.getSenderId(), RECEIPT, payload, "message.receipt");
+    }
+
+    // ------------------------------------------------------------------ keys
+
+    /** Fetching someone's key bundle is a MESSAGE-channel contact attempt and is authorized as such. */
+    @Transactional
+    public DeviceDtos.KeyBundles keyBundles(AuthenticatedUser me, UUID userId) {
+        rateLimiter.check("keys:fetch:" + me.userId(), 120, Duration.ofMinutes(10));
+        Decision decision = authz.authorize(me.userId(), userId, Channel.MESSAGE);
+        if (!decision.authorized()) throw new ApiException(ErrorCode.COMMUNICATION_NOT_ALLOWED, "You can't message this person right now.");
+        return deviceService.fetchKeyBundles(userId);
+    }
+
+    // ------------------------------------------------------------------ maintenance
+
+    /** Retention: expire overdue deliveries and delete envelopes nobody is waiting on. */
+    @Transactional
+    public int expire(int batch) {
+        Instant now = clock.instant();
+        List<MessageDelivery> overdue = deliveries.findExpired(now, PageRequest.of(0, batch));
+        Set<UUID> envIds = new HashSet<>();
+        for (MessageDelivery d : overdue) {
+            d.advance(DeliveryState.EXPIRED, now);
+            deliveries.save(d);
+            envIds.add(d.getEnvelopeId());
+        }
+        if (!overdue.isEmpty()) metrics.counter("exiwave.messaging.expired").increment(overdue.size());
+        List<UUID> expiredEnvelopes = envelopes.findExpiredIds(now, PageRequest.of(0, batch));
+        envIds.addAll(expiredEnvelopes);
+        int deleted = 0;
+        if (!envIds.isEmpty()) {
+            List<UUID> done = new ArrayList<>(envelopes.findFullyAcknowledged(envIds));
+            done.addAll(expiredEnvelopes); // past expires_at: gone regardless of state
+            if (!done.isEmpty()) deleted = envelopes.deleteByIds(new HashSet<>(done));
+        }
+        if (deleted > 0) metrics.counter("exiwave.messaging.envelopes_deleted", "reason", "expired").increment(deleted);
+        return overdue.size() + deleted;
+    }
+
+    @EventListener
+    @Transactional
+    public void onDeviceRevoked(DomainEvents.DeviceRevoked e) {
+        int n = deliveries.dropPendingForDevice(e.deviceId());
+        if (n > 0) log.info("dropped {} pending deliveries for revoked device {}", n, e.deviceId());
+    }
+
+    @Override
+    public String domain() { return "messaging"; }
+
+    @Override
+    public void eraseUserData(UUID userId) {
+        deliveries.deleteByRecipient(userId);
+        List<UUID> sent = envelopes.findIdsBySender(userId);
+        if (!sent.isEmpty()) envelopes.deleteByIds(sent);
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private Duration ttl(Integer seconds) {
+        Duration max = props.messaging().queueRetention();
+        if (seconds == null) return max;
+        Duration d = Duration.ofSeconds(seconds);
+        return d.compareTo(max) > 0 ? max : d;
+    }
+
+    private byte[] decode(String base64) {
+        byte[] b;
+        try {
+            b = Base64.getDecoder().decode(base64);
+        } catch (IllegalArgumentException e) {
+            throw ApiException.badRequest("ciphertext must be base64.");
+        }
+        if (b.length > props.messaging().maxEnvelopeBytes()) {
+            throw new ApiException(ErrorCode.PAYLOAD_TOO_LARGE, "Message too large; send attachments through a transfer session.");
+        }
+        return b;
+    }
+
+    private Map<UUID, byte[]> decodeMap(Map<UUID, String> in) {
+        if (in == null || in.isEmpty()) return Map.of();
+        Map<UUID, byte[]> out = new HashMap<>();
+        in.forEach((k, v) -> out.put(k, decode(v)));
+        return out;
+    }
+
+    private InboundEnvelope inbound(MessageEnvelope e, MessageDelivery d) {
+        byte[] ct = d.getCiphertext() != null ? d.getCiphertext() : e.getCiphertext();
+        return new InboundEnvelope(d.getId(), e.getId(), e.getSenderId(), e.getSenderDeviceId(), e.getClientMessageId(),
+                e.getConversationType(), e.getGroupId(), e.getContentType(), e.getHeader(),
+                ct == null ? null : Base64.getEncoder().encodeToString(ct), e.getSequence(), e.getCreatedAt(), e.getExpiresAt(), d.getState());
+    }
+}

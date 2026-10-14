@@ -1,0 +1,20 @@
+# Production: every secret comes from the environment (ECS task definition -> Secrets Manager).
+spring:
+  flyway:
+    # Migrations run by the deployment job (see docs/DEPLOYMENT.md), not by every task at boot.
+    enabled: ${EXIWAVE_FLYWAY_AT_BOOT:false}
+springdoc:
+  swagger-ui:
+    enabled: false
+management:
+  endpoint:
+    health:
+      show-details: never
+logging:
+  structured:
+    format:
+      console: ecs
+exiwave:
+  auth:
+    otp:
+      dev-code: ""

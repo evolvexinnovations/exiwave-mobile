@@ -1,0 +1,114 @@
+package com.exiwave.notifications.push;
+
+import com.exiwave.common.config.ExiWaveProperties;
+import com.fasterxml.jackson.databind.JsonNode;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Expo push service adapter (the mobile client registers Expo push tokens). Titles/bodies are generic
+ * category labels; the client renders details locally from the ids in {@code data}.
+ */
+public class ExpoPushProvider implements PushProvider {
+    private static final Logger log = LoggerFactory.getLogger(ExpoPushProvider.class);
+    private final RestClient client;
+
+    public ExpoPushProvider(ExiWaveProperties props) {
+        var f = new org.springframework.http.client.SimpleClientHttpRequestFactory();
+        f.setConnectTimeout(Duration.ofSeconds(5));
+        f.setReadTimeout(Duration.ofSeconds(10));
+        RestClient.Builder b = RestClient.builder().baseUrl(props.push().expo().url()).requestFactory(f)
+                .defaultHeader(HttpHeaders.ACCEPT, MediaType.APPLICATION_JSON_VALUE);
+        if (props.push().expo().accessToken() != null && !props.push().expo().accessToken().isBlank()) {
+            b.defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + props.push().expo().accessToken());
+        }
+        this.client = b.build();
+    }
+
+    @Override
+    public List<PushResult> send(List<PushMessage> batch) {
+        List<Map<String, Object>> body = new ArrayList<>();
+        for (PushMessage m : batch) {
+            Map<String, Object> msg = new LinkedHashMap<>();
+            msg.put("to", m.token());
+            msg.put("title", title(m.type()));
+            msg.put("body", bodyFor(m.type()));
+            msg.put("priority", m.highPriority() ? "high" : "default");
+            msg.put("channelId", channel(m.type()));
+            Map<String, String> data = new LinkedHashMap<>(m.data());
+            data.put("type", m.type());
+            msg.put("data", data);
+            if ("call.cancelled".equals(m.type())) {
+                msg.put("_contentAvailable", true);
+            }
+            body.add(msg);
+        }
+        List<PushResult> results = new ArrayList<>();
+        try {
+            JsonNode res = client.post().contentType(MediaType.APPLICATION_JSON).body(body).retrieve().body(JsonNode.class);
+            JsonNode data = res == null ? null : res.get("data");
+            for (int i = 0; i < batch.size(); i++) {
+                JsonNode ticket = data != null && data.isArray() && i < data.size() ? data.get(i) : null;
+                results.add(toResult(batch.get(i), ticket));
+            }
+        } catch (RestClientException e) {
+            log.warn("expo push batch failed: {}", e.getClass().getSimpleName());
+            for (PushMessage m : batch) results.add(new PushResult(m.outboxId(), Outcome.RETRYABLE_FAILURE, null, "provider_unreachable"));
+        }
+        return results;
+    }
+
+    private static PushResult toResult(PushMessage m, JsonNode ticket) {
+        if (ticket == null) return new PushResult(m.outboxId(), Outcome.RETRYABLE_FAILURE, null, "no_ticket");
+        String status = ticket.path("status").asText("");
+        if ("ok".equals(status)) return new PushResult(m.outboxId(), Outcome.ACCEPTED, ticket.path("id").asText(null), null);
+        String error = ticket.path("details").path("error").asText("");
+        if ("DeviceNotRegistered".equals(error)) return new PushResult(m.outboxId(), Outcome.INVALID_TOKEN, null, error);
+        if ("MessageTooBig".equals(error) || "InvalidCredentials".equals(error)) return new PushResult(m.outboxId(), Outcome.PERMANENT_FAILURE, null, error);
+        return new PushResult(m.outboxId(), Outcome.RETRYABLE_FAILURE, null, error.isEmpty() ? status : error);
+    }
+
+    private static String title(String type) {
+        return switch (type) {
+            case "message.new" -> "New message";
+            case "call.incoming" -> "Incoming call";
+            case "call.missed" -> "Missed call";
+            case "group.event" -> "Group update";
+            case "status.new" -> "New status";
+            case "circle.event" -> "Circle update";
+            case "reminder.due" -> "Reminder";
+            case "security.event" -> "Security alert";
+            default -> "ExiWave";
+        };
+    }
+
+    private static String bodyFor(String type) {
+        return switch (type) {
+            case "message.new" -> "You have a new message.";
+            case "call.incoming" -> "Someone is calling you.";
+            case "call.missed" -> "You missed a call.";
+            case "reminder.due" -> "A reminder is due.";
+            case "security.event" -> "There was a change to your account security.";
+            default -> "Open ExiWave to see what's new.";
+        };
+    }
+
+    private static String channel(String type) {
+        if (type.startsWith("call.")) return "calls";
+        if (type.startsWith("message.")) return "messages";
+        return "default";
+    }
+
+    @Override
+    public String name() { return "expo"; }
+}

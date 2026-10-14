@@ -1,0 +1,283 @@
+package com.exiwave.calls;
+
+import com.exiwave.calls.dto.CallDtos.*;
+import com.exiwave.common.api.PageResponse;
+import com.exiwave.common.audit.AuditService;
+import com.exiwave.common.config.ExiWaveProperties;
+import com.exiwave.common.error.ApiException;
+import com.exiwave.common.error.ErrorCode;
+import com.exiwave.common.events.DomainEvents;
+import com.exiwave.common.lifecycle.AccountDataEraser;
+import com.exiwave.common.ratelimit.RateLimiter;
+import com.exiwave.common.security.AuthenticatedUser;
+import com.exiwave.identity.Device;
+import com.exiwave.identity.DeviceRepository;
+import com.exiwave.privacy.Channel;
+import com.exiwave.privacy.CommunicationAuthorizationService;
+import com.exiwave.privacy.Decision;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.*;
+
+/**
+ * Call signalling state machine. RINGING → ACCEPTED → CONNECTED → ENDED, with ENDED reachable from
+ * every state (DECLINED, CANCELLED, BUSY, TIMEOUT, FAILED, MAX_DURATION, COMPLETED). Signalling
+ * payloads are relayed opaquely between the two participant devices; the backend never carries
+ * media. Call privacy is enforced on initiation with the CALL channel policy.
+ */
+@Service
+public class CallService implements AccountDataEraser {
+    private final CallSessionRepository calls;
+    private final DeviceRepository devices;
+    private final CommunicationAuthorizationService authz;
+    private final RateLimiter rateLimiter;
+    private final ApplicationEventPublisher events;
+    private final AuditService audit;
+    private final ExiWaveProperties props;
+    private final Clock clock;
+    private final MeterRegistry metrics;
+
+    public CallService(CallSessionRepository calls, DeviceRepository devices, CommunicationAuthorizationService authz,
+                       RateLimiter rateLimiter, ApplicationEventPublisher events, AuditService audit, ExiWaveProperties props,
+                       Clock clock, MeterRegistry metrics) {
+        this.calls = calls;
+        this.devices = devices;
+        this.authz = authz;
+        this.rateLimiter = rateLimiter;
+        this.events = events;
+        this.audit = audit;
+        this.props = props;
+        this.clock = clock;
+        this.metrics = metrics;
+    }
+
+    // ------------------------------------------------------------------ lifecycle
+
+    @Transactional
+    public CallView initiate(AuthenticatedUser me, InitiateRequest req) {
+        rateLimiter.check("call:init:" + me.userId(), 30, Duration.ofMinutes(10));
+        if (req.calleeId().equals(me.userId())) throw ApiException.badRequest("You cannot call yourself.");
+        Decision decision = authz.authorize(me.userId(), req.calleeId(), Channel.CALL);
+        if (!decision.authorized()) {
+            metrics.counter("exiwave.calls.rejected", "reason", decision.reason().name()).increment();
+            audit.denied(me.userId(), me.deviceId(), "CALL_INITIATE", "user", req.calleeId().toString(), decision.reason().name());
+            throw new ApiException(ErrorCode.COMMUNICATION_NOT_ALLOWED, "This person can't be called right now.");
+        }
+        if (!calls.findLiveForUser(me.userId()).isEmpty()) throw ApiException.invalidState("You are already in a call.");
+        Instant now = clock.instant();
+        CallSession call = new CallSession(me.userId(), req.calleeId(), me.deviceId(), req.media(), now);
+        if (!calls.findLiveForUser(req.calleeId()).isEmpty()) {
+            call.end("BUSY", now);
+            calls.save(call);
+            metrics.counter("exiwave.calls.outcome", "reason", "BUSY").increment();
+            return view(call, me.userId());
+        }
+        calls.save(call);
+        metrics.counter("exiwave.calls.initiated", "media", req.media()).increment();
+        Map<String, String> data = Map.of("callId", call.getId().toString(), "callerId", me.userId().toString(), "media", req.media());
+        for (Device d : devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(req.calleeId())) {
+            events.publishEvent(new DomainEvents.RealtimeFrame(req.calleeId(), d.getId(), "call.incoming", data));
+        }
+        if (decision.notify()) {
+            events.publishEvent(new DomainEvents.PushRequested(req.calleeId(), null, "call.incoming", "call:" + call.getId() + ":incoming",
+                    data, true, false));
+        }
+        return view(call, me.userId());
+    }
+
+    @Transactional
+    public CallView accept(AuthenticatedUser me, UUID callId) {
+        CallSession call = live(callId);
+        if (!call.getCalleeId().equals(me.userId())) throw ApiException.forbidden("Not your call.");
+        if (call.getState() != CallState.RINGING) throw ApiException.invalidState("The call is no longer ringing.");
+        Instant now = clock.instant();
+        call.accept(me.deviceId(), now);
+        calls.save(call);
+        Map<String, String> data = Map.of("callId", callId.toString(), "calleeDeviceId", me.deviceId().toString());
+        events.publishEvent(new DomainEvents.RealtimeFrame(call.getCallerId(), call.getCallerDeviceId(), "call.accepted", data));
+        // Other callee devices stop ringing.
+        for (Device d : devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(me.userId())) {
+            if (!d.getId().equals(me.deviceId()))
+                events.publishEvent(new DomainEvents.RealtimeFrame(me.userId(), d.getId(), "call.answered-elsewhere", data));
+        }
+        events.publishEvent(new DomainEvents.PushRequested(call.getCalleeId(), null, "call.cancelled", "call:" + callId + ":cancel",
+                Map.of("callId", callId.toString()), true, true));
+        return view(call, me.userId());
+    }
+
+    @Transactional
+    public CallView connected(AuthenticatedUser me, UUID callId) {
+        CallSession call = live(callId);
+        requireParticipantDevice(call, me);
+        if (call.getState() == CallState.ACCEPTED) {
+            call.connected(clock.instant());
+            calls.save(call);
+            metrics.counter("exiwave.calls.connected").increment();
+            metrics.timer("exiwave.calls.setup_time").record(Duration.between(call.getCreatedAt(), call.getConnectedAt()));
+        }
+        return view(call, me.userId());
+    }
+
+    @Transactional
+    public CallView decline(AuthenticatedUser me, UUID callId) {
+        CallSession call = live(callId);
+        if (!call.getCalleeId().equals(me.userId())) throw ApiException.forbidden("Not your call.");
+        return finish(call, "DECLINED", me.userId());
+    }
+
+    @Transactional
+    public CallView end(AuthenticatedUser me, UUID callId) {
+        CallSession call = live(callId);
+        if (!call.isParticipant(me.userId())) throw ApiException.forbidden("Not your call.");
+        String reason = call.getState() == CallState.RINGING && call.getCallerId().equals(me.userId()) ? "CANCELLED" : "COMPLETED";
+        return finish(call, reason, me.userId());
+    }
+
+    private CallView finish(CallSession call, String reason, UUID actor) {
+        Instant now = clock.instant();
+        boolean wasRinging = call.getState() == CallState.RINGING;
+        call.end(reason, now);
+        calls.save(call);
+        metrics.counter("exiwave.calls.outcome", "reason", reason).increment();
+        Map<String, String> data = Map.of("callId", call.getId().toString(), "reason", reason);
+        for (UUID userId : List.of(call.getCallerId(), call.getCalleeId())) {
+            for (Device d : devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(userId)) {
+                events.publishEvent(new DomainEvents.RealtimeFrame(userId, d.getId(), "call.ended", data));
+            }
+        }
+        if (wasRinging) {
+            // Stop the ringing push on the callee's devices; record a missed call when the caller gave up or it timed out.
+            events.publishEvent(new DomainEvents.PushRequested(call.getCalleeId(), null, "call.cancelled", "call:" + call.getId() + ":cancel",
+                    Map.of("callId", call.getId().toString()), true, true));
+            if ("CANCELLED".equals(reason) || "TIMEOUT".equals(reason)) {
+                events.publishEvent(new DomainEvents.PushRequested(call.getCalleeId(), null, "call.missed", "call:" + call.getId() + ":missed",
+                        Map.of("callId", call.getId().toString(), "callerId", call.getCallerId().toString()), false, false));
+            }
+        }
+        return view(call, actor);
+    }
+
+    // ------------------------------------------------------------------ signalling
+
+    /** Relays an opaque signal to the peer's device(s). Only the two participants' devices may send. */
+    @Transactional
+    public void signal(AuthenticatedUser me, UUID callId, Signal signal) {
+        rateLimiter.check("call:signal:" + me.deviceId(), 600, Duration.ofMinutes(1));
+        CallSession call = live(callId);
+        requireParticipantDevice(call, me);
+        UUID peer = call.peerOf(me.userId());
+        Map<String, String> data = Map.of("callId", callId.toString(), "kind", signal.kind(), "payload", signal.payload(),
+                "fromDeviceId", me.deviceId().toString());
+        UUID peerDevice = peer.equals(call.getCallerId()) ? call.getCallerDeviceId() : call.getCalleeDeviceId();
+        if (peerDevice != null) {
+            events.publishEvent(new DomainEvents.RealtimeFrame(peer, peerDevice, "call.signal", data));
+        } else {
+            // Callee has not accepted yet (early media/ICE): fan out to every callee device.
+            for (Device d : devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(peer)) {
+                events.publishEvent(new DomainEvents.RealtimeFrame(peer, d.getId(), "call.signal", data));
+            }
+        }
+        if ("screen-share".equals(signal.kind())) {
+            calls.findById(callId).ifPresent(c -> { c.setScreenShare("on".equalsIgnoreCase(signal.payload().trim())); calls.save(c); });
+        }
+        metrics.counter("exiwave.calls.signals", "kind", signal.kind()).increment();
+    }
+
+    private void requireParticipantDevice(CallSession call, AuthenticatedUser me) {
+        boolean ok = (call.getCallerId().equals(me.userId()) && call.getCallerDeviceId().equals(me.deviceId()))
+                || (call.getCalleeId().equals(me.userId()) && (call.getCalleeDeviceId() == null || call.getCalleeDeviceId().equals(me.deviceId())));
+        if (!ok) throw ApiException.forbidden("This device is not part of the call.");
+    }
+
+    // ------------------------------------------------------------------ ICE
+
+    /** STUN plus short-lived TURN credentials (coturn REST API scheme). Relay bandwidth is a separate cost. */
+    public IceConfig iceConfig(AuthenticatedUser me) {
+        List<IceServer> servers = new ArrayList<>();
+        if (props.calls().stunUris() != null && !props.calls().stunUris().isEmpty()) {
+            servers.add(new IceServer(props.calls().stunUris(), null, null));
+        }
+        var turn = props.calls().turn();
+        Instant expires = clock.instant().plus(turn.credentialTtl());
+        if (turn.uris() != null && !turn.uris().isEmpty() && turn.sharedSecret() != null && !turn.sharedSecret().isBlank()) {
+            String username = expires.getEpochSecond() + ":" + me.userId();
+            servers.add(new IceServer(turn.uris(), username, turnCredential(turn.sharedSecret(), username)));
+        }
+        return new IceConfig(servers, expires);
+    }
+
+    static String turnCredential(String secret, String username) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA1");
+            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA1"));
+            return Base64.getEncoder().encodeToString(mac.doFinal(username.getBytes(StandardCharsets.UTF_8)));
+        } catch (java.security.GeneralSecurityException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    // ------------------------------------------------------------------ queries and maintenance
+
+    @Transactional(readOnly = true)
+    public CallView get(AuthenticatedUser me, UUID callId) {
+        CallSession c = calls.findById(callId).orElseThrow(() -> ApiException.notFound("Call"));
+        if (!c.isParticipant(me.userId())) throw ApiException.notFound("Call");
+        return view(c, me.userId());
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<CallView> history(AuthenticatedUser me, int page, int size) {
+        return PageResponse.from(calls.history(me.userId(), PageRequest.of(page, Math.min(size, 100))), c -> view(c, me.userId()));
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<CallView> current(AuthenticatedUser me) {
+        return calls.findLiveForUser(me.userId()).stream().findFirst().map(c -> view(c, me.userId()));
+    }
+
+    /** Timeouts for abandoned calls and incomplete signalling sessions. */
+    @Transactional
+    public int sweep(int batch) {
+        Instant now = clock.instant();
+        int n = 0;
+        for (CallSession c : calls.findStale(CallState.RINGING, now.minus(props.calls().ringTimeout()), PageRequest.of(0, batch))) {
+            finish(c, "TIMEOUT", c.getCallerId()); n++;
+        }
+        for (CallSession c : calls.findStuckInSetup(now.minus(props.calls().setupTimeout()), PageRequest.of(0, batch))) {
+            finish(c, "FAILED", c.getCallerId()); n++;
+        }
+        for (CallSession c : calls.findOverMaxDuration(now.minus(props.calls().maxDuration()), PageRequest.of(0, batch))) {
+            finish(c, "MAX_DURATION", c.getCallerId()); n++;
+        }
+        return n;
+    }
+
+    private CallSession live(UUID callId) {
+        CallSession c = calls.findById(callId).orElseThrow(() -> ApiException.notFound("Call"));
+        if (!c.isLive()) throw ApiException.invalidState("The call has ended.");
+        return c;
+    }
+
+    private static CallView view(CallSession c, UUID viewer) {
+        return new CallView(c.getId(), c.getCallerId(), c.getCalleeId(), c.getMedia(), c.isScreenShare(), c.getState(), c.getEndReason(),
+                c.getCreatedAt(), c.getAcceptedAt(), c.getConnectedAt(), c.getEndedAt(), c.getCallerId().equals(viewer));
+    }
+
+    @Override
+    public String domain() { return "calls"; }
+
+    @Override
+    public void eraseUserData(UUID userId) {
+        calls.deleteAllInvolving(userId);
+    }
+}

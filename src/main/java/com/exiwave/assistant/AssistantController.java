@@ -1,0 +1,31 @@
+package com.exiwave.assistant;
+
+import com.exiwave.common.api.ApiResponse;
+import com.exiwave.common.security.AuthenticatedUser;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.UUID;
+
+@RestController
+@RequestMapping("/api/v1/assistant")
+@Tag(name = "@exi", description = "Everyday assistant: natural-language calling, shopping lists, reminders, media handoff")
+public class AssistantController {
+    private final AssistantService assistant;
+
+    public AssistantController(AssistantService assistant) {
+        this.assistant = assistant;
+    }
+
+    @PostMapping("/ask")
+    public ApiResponse<AssistantService.Result> ask(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody AssistantService.Request req) {
+        return ApiResponse.ok(assistant.handle(me, req));
+    }
+
+    @PostMapping("/confirm/{confirmationId}")
+    public ApiResponse<AssistantService.Result> confirm(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID confirmationId) {
+        return ApiResponse.ok(assistant.confirm(me, confirmationId));
+    }
+}

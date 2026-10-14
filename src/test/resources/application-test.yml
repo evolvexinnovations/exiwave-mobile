@@ -1,0 +1,18 @@
+exiwave:
+  security:
+    jwt-secret: test-secret-test-secret-test-secret-test-secret-0123456789
+    hash-pepper: test-pepper-test-pepper
+    internal-api-token: test-internal-token
+  auth:
+    otp:
+      dev-code: "123456"
+      resend-cooldown: PT0S
+  sms:
+    provider: log-metadata
+  rate-limit:
+    enabled: true
+  retention:
+    cleanup-interval: PT1H
+logging:
+  level:
+    com.exiwave: INFO

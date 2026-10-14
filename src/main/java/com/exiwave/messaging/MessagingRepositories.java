@@ -1,0 +1,56 @@
+package com.exiwave.messaging;
+
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+
+import java.time.Instant;
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+public final class MessagingRepositories {
+    private MessagingRepositories() {}
+
+    public interface Envelopes extends JpaRepository<MessageEnvelope, UUID> {
+        Optional<MessageEnvelope> findBySenderIdAndClientMessageId(UUID senderId, String clientMessageId);
+
+        @Query(value = "select nextval('message_sequence')", nativeQuery = true)
+        long nextSequence();
+
+        @Query("select e.id from MessageEnvelope e where e.expiresAt < :now")
+        List<UUID> findExpiredIds(Instant now, Pageable pageable);
+
+        /** Envelopes with no non-terminal deliveries left (everything acknowledged or dead). */
+        @Query("select e.id from MessageEnvelope e where e.id in :candidates and not exists (select d from MessageDelivery d where d.envelopeId = e.id and d.state in (com.exiwave.messaging.DeliveryState.QUEUED, com.exiwave.messaging.DeliveryState.DELIVERED))")
+        List<UUID> findFullyAcknowledged(Collection<UUID> candidates);
+
+        @Modifying @Query("delete from MessageEnvelope e where e.id in :ids")
+        int deleteByIds(Collection<UUID> ids);
+
+        @Query("select e.id from MessageEnvelope e where e.senderId = :userId")
+        List<UUID> findIdsBySender(UUID userId);
+    }
+
+    public interface Deliveries extends JpaRepository<MessageDelivery, UUID> {
+        @Query("select d from MessageDelivery d where d.recipientDeviceId = :deviceId and d.state in (com.exiwave.messaging.DeliveryState.QUEUED, com.exiwave.messaging.DeliveryState.DELIVERED) order by d.queuedAt asc, d.id asc")
+        List<MessageDelivery> findPendingForDevice(UUID deviceId, Pageable pageable);
+
+        @Query("select count(d) from MessageDelivery d where d.recipientDeviceId = :deviceId and d.state in (com.exiwave.messaging.DeliveryState.QUEUED, com.exiwave.messaging.DeliveryState.DELIVERED)")
+        long countPendingForDevice(UUID deviceId);
+
+        Optional<MessageDelivery> findByEnvelopeIdAndRecipientDeviceId(UUID envelopeId, UUID deviceId);
+        List<MessageDelivery> findByEnvelopeId(UUID envelopeId);
+
+        @Query("select d from MessageDelivery d where d.expiresAt < :now and d.state in (com.exiwave.messaging.DeliveryState.QUEUED, com.exiwave.messaging.DeliveryState.DELIVERED)")
+        List<MessageDelivery> findExpired(Instant now, Pageable pageable);
+
+        @Modifying @Query("update MessageDelivery d set d.state = com.exiwave.messaging.DeliveryState.DROPPED, d.ciphertext = null where d.recipientDeviceId = :deviceId and d.state in (com.exiwave.messaging.DeliveryState.QUEUED, com.exiwave.messaging.DeliveryState.DELIVERED)")
+        int dropPendingForDevice(UUID deviceId);
+
+        @Modifying @Query("delete from MessageDelivery d where d.recipientUserId = :userId")
+        int deleteByRecipient(UUID userId);
+    }
+}

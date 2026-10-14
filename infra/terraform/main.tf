@@ -1,0 +1,419 @@
+locals {
+  name = "exiwave-${var.environment}"
+}
+
+# ------------------------------------------------------------------ registry and secrets
+resource "aws_ecr_repository" "backend" {
+  name                 = "exiwave/backend"
+  image_tag_mutability = "IMMUTABLE"
+  image_scanning_configuration { scan_on_push = true }
+}
+
+resource "aws_ecr_lifecycle_policy" "backend" {
+  repository = aws_ecr_repository.backend.name
+  policy = jsonencode({ rules = [{ rulePriority = 1, description = "keep last 30", selection = { tagStatus = "any", countType = "imageCountMoreThan", countNumber = 30 }, action = { type = "expire" } }] })
+}
+
+# Values are set out-of-band (console/CLI), never in Terraform state or source.
+resource "aws_secretsmanager_secret" "app" {
+  for_each = toset(["jwt-secret", "hash-pepper", "internal-api-token", "db-password", "redis-auth", "turn-secret", "expo-push-token"])
+  name     = "${local.name}/${each.key}"
+}
+
+# ------------------------------------------------------------------ data stores
+resource "aws_db_subnet_group" "db" {
+  name       = "${local.name}-db"
+  subnet_ids = var.private_subnet_ids
+}
+
+resource "aws_security_group" "db" {
+  name   = "${local.name}-db"
+  vpc_id = var.vpc_id
+  ingress {
+    from_port = 5432
+    to_port = 5432
+    protocol = "tcp"
+    security_groups = [aws_security_group.app.id]
+  }
+  egress {
+    from_port = 0
+    to_port = 0
+    protocol = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+resource "aws_db_parameter_group" "pg" {
+  name   = "${local.name}-pg16"
+  family = "postgres16"
+  parameter {
+    name = "log_min_duration_statement"
+    value = "500"
+  }
+  parameter {
+    name = "idle_in_transaction_session_timeout"
+    value = "60000"
+  }
+  parameter {
+    name = "statement_timeout"
+    value = "30000"
+  }
+}
+
+resource "aws_db_instance" "pg" {
+  identifier                      = "${local.name}-pg"
+  engine                          = "postgres"
+  engine_version                  = "16"
+  instance_class                  = var.db_instance_class
+  allocated_storage               = var.db_allocated_storage
+  max_allocated_storage           = var.db_allocated_storage * 4
+  storage_encrypted               = true
+  db_name                         = "exiwave"
+  username                        = "exiwave"
+  manage_master_user_password     = true
+  multi_az                        = var.db_multi_az
+  db_subnet_group_name            = aws_db_subnet_group.db.name
+  vpc_security_group_ids          = [aws_security_group.db.id]
+  parameter_group_name            = aws_db_parameter_group.pg.name
+  backup_retention_period         = 14
+  deletion_protection             = var.environment == "prod"
+  skip_final_snapshot             = var.environment != "prod"
+  performance_insights_enabled    = true
+  enabled_cloudwatch_logs_exports = ["postgresql"]
+  apply_immediately               = false
+}
+
+resource "aws_elasticache_subnet_group" "redis" {
+  name       = "${local.name}-redis"
+  subnet_ids = var.private_subnet_ids
+}
+
+resource "aws_security_group" "redis" {
+  name   = "${local.name}-redis"
+  vpc_id = var.vpc_id
+  ingress {
+    from_port = 6379
+    to_port = 6379
+    protocol = "tcp"
+    security_groups = [aws_security_group.app.id]
+  }
+  egress {
+    from_port = 0
+    to_port = 0
+    protocol = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+resource "aws_elasticache_replication_group" "redis" {
+  replication_group_id       = "${local.name}-redis"
+  description                = "ExiWave presence, rate limits, policy cache, realtime fan-out"
+  engine                     = "redis"
+  node_type                  = var.redis_node_type
+  num_cache_clusters         = 2
+  automatic_failover_enabled = true
+  multi_az_enabled           = true
+  at_rest_encryption_enabled = true
+  transit_encryption_enabled = true
+  subnet_group_name          = aws_elasticache_subnet_group.redis.name
+  security_group_ids         = [aws_security_group.redis.id]
+  parameter_group_name       = "default.redis7"
+}
+
+# ------------------------------------------------------------------ load balancer
+resource "aws_security_group" "alb" {
+  name   = "${local.name}-alb"
+  vpc_id = var.vpc_id
+  ingress {
+    from_port = 443
+    to_port = 443
+    protocol = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+  egress {
+    from_port = 0
+    to_port = 0
+    protocol = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+resource "aws_lb" "public" {
+  name               = "${local.name}-alb"
+  load_balancer_type = "application"
+  subnets            = var.public_subnet_ids
+  security_groups    = [aws_security_group.alb.id]
+  idle_timeout       = 120 # > STOMP heartbeat (20s) so idle sockets survive; WebSockets are proxied natively
+  drop_invalid_header_fields = true
+}
+
+resource "aws_lb_target_group" "app" {
+  name                 = "${local.name}-tg"
+  port                 = 8080
+  protocol             = "HTTP"
+  target_type          = "ip"
+  vpc_id               = var.vpc_id
+  deregistration_delay = 30 # >= server.lifecycle.timeout-per-shutdown-phase (25s): connection draining
+  health_check {
+    path                = "/actuator/health/readiness"
+    interval            = 15
+    timeout             = 5
+    healthy_threshold   = 2
+    unhealthy_threshold = 3
+    matcher             = "200"
+  }
+}
+
+resource "aws_lb_listener" "https" {
+  load_balancer_arn = aws_lb.public.arn
+  port              = 443
+  protocol          = "HTTPS"
+  ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+  certificate_arn   = var.certificate_arn
+  default_action {
+    type = "forward"
+    target_group_arn = aws_lb_target_group.app.arn
+  }
+}
+
+# /internal/** is never reachable through the public listener.
+resource "aws_lb_listener_rule" "block_internal" {
+  listener_arn = aws_lb_listener.https.arn
+  priority     = 1
+  action {
+    type = "fixed-response"
+    fixed_response {
+      content_type = "application/json"
+      status_code = "404"
+      message_body = "{\"success\":false,\"errorCode\":\"NOT_FOUND\"}"
+    }
+  }
+  condition { path_pattern { values = ["/internal/*", "/actuator/prometheus", "/actuator/metrics*"] } }
+}
+
+# ------------------------------------------------------------------ ECS / Fargate
+resource "aws_ecs_cluster" "main" {
+  name = local.name
+  setting {
+    name = "containerInsights"
+    value = "enabled"
+  }
+}
+
+resource "aws_cloudwatch_log_group" "app" {
+  name              = "/ecs/${local.name}/backend"
+  retention_in_days = 30
+}
+
+resource "aws_security_group" "app" {
+  name   = "${local.name}-app"
+  vpc_id = var.vpc_id
+  ingress {
+    from_port = 8080
+    to_port = 8080
+    protocol = "tcp"
+    security_groups = [aws_security_group.alb.id]
+  }
+  egress {
+    from_port = 0
+    to_port = 0
+    protocol = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+data "aws_iam_policy_document" "ecs_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type = "Service"
+      identifiers = ["ecs-tasks.amazonaws.com"]
+    }
+  }
+}
+
+# Execution role: pull image, write logs, read the listed secrets. Nothing else.
+resource "aws_iam_role" "execution" {
+  name               = "${local.name}-ecs-execution"
+  assume_role_policy = data.aws_iam_policy_document.ecs_assume.json
+}
+resource "aws_iam_role_policy_attachment" "execution" {
+  role       = aws_iam_role.execution.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+}
+resource "aws_iam_role_policy" "execution_secrets" {
+  role = aws_iam_role.execution.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{ Effect = "Allow", Action = ["secretsmanager:GetSecretValue"],
+      Resource = concat([for s in aws_secretsmanager_secret.app : s.arn], [aws_db_instance.pg.master_user_secret[0].secret_arn]) }]
+  })
+}
+
+# Task role: the application itself needs no AWS API access today (no S3, no SNS). Least privilege = empty.
+resource "aws_iam_role" "task" {
+  name               = "${local.name}-ecs-task"
+  assume_role_policy = data.aws_iam_policy_document.ecs_assume.json
+}
+
+locals {
+  container_env = [
+    { name = "SPRING_PROFILES_ACTIVE", value = "prod" },
+    { name = "EXIWAVE_DB_URL", value = "jdbc:postgresql://${aws_db_instance.pg.address}:5432/exiwave?sslmode=require" },
+    { name = "EXIWAVE_DB_USERNAME", value = "exiwave" },
+    { name = "EXIWAVE_DB_POOL_MAX", value = "10" },
+    { name = "EXIWAVE_REDIS_HOST", value = aws_elasticache_replication_group.redis.primary_endpoint_address },
+    { name = "EXIWAVE_REDIS_SSL", value = "true" },
+    { name = "EXIWAVE_ALLOWED_ORIGINS", value = var.allowed_origins },
+    { name = "EXIWAVE_PUSH_PROVIDER", value = "expo" },
+    { name = "EXIWAVE_LOG_FORMAT", value = "ecs" },
+    { name = "EXIWAVE_FLYWAY_AT_BOOT", value = "false" },
+  ]
+  container_secrets = [
+    { name = "EXIWAVE_JWT_SECRET", valueFrom = aws_secretsmanager_secret.app["jwt-secret"].arn },
+    { name = "EXIWAVE_HASH_PEPPER", valueFrom = aws_secretsmanager_secret.app["hash-pepper"].arn },
+    { name = "EXIWAVE_INTERNAL_API_TOKEN", valueFrom = aws_secretsmanager_secret.app["internal-api-token"].arn },
+    { name = "EXIWAVE_DB_PASSWORD", valueFrom = "${aws_db_instance.pg.master_user_secret[0].secret_arn}:password::" },
+    { name = "EXIWAVE_REDIS_PASSWORD", valueFrom = aws_secretsmanager_secret.app["redis-auth"].arn },
+    { name = "EXIWAVE_TURN_SECRET", valueFrom = aws_secretsmanager_secret.app["turn-secret"].arn },
+    { name = "EXPO_PUSH_ACCESS_TOKEN", valueFrom = aws_secretsmanager_secret.app["expo-push-token"].arn },
+  ]
+}
+
+resource "aws_ecs_task_definition" "app" {
+  family                   = "${local.name}-backend"
+  requires_compatibilities = ["FARGATE"]
+  network_mode             = "awsvpc"
+  cpu                      = var.task_cpu
+  memory                   = var.task_memory
+  execution_role_arn       = aws_iam_role.execution.arn
+  task_role_arn            = aws_iam_role.task.arn
+  runtime_platform {
+    operating_system_family = "LINUX"
+    cpu_architecture = "X86_64"
+  }
+  container_definitions = jsonencode([{
+    name         = "backend"
+    image        = var.image
+    essential    = true
+    portMappings = [{ containerPort = 8080, protocol = "tcp" }]
+    environment  = local.container_env
+    secrets      = local.container_secrets
+    stopTimeout  = 30
+    logConfiguration = { logDriver = "awslogs", options = { awslogs-group = aws_cloudwatch_log_group.app.name, awslogs-region = var.region, awslogs-stream-prefix = "backend" } }
+    healthCheck  = { command = ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/actuator/health/liveness || exit 1"], interval = 30, timeout = 5, retries = 3, startPeriod = 60 }
+  }])
+}
+
+# One-off migration task: same image, runs Flyway and exits. Executed by the deploy workflow before rollout.
+resource "aws_ecs_task_definition" "migrate" {
+  family                   = "${local.name}-migrate"
+  requires_compatibilities = ["FARGATE"]
+  network_mode             = "awsvpc"
+  cpu                      = 512
+  memory                   = 1024
+  execution_role_arn       = aws_iam_role.execution.arn
+  task_role_arn            = aws_iam_role.task.arn
+  container_definitions = jsonencode([{
+    name        = "migrate"
+    image       = var.image
+    essential   = true
+    command     = ["java", "org.springframework.boot.loader.launch.JarLauncher", "--spring.main.web-application-type=none", "--spring.flyway.enabled=true", "--exiwave.migrate-only=true"]
+    environment = concat(local.container_env, [{ name = "EXIWAVE_FLYWAY_AT_BOOT", value = "true" }])
+    secrets     = local.container_secrets
+    logConfiguration = { logDriver = "awslogs", options = { awslogs-group = aws_cloudwatch_log_group.app.name, awslogs-region = var.region, awslogs-stream-prefix = "migrate" } }
+  }])
+}
+
+resource "aws_ecs_service" "app" {
+  name                               = "${local.name}-backend"
+  cluster                            = aws_ecs_cluster.main.id
+  task_definition                    = aws_ecs_task_definition.app.arn
+  desired_count                      = var.desired_count
+  launch_type                        = "FARGATE"
+  health_check_grace_period_seconds  = 90
+  deployment_minimum_healthy_percent = 100
+  deployment_maximum_percent         = 200
+  deployment_circuit_breaker {
+    enable = true
+    rollback = true
+  }
+  network_configuration {
+    subnets          = var.private_subnet_ids
+    security_groups  = [aws_security_group.app.id]
+    assign_public_ip = false
+  }
+  load_balancer {
+    target_group_arn = aws_lb_target_group.app.arn
+    container_name   = "backend"
+    container_port   = 8080
+  }
+  lifecycle { ignore_changes = [task_definition, desired_count] } # deploy workflow owns these
+}
+
+resource "aws_appautoscaling_target" "app" {
+  max_capacity       = var.max_count
+  min_capacity       = var.min_count
+  resource_id        = "service/${aws_ecs_cluster.main.name}/${aws_ecs_service.app.name}"
+  scalable_dimension = "ecs:service:DesiredCount"
+  service_namespace  = "ecs"
+}
+
+resource "aws_appautoscaling_policy" "cpu" {
+  name               = "${local.name}-cpu"
+  policy_type        = "TargetTrackingScaling"
+  resource_id        = aws_appautoscaling_target.app.resource_id
+  scalable_dimension = aws_appautoscaling_target.app.scalable_dimension
+  service_namespace  = aws_appautoscaling_target.app.service_namespace
+  target_tracking_scaling_policy_configuration {
+    target_value       = 60
+    scale_in_cooldown  = 300
+    scale_out_cooldown = 60
+    predefined_metric_specification { predefined_metric_type = "ECSServiceAverageCPUUtilization" }
+  }
+}
+
+# ------------------------------------------------------------------ alarms and budget
+resource "aws_cloudwatch_metric_alarm" "alb_5xx" {
+  alarm_name          = "${local.name}-alb-5xx"
+  namespace           = "AWS/ApplicationELB"
+  metric_name         = "HTTPCode_Target_5XX_Count"
+  statistic           = "Sum"
+  period              = 60
+  evaluation_periods  = 3
+  threshold           = 20
+  comparison_operator = "GreaterThanThreshold"
+  dimensions          = { LoadBalancer = aws_lb.public.arn_suffix }
+  alarm_actions       = var.alarm_sns_topic_arn == "" ? [] : [var.alarm_sns_topic_arn]
+}
+
+resource "aws_cloudwatch_metric_alarm" "db_connections" {
+  alarm_name          = "${local.name}-rds-connections"
+  namespace           = "AWS/RDS"
+  metric_name         = "DatabaseConnections"
+  statistic           = "Average"
+  period              = 60
+  evaluation_periods  = 5
+  threshold           = var.max_count * 10 * 0.8 # tasks x pool size, 80%
+  comparison_operator = "GreaterThanThreshold"
+  dimensions          = { DBInstanceIdentifier = aws_db_instance.pg.identifier }
+  alarm_actions       = var.alarm_sns_topic_arn == "" ? [] : [var.alarm_sns_topic_arn]
+}
+
+resource "aws_budgets_budget" "monthly" {
+  name         = "${local.name}-monthly"
+  budget_type  = "COST"
+  limit_amount = tostring(var.monthly_budget_usd)
+  limit_unit   = "USD"
+  time_unit    = "MONTHLY"
+  cost_filter {
+    name = "TagKeyValue"
+    values = ["user:Project$exiwave"]
+  }
+}
+
+output "alb_dns_name" { value = aws_lb.public.dns_name }
+output "ecr_repository_url" { value = aws_ecr_repository.backend.repository_url }
+output "ecs_cluster" { value = aws_ecs_cluster.main.name }
+output "ecs_service" { value = aws_ecs_service.app.name }
+output "migrate_task_definition" { value = aws_ecs_task_definition.migrate.family }

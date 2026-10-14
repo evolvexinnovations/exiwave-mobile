@@ -1,0 +1,198 @@
+spring:
+  application:
+    name: exiwave-backend
+  main:
+    banner-mode: off
+  datasource:
+    url: ${EXIWAVE_DB_URL:jdbc:postgresql://localhost:5432/exiwave}
+    username: ${EXIWAVE_DB_USERNAME:exiwave}
+    password: ${EXIWAVE_DB_PASSWORD:exiwave}
+    hikari:
+      # Sized for RDS: each Fargate task gets at most this many connections.
+      maximum-pool-size: ${EXIWAVE_DB_POOL_MAX:10}
+      minimum-idle: 2
+      connection-timeout: 5000
+      validation-timeout: 3000
+      max-lifetime: 1500000
+      leak-detection-threshold: 20000
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+          batch_size: 50
+        order_inserts: true
+        order_updates: true
+        query:
+          # Fail loudly on accidentally unbounded pagination
+          fail_on_pagination_over_collection_fetch: true
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    validate-on-migrate: true
+  data:
+    redis:
+      host: ${EXIWAVE_REDIS_HOST:localhost}
+      port: ${EXIWAVE_REDIS_PORT:6379}
+      password: ${EXIWAVE_REDIS_PASSWORD:}
+      ssl:
+        enabled: ${EXIWAVE_REDIS_SSL:false}
+      timeout: 2s
+      lettuce:
+        shutdown-timeout: 200ms
+  jackson:
+    default-property-inclusion: non_null
+    serialization:
+      write-dates-as-timestamps: false
+  servlet:
+    multipart:
+      max-file-size: 26MB
+      max-request-size: 27MB
+  lifecycle:
+    # Connection draining: ALB deregistration delay should be >= this.
+    timeout-per-shutdown-phase: 25s
+  threads:
+    # Virtual threads deliberately OFF until pool/DB behaviour is load-tested (brief §26).
+    virtual:
+      enabled: false
+
+server:
+  port: ${PORT:8080}
+  shutdown: graceful
+  forward-headers-strategy: framework
+  max-http-request-header-size: 16KB
+  tomcat:
+    max-http-form-post-size: 1MB
+    max-swallow-size: 2MB
+    connection-timeout: 10s
+    keep-alive-timeout: 65s
+    threads:
+      max: ${EXIWAVE_HTTP_THREADS:200}
+  error:
+    include-message: never
+    include-stacktrace: never
+    include-exception: false
+    whitelabel:
+      enabled: false
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      show-details: when_authorized
+      probes:
+        enabled: true
+      group:
+        liveness:
+          include: livenessState
+        readiness:
+          # Redis is optional for readiness: degraded mode is documented, not a crash.
+          include: readinessState,db
+  health:
+    redis:
+      enabled: true
+  metrics:
+    tags:
+      application: exiwave-backend
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+  tracing:
+    sampling:
+      probability: ${EXIWAVE_TRACE_SAMPLING:0.05}
+  otlp:
+    tracing:
+      endpoint: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:http://localhost:4318/v1/traces}
+
+springdoc:
+  api-docs:
+    path: /api-docs
+  swagger-ui:
+    path: /swagger-ui
+    enabled: ${EXIWAVE_SWAGGER_ENABLED:true}
+
+logging:
+  level:
+    root: INFO
+    com.exiwave: INFO
+    org.hibernate.SQL: WARN
+    org.springframework.security: WARN
+  structured:
+    format:
+      console: ${EXIWAVE_LOG_FORMAT:}
+
+exiwave:
+  security:
+    # HS256 secret for access tokens. MUST come from Secrets Manager in production (>= 32 bytes).
+    jwt-secret: ${EXIWAVE_JWT_SECRET:}
+    jwt-issuer: exiwave
+    access-token-ttl: ${EXIWAVE_ACCESS_TTL:PT1H}
+    refresh-token-ttl: ${EXIWAVE_REFRESH_TTL:P30D}
+    # Server pepper for hashing phone numbers in contact discovery and OTP codes.
+    hash-pepper: ${EXIWAVE_HASH_PEPPER:}
+    allowed-origins: ${EXIWAVE_ALLOWED_ORIGINS:http://localhost:5173,http://localhost:8081}
+    # Internal/ops endpoints (e.g. admin) are protected by a separate bearer secret.
+    internal-api-token: ${EXIWAVE_INTERNAL_API_TOKEN:}
+  auth:
+    otp:
+      length: 6
+      ttl: PT5M
+      max-attempts: 5
+      resend-cooldown: PT30S
+      # Dev/test ONLY: fixed OTP accepted for every number. Refused on the prod profile.
+      dev-code: ${EXIWAVE_OTP_DEV_CODE:}
+    max-sessions-per-user: 10
+  sms:
+    provider: ${EXIWAVE_SMS_PROVIDER:none}   # none | log-metadata | <future adapter>
+  push:
+    provider: ${EXIWAVE_PUSH_PROVIDER:none}  # none | expo
+    expo:
+      url: https://exp.host/--/api/v2/push/send
+      access-token: ${EXPO_PUSH_ACCESS_TOKEN:}
+    max-attempts: 5
+    batch-size: 100
+  messaging:
+    max-envelope-bytes: 65536
+    queue-retention: P7D
+    max-pending-per-recipient-device: 5000
+    sync-page-size: 100
+  transfer:
+    max-bytes: 26214400           # 25 MiB temporary relay limit
+    session-ttl: PT24H
+    allowed-content-types: image/jpeg,image/png,image/webp,image/gif,video/mp4,video/3gpp,audio/aac,audio/mp4,audio/ogg,audio/mpeg,application/pdf,application/octet-stream,application/zip,text/plain
+  status:
+    ttl: PT24H
+    max-payload-bytes: 1048576
+  calls:
+    ring-timeout: PT45S
+    setup-timeout: PT90S
+    max-duration: PT4H
+    turn:
+      uris: ${EXIWAVE_TURN_URIS:}            # comma separated, e.g. turn:turn.exiwave.com:3478?transport=udp
+      shared-secret: ${EXIWAVE_TURN_SECRET:} # coturn static-auth-secret
+      credential-ttl: PT6H
+    stun-uris: ${EXIWAVE_STUN_URIS:stun:stun.l.google.com:19302}
+  realtime:
+    max-connections-per-user: 5
+    presence-ttl: PT60S
+    instance-id: ${HOSTNAME:local}
+  rate-limit:
+    enabled: true
+  assistant:
+    provider: ${EXIWAVE_AI_PROVIDER:rules}    # rules | openai-compatible
+    openai:
+      base-url: ${EXIWAVE_AI_BASE_URL:}
+      api-key: ${EXIWAVE_AI_API_KEY:}
+      model: ${EXIWAVE_AI_MODEL:}
+    timeout: PT8S
+    daily-quota-per-user: 500
+  retention:
+    cleanup-interval: PT60S
+    deletion-grace: P30D
+    audit-retention: P180D

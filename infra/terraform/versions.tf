@@ -1,0 +1,18 @@
+terraform {
+  required_version = ">= 1.6"
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 5.70"
+    }
+  }
+  # Remote state: configure per environment, e.g.
+  # backend "s3" { bucket = "exiwave-tfstate" key = "backend/prod.tfstate" region = "ap-south-1" dynamodb_table = "exiwave-tflock" }
+}
+
+provider "aws" {
+  region = var.region
+  default_tags {
+    tags = { Project = "exiwave", Environment = var.environment, ManagedBy = "terraform" }
+  }
+}

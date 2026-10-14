@@ -1,0 +1,34 @@
+package com.exiwave.assistant;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class RuleBasedIntentParserTest {
+    private final RuleBasedIntentParser p = new RuleBasedIntentParser();
+
+    @Test
+    void recognisesApprovedScope() {
+        assertThat(p.parse("@exi, call Mom", List.of()).type()).isEqualTo(Intent.Type.CALL_CONTACT);
+        assertThat(p.parse("call Mom", List.of()).slot("who")).isEqualTo("Mom");
+        assertThat(p.parse("video call Dad", List.of()).slot("media")).isEqualTo("VIDEO");
+        Intent add = p.parse("@exi add milk to my shopping list", List.of());
+        assertThat(add.type()).isEqualTo(Intent.Type.ADD_SHOPPING_ITEM);
+        assertThat(add.slot("item")).isEqualTo("milk");
+        Intent rem = p.parse("remind me at 6 PM to call the plumber", List.of());
+        assertThat(rem.type()).isEqualTo(Intent.Type.CREATE_REMINDER);
+        assertThat(rem.slot("when")).isEqualTo("at 6 PM");
+        assertThat(rem.slot("task")).isEqualTo("call the plumber");
+        assertThat(p.parse("play lo-fi beats on youtube", List.of()).type()).isEqualTo(Intent.Type.SEARCH_YOUTUBE);
+        assertThat(p.parse("play jazz on spotify", List.of()).slot("query")).isEqualTo("jazz");
+        assertThat(p.parse("remember that my car is parked on level 3", List.of()).type()).isEqualTo(Intent.Type.REMEMBER);
+    }
+
+    @Test
+    void everythingElseIsUnsupported() {
+        assertThat(p.parse("transfer 500 rupees to Bob", List.of()).type()).isEqualTo(Intent.Type.UNSUPPORTED);
+        assertThat(p.parse("delete all my messages", List.of()).type()).isEqualTo(Intent.Type.UNSUPPORTED);
+    }
+}

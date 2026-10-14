@@ -1,0 +1,31 @@
+package com.exiwave.common.events;
+
+import java.util.UUID;
+
+/**
+ * Cross-domain application events. Published with Spring's ApplicationEventPublisher; consumed by
+ * other domains (e.g. realtime pushes a frame, notifications enqueues a push). All are plain data
+ * carrying ids only.
+ */
+public final class DomainEvents {
+    private DomainEvents() {}
+
+    /** A user's communication policy changed; caches invalidate, devices re-sync. */
+    public record PolicyChanged(UUID userId, long version) {}
+
+    /** A device was revoked; its sessions, queue rows and push tokens are gone. */
+    public record DeviceRevoked(UUID userId, UUID deviceId) {}
+
+    /** Account state changed (SUSPENDED, DELETION_REQUESTED, DELETED, ACTIVE). */
+    public record AccountStateChanged(UUID userId, String state) {}
+
+    /** Something is waiting for a recipient device (message, group event, status, call). */
+    public record RealtimeFrame(UUID userId, UUID deviceId, String type, Object payload) {}
+
+    /** Membership/settings change in a group; messaging turns it into a queued system envelope for members. */
+    public record GroupEvent(UUID groupId, String type, UUID actorId, UUID subjectId, java.util.List<UUID> memberIds) {}
+
+    /** A push notification should be considered for the user (subject to policy + device tokens). */
+    public record PushRequested(UUID userId, UUID onlyDeviceId, String type, String dedupeKey, java.util.Map<String, String> data,
+                                boolean highPriority, boolean bypassQuietHours) {}
+}

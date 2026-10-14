@@ -1,0 +1,229 @@
+package com.exiwave.notifications;
+
+import com.exiwave.common.config.ExiWaveProperties;
+import com.exiwave.common.events.DomainEvents;
+import com.exiwave.common.lifecycle.AccountDataEraser;
+import com.exiwave.common.security.AuthenticatedUser;
+import com.exiwave.identity.Device;
+import com.exiwave.identity.DeviceRepository;
+import com.exiwave.identity.User;
+import com.exiwave.identity.UserRepository;
+import com.exiwave.notifications.push.PushProvider;
+import com.exiwave.realtime.PresenceService;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.event.EventListener;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.*;
+
+/**
+ * Push coordination. Requests arrive as {@link DomainEvents.PushRequested} after the originating
+ * transaction commits. The service applies account state, preferences, device token validity and
+ * (for non-call pushes) presence, then writes an idempotent outbox row. A scheduled dispatcher
+ * claims due rows with SKIP LOCKED (safe across ECS tasks), sends in batches, and records provider
+ * outcomes with bounded retries. Policy (quiet hours/DND/blocks) was already decided upstream via
+ * the central evaluator — this layer cannot widen it, only narrow it.
+ */
+@Service
+public class NotificationService implements AccountDataEraser {
+    private static final Logger log = LoggerFactory.getLogger(NotificationService.class);
+    private static final int MAX_CLAIM = 200;
+
+    private final NotificationRepositories.Outbox outbox;
+    private final NotificationRepositories.Preferences preferences;
+    private final DeviceRepository devices;
+    private final UserRepository users;
+    private final PresenceService presence;
+    private final PushProvider provider;
+    private final ObjectMapper mapper;
+    private final ExiWaveProperties props;
+    private final Clock clock;
+    private final MeterRegistry metrics;
+
+    public NotificationService(NotificationRepositories.Outbox outbox, NotificationRepositories.Preferences preferences,
+                               DeviceRepository devices, UserRepository users, PresenceService presence, PushProvider provider,
+                               ObjectMapper mapper, ExiWaveProperties props, Clock clock, MeterRegistry metrics) {
+        this.outbox = outbox;
+        this.preferences = preferences;
+        this.devices = devices;
+        this.users = users;
+        this.presence = presence;
+        this.provider = provider;
+        this.mapper = mapper;
+        this.props = props;
+        this.clock = clock;
+        this.metrics = metrics;
+    }
+
+    // ------------------------------------------------------------------ enqueue
+
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void onPushRequested(DomainEvents.PushRequested e) {
+        if (!users.findById(e.userId()).map(User::isActive).orElse(false)) return;
+        NotificationPreference pref = preferences.findById(e.userId()).orElseGet(() -> new NotificationPreference(e.userId()));
+        if (!pref.allows(e.type())) {
+            metrics.counter("exiwave.push.skipped", "reason", "preference").increment();
+            return;
+        }
+        List<Device> targets = e.onlyDeviceId() != null
+                ? devices.findById(e.onlyDeviceId()).filter(Device::isActive).map(List::of).orElse(List.of())
+                : devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(e.userId());
+        boolean isCall = e.type().startsWith("call.");
+        Instant now = clock.instant();
+        for (Device d : targets) {
+            if (!d.hasUsablePushToken()) continue;
+            // A device with an open socket already received the realtime frame; calls still get a push
+            // so the OS can show the call UI even when the socket is dormant in the background.
+            if (!isCall && presence.isDeviceOnline(d.getId())) {
+                metrics.counter("exiwave.push.skipped", "reason", "online").increment();
+                continue;
+            }
+            String dedupe = e.dedupeKey() + ":" + d.getId();
+            if (dedupe.length() > 128) dedupe = dedupe.substring(0, 128);
+            if (outbox.existsByDedupeKey(dedupe)) continue;
+            try {
+                outbox.save(new PushOutbox(e.userId(), d.getId(), e.type(), dedupe, writeData(e.data()), e.highPriority(), now));
+                metrics.counter("exiwave.push.enqueued", "type", e.type()).increment();
+            } catch (DataIntegrityViolationException dup) {
+                metrics.counter("exiwave.push.skipped", "reason", "duplicate").increment();
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ dispatch
+
+    @Scheduled(fixedDelayString = "PT2S", initialDelayString = "PT10S")
+    public void dispatch() {
+        try {
+            dispatchBatch();
+        } catch (RuntimeException e) {
+            log.error("push dispatch failed", e);
+        }
+    }
+
+    @Transactional
+    public int dispatchBatch() {
+        Instant now = clock.instant();
+        List<PushOutbox> due = outbox.claimDue(now, Math.min(MAX_CLAIM, props.push().batchSize()));
+        if (due.isEmpty()) return 0;
+        Map<UUID, Device> deviceById = new HashMap<>();
+        devices.findAllById(due.stream().map(PushOutbox::getDeviceId).collect(java.util.stream.Collectors.toSet()))
+                .forEach(d -> deviceById.put(d.getId(), d));
+        List<PushProvider.PushMessage> batch = new ArrayList<>();
+        Map<String, PushOutbox> byId = new HashMap<>();
+        for (PushOutbox o : due) {
+            Device d = deviceById.get(o.getDeviceId());
+            if (d == null || !d.isActive() || !d.hasUsablePushToken()) {
+                o.dropped("no_usable_token");
+                outbox.save(o);
+                continue;
+            }
+            byId.put(o.getId().toString(), o);
+            batch.add(new PushProvider.PushMessage(o.getId().toString(), d.getPushToken(), o.getType(), readData(o.getDataJson()), o.isHighPriority()));
+        }
+        if (batch.isEmpty()) return due.size();
+        for (PushProvider.PushResult r : provider.send(batch)) {
+            PushOutbox o = byId.get(r.outboxId());
+            if (o == null) continue;
+            switch (r.outcome()) {
+                case ACCEPTED -> { o.sent(r.ticket(), now); metrics.counter("exiwave.push.result", "outcome", "accepted").increment(); }
+                case INVALID_TOKEN -> {
+                    o.dropped(r.error());
+                    Device d = deviceById.get(o.getDeviceId());
+                    if (d != null) { d.markPushTokenInvalid(now); devices.save(d); }
+                    metrics.counter("exiwave.push.result", "outcome", "invalid_token").increment();
+                }
+                case PERMANENT_FAILURE -> { o.failed(r.error()); metrics.counter("exiwave.push.result", "outcome", "permanent_failure").increment(); }
+                case RETRYABLE_FAILURE -> {
+                    if (o.getAttempts() + 1 >= props.push().maxAttempts()) {
+                        o.failed(r.error());
+                        metrics.counter("exiwave.push.result", "outcome", "exhausted").increment();
+                    } else {
+                        o.retryLater(r.error(), now.plus(backoff(o.getAttempts() + 1)));
+                        metrics.counter("exiwave.push.result", "outcome", "retry").increment();
+                    }
+                }
+            }
+            outbox.save(o);
+        }
+        return due.size();
+    }
+
+    static Duration backoff(int attempt) {
+        long seconds = Math.min(600, (long) Math.pow(2, attempt) * 5);
+        return Duration.ofSeconds(seconds);
+    }
+
+    // ------------------------------------------------------------------ preferences
+
+    public record PreferenceView(boolean messages, boolean calls, boolean groups, boolean status, boolean circles, boolean reminders, boolean security) {}
+    public record UpdatePreferences(Boolean messages, Boolean calls, Boolean groups, Boolean status, Boolean circles, Boolean reminders, Boolean security) {}
+
+    @Transactional(readOnly = true)
+    public PreferenceView preferences(AuthenticatedUser me) {
+        return view(preferences.findById(me.userId()).orElseGet(() -> new NotificationPreference(me.userId())));
+    }
+
+    @Transactional
+    public PreferenceView updatePreferences(AuthenticatedUser me, UpdatePreferences req) {
+        NotificationPreference p = preferences.findById(me.userId()).orElseGet(() -> new NotificationPreference(me.userId()));
+        p.apply(req.messages(), req.calls(), req.groups(), req.status(), req.circles(), req.reminders(), req.security());
+        return view(preferences.save(p));
+    }
+
+    private static PreferenceView view(NotificationPreference p) {
+        return new PreferenceView(p.isMessages(), p.isCalls(), p.isGroups(), p.isStatus(), p.isCircles(), p.isReminders(), p.isSecurity());
+    }
+
+    // ------------------------------------------------------------------ maintenance
+
+    @EventListener
+    @Transactional
+    public void onDeviceRevoked(DomainEvents.DeviceRevoked e) {
+        outbox.dropPendingForDevice(e.deviceId());
+    }
+
+    @Transactional
+    public int purgeOld(Duration keep) {
+        return outbox.deleteOlderThan(clock.instant().minus(keep));
+    }
+
+    @Override
+    public String domain() { return "notifications"; }
+
+    @Override
+    public void eraseUserData(UUID userId) {
+        outbox.deleteByUserId(userId);
+        preferences.deleteById(userId);
+    }
+
+    private String writeData(Map<String, String> data) {
+        try {
+            return mapper.writeValueAsString(data == null ? Map.of() : data);
+        } catch (Exception e) {
+            return "{}";
+        }
+    }
+
+    private Map<String, String> readData(String json) {
+        try {
+            return mapper.readValue(json, new TypeReference<Map<String, String>>() {});
+        } catch (Exception e) {
+            return Map.of();
+        }
+    }
+}

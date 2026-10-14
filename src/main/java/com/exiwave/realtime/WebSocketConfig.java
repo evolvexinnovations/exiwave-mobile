@@ -1,0 +1,68 @@
+package com.exiwave.realtime;
+
+import com.exiwave.common.config.ExiWaveProperties;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
+import org.springframework.messaging.simp.config.ChannelRegistration;
+import org.springframework.messaging.simp.config.MessageBrokerRegistry;
+import org.springframework.web.socket.config.annotation.EnableWebSocketMessageBroker;
+import org.springframework.web.socket.config.annotation.StompEndpointRegistry;
+import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerConfigurer;
+import org.springframework.web.socket.config.annotation.WebSocketTransportRegistration;
+
+/**
+ * STOMP over a native WebSocket at {@code /ws} (no SockJS), the same transport the ExiWave mobile
+ * client already speaks. Authentication happens on the STOMP CONNECT frame, not the HTTP upgrade,
+ * because React Native cannot set arbitrary headers on the upgrade reliably; the Origin header is
+ * still validated against the allow-list.
+ *
+ * Destinations: clients subscribe only to {@code /user/queue/events}; they publish to {@code /app/**}.
+ */
+@Configuration
+@EnableWebSocketMessageBroker
+public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
+    private final ExiWaveProperties props;
+    private final StompAuthInterceptor auth;
+    private final ThreadPoolTaskScheduler scheduler;
+
+    public WebSocketConfig(ExiWaveProperties props, StompAuthInterceptor auth,
+                           @Qualifier("taskScheduler") ThreadPoolTaskScheduler scheduler) {
+        this.props = props;
+        this.auth = auth;
+        this.scheduler = scheduler;
+    }
+
+    @Override
+    public void registerStompEndpoints(StompEndpointRegistry registry) {
+        registry.addEndpoint("/ws").setAllowedOrigins(props.security().allowedOrigins().toArray(String[]::new));
+    }
+
+    @Override
+    public void configureMessageBroker(MessageBrokerRegistry registry) {
+        registry.setApplicationDestinationPrefixes("/app");
+        registry.setUserDestinationPrefix("/user");
+        registry.enableSimpleBroker("/queue")
+                .setHeartbeatValue(new long[]{20000, 20000})
+                .setTaskScheduler(scheduler);
+    }
+
+    @Override
+    public void configureClientInboundChannel(ChannelRegistration registration) {
+        registration.interceptors(auth);
+        registration.taskExecutor().corePoolSize(4).maxPoolSize(16).queueCapacity(2000);
+    }
+
+    @Override
+    public void configureClientOutboundChannel(ChannelRegistration registration) {
+        registration.taskExecutor().corePoolSize(4).maxPoolSize(16).queueCapacity(5000);
+    }
+
+    @Override
+    public void configureWebSocketTransport(WebSocketTransportRegistration registration) {
+        registration.setMessageSizeLimit(128 * 1024)      // one envelope plus headers
+                .setSendBufferSizeLimit(2 * 1024 * 1024)   // backpressure: slow consumers are disconnected
+                .setSendTimeLimit(10_000)
+                .setTimeToFirstMessage(15_000);             // must CONNECT within 15s of the upgrade
+    }
+}
