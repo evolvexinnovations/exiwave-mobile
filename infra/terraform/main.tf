@@ -188,7 +188,11 @@ resource "aws_lb_listener_rule" "block_internal" {
       message_body = "{\"success\":false,\"errorCode\":\"NOT_FOUND\"}"
     }
   }
-  condition { path_pattern { values = ["/internal/*", "/actuator/prometheus", "/actuator/metrics*"] } }
+  condition {
+    path_pattern {
+      values = ["/internal/*", "/actuator/prometheus", "/actuator/metrics*"]
+    }
+  }
 }
 
 # ------------------------------------------------------------------ ECS / Fargate

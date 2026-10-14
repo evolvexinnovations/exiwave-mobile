@@ -1,7 +1,5 @@
 name: Deploy (manual)
 
-# Manual, environment-gated deployment. GitHub Environments ("staging", "production") hold the
-# reviewers and the AWS OIDC role; nothing deploys without a human approval on the environment.
 on:
   workflow_dispatch:
     inputs:
@@ -23,7 +21,8 @@ jobs:
     environment: ${{ inputs.environment }}
     steps:
       - uses: actions/checkout@v4
-        with: { ref: ${{ inputs.image_tag }} }
+        with:
+          ref: ${{ inputs.image_tag }}
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
