@@ -83,42 +83,11 @@ resource "aws_db_instance" "pg" {
   apply_immediately               = false
 }
 
-resource "aws_elasticache_subnet_group" "redis" {
-  name       = "${local.name}-redis"
-  subnet_ids = var.private_subnet_ids
-}
-
-resource "aws_security_group" "redis" {
-  name   = "${local.name}-redis"
-  vpc_id = var.vpc_id
-  ingress {
-    from_port = 6379
-    to_port = 6379
-    protocol = "tcp"
-    security_groups = [aws_security_group.app.id]
-  }
-  egress {
-    from_port = 0
-    to_port = 0
-    protocol = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
-}
-
-resource "aws_elasticache_replication_group" "redis" {
-  replication_group_id       = "${local.name}-redis"
-  description                = "ExiWave presence, rate limits, policy cache, realtime fan-out"
-  engine                     = "redis"
-  node_type                  = var.redis_node_type
-  num_cache_clusters         = 2
-  automatic_failover_enabled = true
-  multi_az_enabled           = true
-  at_rest_encryption_enabled = true
-  transit_encryption_enabled = true
-  subnet_group_name          = aws_elasticache_subnet_group.redis.name
-  security_group_ids         = [aws_security_group.redis.id]
-  parameter_group_name       = "default.redis7"
-}
+# Redis runs as a sidecar container inside the ECS task (see aws_ecs_task_definition.app), reached at
+# localhost:6379. This suits a single-task low-cost deploy and removes managed ElastiCache (and its
+# TLS/AUTH wiring). Presence, rate limits and cache are ephemeral, so no persistence is needed. When
+# you scale to multiple tasks that must share presence/fan-out, reintroduce ElastiCache and point
+# EXIWAVE_REDIS_HOST at it (that version is in git history).
 
 # ------------------------------------------------------------------ load balancer
 resource "aws_security_group" "alb" {
@@ -287,10 +256,10 @@ locals {
     { name = "EXIWAVE_DB_URL", value = "jdbc:postgresql://${aws_db_instance.pg.address}:5432/exiwave?sslmode=require" },
     { name = "EXIWAVE_DB_USERNAME", value = "exiwave" },
     { name = "EXIWAVE_DB_POOL_MAX", value = "10" },
-    { name = "EXIWAVE_REDIS_HOST", value = aws_elasticache_replication_group.redis.primary_endpoint_address },
-    { name = "EXIWAVE_REDIS_SSL", value = "true" },
+    { name = "EXIWAVE_REDIS_HOST", value = "localhost" },
+    { name = "EXIWAVE_REDIS_SSL", value = "false" },
     { name = "EXIWAVE_ALLOWED_ORIGINS", value = var.allowed_origins },
-    { name = "EXIWAVE_PUSH_PROVIDER", value = "expo" },
+    { name = "EXIWAVE_PUSH_PROVIDER", value = "none" },
     { name = "EXIWAVE_LOG_FORMAT", value = "ecs" },
     { name = "EXIWAVE_FLYWAY_AT_BOOT", value = "false" },
   ]
@@ -299,9 +268,8 @@ locals {
     { name = "EXIWAVE_HASH_PEPPER", valueFrom = aws_secretsmanager_secret.app["hash-pepper"].arn },
     { name = "EXIWAVE_INTERNAL_API_TOKEN", valueFrom = aws_secretsmanager_secret.app["internal-api-token"].arn },
     { name = "EXIWAVE_DB_PASSWORD", valueFrom = "${aws_db_instance.pg.master_user_secret[0].secret_arn}:password::" },
-    { name = "EXIWAVE_REDIS_PASSWORD", valueFrom = aws_secretsmanager_secret.app["redis-auth"].arn },
-    { name = "EXIWAVE_TURN_SECRET", valueFrom = aws_secretsmanager_secret.app["turn-secret"].arn },
-    { name = "EXPO_PUSH_ACCESS_TOKEN", valueFrom = aws_secretsmanager_secret.app["expo-push-token"].arn },
+    # Redis is a no-auth sidecar; TURN and Expo push are not enabled in the minimal deploy, so those
+    # secrets are omitted here to avoid empty-secret task-start failures. Add them back when enabled.
   ]
 }
 
@@ -317,17 +285,28 @@ resource "aws_ecs_task_definition" "app" {
     operating_system_family = "LINUX"
     cpu_architecture = "X86_64"
   }
-  container_definitions = jsonencode([{
-    name         = "backend"
-    image        = var.image
-    essential    = true
-    portMappings = [{ containerPort = 8080, protocol = "tcp" }]
-    environment  = local.container_env
-    secrets      = local.container_secrets
-    stopTimeout  = 30
-    logConfiguration = { logDriver = "awslogs", options = { awslogs-group = aws_cloudwatch_log_group.app.name, awslogs-region = var.region, awslogs-stream-prefix = "backend" } }
-    healthCheck  = { command = ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/actuator/health/liveness || exit 1"], interval = 30, timeout = 5, retries = 3, startPeriod = 60 }
-  }])
+  container_definitions = jsonencode([
+    {
+      name         = "backend"
+      image        = var.image
+      essential    = true
+      portMappings = [{ containerPort = 8080, protocol = "tcp" }]
+      environment  = local.container_env
+      secrets      = local.container_secrets
+      stopTimeout  = 30
+      dependsOn    = [{ containerName = "redis", condition = "HEALTHY" }]
+      logConfiguration = { logDriver = "awslogs", options = { awslogs-group = aws_cloudwatch_log_group.app.name, awslogs-region = var.region, awslogs-stream-prefix = "backend" } }
+      healthCheck  = { command = ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/actuator/health/liveness || exit 1"], interval = 30, timeout = 5, retries = 3, startPeriod = 60 }
+    },
+    {
+      name         = "redis"
+      image        = "redis:7-alpine"
+      essential    = true
+      portMappings = [{ containerPort = 6379, protocol = "tcp" }]
+      logConfiguration = { logDriver = "awslogs", options = { awslogs-group = aws_cloudwatch_log_group.app.name, awslogs-region = var.region, awslogs-stream-prefix = "redis" } }
+      healthCheck  = { command = ["CMD-SHELL", "redis-cli ping || exit 1"], interval = 10, timeout = 3, retries = 3, startPeriod = 5 }
+    }
+  ])
 }
 
 # One-off migration task: same image, runs Flyway and exits. Executed by the deploy workflow before rollout.
@@ -364,16 +343,17 @@ resource "aws_ecs_service" "app" {
     rollback = true
   }
   network_configuration {
-    subnets          = var.private_subnet_ids
+    subnets          = length(var.task_subnet_ids) > 0 ? var.task_subnet_ids : var.private_subnet_ids
     security_groups  = [aws_security_group.app.id]
-    assign_public_ip = false
+    assign_public_ip = var.assign_public_ip
   }
   load_balancer {
     target_group_arn = aws_lb_target_group.app.arn
     container_name   = "backend"
     container_port   = 8080
   }
-  lifecycle { ignore_changes = [task_definition, desired_count] } # deploy workflow owns these
+  # Terraform owns the image and count here (manual, tfvars-driven deploys). If you later adopt the
+  # GitHub deploy workflow, add: lifecycle { ignore_changes = [task_definition, desired_count] }
 }
 
 resource "aws_appautoscaling_target" "app" {

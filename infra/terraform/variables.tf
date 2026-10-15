@@ -27,6 +27,18 @@ variable "image" {
   type = string
   description = "ECR image URI incl. tag"
 }
+variable "assign_public_ip" {
+  type        = bool
+  default     = false
+  description = "Give Fargate tasks a public IP so they reach ECR/Secrets Manager/outbound directly, avoiding a NAT gateway (~$32/mo). Set true for a low-cost deploy with tasks in public subnets; keep false when tasks sit in private subnets behind NAT."
+}
+
+variable "task_subnet_ids" {
+  type        = list(string)
+  default     = []
+  description = "Subnets for the ECS tasks. Empty = use private_subnet_ids. For a no-NAT low-cost deploy, set these to public subnets and assign_public_ip=true."
+}
+
 variable "desired_count" {
   type = number
   default = 2
