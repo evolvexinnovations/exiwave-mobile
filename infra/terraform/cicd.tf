@@ -6,9 +6,14 @@
 # AWS_DEPLOY_ROLE_ARN variable.
 
 variable "github_repo" {
-  type        = string
-  default     = "evolvexinnovations/exiwave"
-  description = "owner/repo allowed to assume the deploy role via OIDC."
+  type = string
+  # This org customized the GitHub OIDC subject claim to embed immutable database IDs
+  # (org-login@org-id / repo-name@repo-id), so the token 'sub' is
+  # "repo:evolvexinnovations@189187012/exiwave@1418462015:ref:...". We match that exact
+  # prefix; pinning to the numeric IDs is rename-proof. If the org later turns off subject
+  # customization, change this back to "evolvexinnovations/exiwave".
+  default     = "evolvexinnovations@189187012/exiwave@1418462015"
+  description = "The 'repo:...' segment of the GitHub OIDC subject claim allowed to assume the deploy role."
 }
 
 data "aws_caller_identity" "current" {}
@@ -34,7 +39,11 @@ data "aws_iam_policy_document" "gha_assume" {
     condition {
       test     = "StringLike"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:${var.github_repo}:*"]
+      # Hardcoded (not var.github_repo) so a tfvars override cannot silently change it. This org
+      # customizes the GitHub OIDC subject claim to embed immutable database IDs
+      # (org-login@org-id / repo-name@repo-id); pinning to the IDs is rename-proof. If the org turns
+      # off subject customization, change this to "repo:evolvexinnovations/exiwave:*".
+      values = ["repo:evolvexinnovations@189187012/exiwave@1418462015:*"]
     }
   }
 }

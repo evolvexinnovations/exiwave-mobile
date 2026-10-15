@@ -60,8 +60,21 @@ public class CoreConfig {
             throw new IllegalStateException("EXIWAVE_HASH_PEPPER must be set and at least 16 characters");
         }
         if (prod) {
-            if (props.auth().otp().devCode() != null && !props.auth().otp().devCode().isBlank()) {
-                throw new IllegalStateException("EXIWAVE_OTP_DEV_CODE must not be set on the prod profile");
+            String devCode = props.auth().otp().devCode();
+            var testNumbers = props.auth().otp().testNumbers();
+            boolean devCodeSet = devCode != null && !devCode.isBlank();
+            boolean testNumbersSet = testNumbers != null && !testNumbers.isEmpty();
+            // A dev OTP code is dangerous on prod only if it works for ANY number. It is allowed
+            // when locked to an explicit test-number allowlist (pre-launch, while real SMS/DLT is
+            // pending). An open dev code (no allowlist) is still refused.
+            if (devCodeSet && !testNumbersSet) {
+                throw new IllegalStateException(
+                        "EXIWAVE_OTP_DEV_CODE must not be set on the prod profile unless EXIWAVE_OTP_TEST_NUMBERS "
+                                + "restricts it to an allowlist");
+            }
+            if (devCodeSet) {
+                log.warn("OTP dev code is enabled on prod for {} allowlisted test number(s); remove "
+                        + "EXIWAVE_OTP_DEV_CODE and EXIWAVE_OTP_TEST_NUMBERS before public launch", testNumbers.size());
             }
             if (secret.startsWith("dev-only")) {
                 throw new IllegalStateException("Development JWT secret used on prod profile");
