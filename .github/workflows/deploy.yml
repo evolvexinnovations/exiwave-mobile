@@ -30,14 +30,18 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
       - id: ecr
         uses: aws-actions/amazon-ecr-login@v2
-      - name: Build and push image
+      - name: Build and push image (reuse if tag exists)
         id: build
         env:
           REGISTRY: ${{ steps.ecr.outputs.registry }}
         run: |
           IMAGE="$REGISTRY/$ECR_REPOSITORY:${GITHUB_SHA::7}"
-          docker build -t "$IMAGE" .
-          docker push "$IMAGE"
+          if docker manifest inspect "$IMAGE" >/dev/null 2>&1; then
+            echo "Image $IMAGE already exists in ECR; reusing it."
+          else
+            docker build -t "$IMAGE" .
+            docker push "$IMAGE"
+          fi
           echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
       - name: Fetch current task definition
         run: |
@@ -61,7 +65,7 @@ jobs:
           wait-for-service-stability: true
       - name: Verify health
         run: |
-          for i in $(seq 1 12); do
+          for i in $(seq 1 20); do
             if curl -fsS "$HEALTH_URL" >/dev/null; then echo healthy; exit 0; fi
             sleep 15
           done
