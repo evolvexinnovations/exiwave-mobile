@@ -5,6 +5,10 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 5.70"
     }
+    tls = {
+      source  = "hashicorp/tls"
+      version = "~> 4.0"
+    }
   }
   # Remote state: configure per environment, e.g.
   # backend "s3" { bucket = "exiwave-tfstate" key = "backend/prod.tfstate" region = "ap-south-1" dynamodb_table = "exiwave-tflock" }

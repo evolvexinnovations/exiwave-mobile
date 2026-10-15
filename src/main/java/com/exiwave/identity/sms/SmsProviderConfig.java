@@ -5,6 +5,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import software.amazon.awssdk.services.sns.SnsClient;
 
 @Configuration
 public class SmsProviderConfig {
@@ -22,6 +23,11 @@ public class SmsProviderConfig {
                 }
                 public String name() { return "log-metadata"; }
             };
+            case "sns" -> {
+                // Region + credentials from the default provider chain (ECS task role; AWS_REGION env).
+                SnsClient sns = SnsClient.create();
+                yield new SnsSmsProvider(sns, props.sms().senderId());
+            }
             case "none" -> new SmsProvider() {
                 public boolean sendOtp(String e164, String code) { return false; }
                 public String name() { return "none"; }

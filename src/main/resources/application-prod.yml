@@ -17,4 +17,7 @@ logging:
 exiwave:
   auth:
     otp:
-      dev-code: ""
+      # Pre-launch: a dev-code works ONLY for the explicitly listed test-numbers (set both via env).
+      # Remove EXIWAVE_OTP_DEV_CODE / EXIWAVE_OTP_TEST_NUMBERS before public launch.
+      dev-code: ${EXIWAVE_OTP_DEV_CODE:}
+      test-numbers: ${EXIWAVE_OTP_TEST_NUMBERS:}

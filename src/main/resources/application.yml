@@ -145,11 +145,15 @@ exiwave:
       ttl: PT5M
       max-attempts: 5
       resend-cooldown: PT30S
-      # Dev/test ONLY: fixed OTP accepted for every number. Refused on the prod profile.
+      # Fixed OTP. In dev (no test-numbers) it works for EVERY number. With test-numbers set (prod
+      # pre-launch) it only works for those numbers; everyone else gets a real SMS.
       dev-code: ${EXIWAVE_OTP_DEV_CODE:}
+      # Comma-separated E.164 numbers that may sign in with dev-code while real SMS (DLT) is pending.
+      test-numbers: ${EXIWAVE_OTP_TEST_NUMBERS:}
     max-sessions-per-user: 10
   sms:
-    provider: ${EXIWAVE_SMS_PROVIDER:none}   # none | log-metadata | <future adapter>
+    provider: ${EXIWAVE_SMS_PROVIDER:none}   # none | log-metadata | sns
+    sender-id: ${EXIWAVE_SMS_SENDER_ID:}     # optional SNS Sender ID (must be DLT-registered for India)
   push:
     provider: ${EXIWAVE_PUSH_PROVIDER:none}  # none | expo
     expo:

@@ -79,6 +79,30 @@ variable "allowed_origins" {
   type = string
   default = "https://app.exiwave.com"
 }
+
+variable "sms_provider" {
+  type        = string
+  default     = "none"
+  description = "OTP SMS provider: none | log-metadata | sns. Use sns in production (needs the task role sns:Publish and completed SMS/DLT registration)."
+}
+
+variable "sms_sender_id" {
+  type        = string
+  default     = ""
+  description = "Optional SNS Sender ID (must be DLT-registered for India)."
+}
+
+variable "otp_dev_code" {
+  type        = string
+  default     = ""
+  description = "Pre-launch test code. Combined with otp_test_numbers, lets only those numbers sign in without real SMS. Leave empty (and clear otp_test_numbers) before public launch."
+}
+
+variable "otp_test_numbers" {
+  type        = string
+  default     = ""
+  description = "Comma-separated E.164 numbers allowed to sign in with otp_dev_code while real SMS/DLT is pending."
+}
 variable "alarm_sns_topic_arn" {
   type = string
   default = ""

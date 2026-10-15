@@ -28,9 +28,10 @@ public record ExiWaveProperties(
     public record Security(String jwtSecret, String jwtIssuer, Duration accessTokenTtl, Duration refreshTokenTtl,
                            String hashPepper, List<String> allowedOrigins, String internalApiToken) {}
     public record Auth(Otp otp, @Min(1) int maxSessionsPerUser) {
-        public record Otp(int length, Duration ttl, int maxAttempts, Duration resendCooldown, String devCode) {}
+        public record Otp(int length, Duration ttl, int maxAttempts, Duration resendCooldown, String devCode,
+                          List<String> testNumbers) {}
     }
-    public record Sms(String provider) {}
+    public record Sms(String provider, String senderId) {}
     public record Push(String provider, Expo expo, int maxAttempts, int batchSize) {
         public record Expo(String url, String accessToken) {}
     }

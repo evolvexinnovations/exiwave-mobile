@@ -250,6 +250,15 @@ resource "aws_iam_role" "task" {
   assume_role_policy = data.aws_iam_policy_document.ecs_assume.json
 }
 
+# Allow the app to send OTP SMS via SNS (SMS Publish targets a phone number, so no resource ARN).
+resource "aws_iam_role_policy" "task_sns" {
+  role = aws_iam_role.task.id
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Action = ["sns:Publish"], Resource = "*" }]
+  })
+}
+
 locals {
   container_env = [
     { name = "SPRING_PROFILES_ACTIVE", value = "prod" },
@@ -261,7 +270,12 @@ locals {
     { name = "EXIWAVE_ALLOWED_ORIGINS", value = var.allowed_origins },
     { name = "EXIWAVE_PUSH_PROVIDER", value = "none" },
     { name = "EXIWAVE_LOG_FORMAT", value = "ecs" },
-    { name = "EXIWAVE_FLYWAY_AT_BOOT", value = "false" },
+    { name = "EXIWAVE_FLYWAY_AT_BOOT", value = "true" },  # single-task minimal deploy: the app runs Flyway on boot (no separate migration task)
+    { name = "AWS_REGION", value = var.region },           # SNS client region
+    { name = "EXIWAVE_SMS_PROVIDER", value = var.sms_provider },
+    { name = "EXIWAVE_SMS_SENDER_ID", value = var.sms_sender_id },
+    { name = "EXIWAVE_OTP_DEV_CODE", value = var.otp_dev_code },
+    { name = "EXIWAVE_OTP_TEST_NUMBERS", value = var.otp_test_numbers },
   ]
   container_secrets = [
     { name = "EXIWAVE_JWT_SECRET", valueFrom = aws_secretsmanager_secret.app["jwt-secret"].arn },
@@ -352,8 +366,13 @@ resource "aws_ecs_service" "app" {
     container_name   = "backend"
     container_port   = 8080
   }
-  # Terraform owns the image and count here (manual, tfvars-driven deploys). If you later adopt the
-  # GitHub deploy workflow, add: lifecycle { ignore_changes = [task_definition, desired_count] }
+  # The GitHub deploy workflow owns the running image (it registers a new task-def revision from the
+  # latest Terraform-defined one and rolls the service). Terraform still owns the task-def shape
+  # (env, secrets, cpu/mem) and the service's desired/min/max count. So: config/infra changes go via
+  # `terraform apply`; app code deploys go via the workflow (which picks up the latest task def).
+  lifecycle {
+    ignore_changes = [task_definition]
+  }
 }
 
 resource "aws_appautoscaling_target" "app" {

@@ -96,7 +96,11 @@ public class AuthService {
             throw new ApiException(ErrorCode.TOO_MANY_ATTEMPTS, "Please wait " + Math.max(1, wait) + " seconds before requesting another code.");
         }
 
-        boolean devCode = otp.devCode() != null && !otp.devCode().isBlank();
+        // dev-code applies globally when no test-numbers are configured (local dev); when test-numbers
+        // are set (prod pre-launch), only those numbers bypass real SMS. Everyone else gets an SMS.
+        var testNumbers = otp.testNumbers();
+        boolean numberAllowed = testNumbers == null || testNumbers.isEmpty() || testNumbers.contains(phone.e164());
+        boolean devCode = otp.devCode() != null && !otp.devCode().isBlank() && numberAllowed;
         String code = devCode ? otp.devCode() : Hashing.randomDigits(otp.length());
         OtpChallenge challenge = new OtpChallenge(phoneHash, hashCode(phoneHash, code), PURPOSE_SIGN_IN, now, now.plus(otp.ttl()));
         challenges.save(challenge);

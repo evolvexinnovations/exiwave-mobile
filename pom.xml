@@ -29,7 +29,20 @@
     <skipITs>true</skipITs>
     <!-- OWASP dependency-check needs NVD network access; enabled in CI with -DdependencyCheck.skip=false -->
     <dependencyCheck.skip>true</dependencyCheck.skip>
+    <aws.sdk.version>2.28.11</aws.sdk.version>
   </properties>
+
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>software.amazon.awssdk</groupId>
+        <artifactId>bom</artifactId>
+        <version>${aws.sdk.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
 
   <dependencies>
     <!-- Web, validation, security -->
@@ -124,6 +137,12 @@
       <groupId>com.googlecode.libphonenumber</groupId>
       <artifactId>libphonenumber</artifactId>
       <version>${libphonenumber.version}</version>
+    </dependency>
+
+    <!-- AWS SNS for OTP SMS delivery -->
+    <dependency>
+      <groupId>software.amazon.awssdk</groupId>
+      <artifactId>sns</artifactId>
     </dependency>
 
     <!-- Tests -->
