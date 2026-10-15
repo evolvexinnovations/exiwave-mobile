@@ -67,7 +67,7 @@ jobs:
           load: true
           tags: exiwave/backend:${{ github.sha }}
       - name: Scan image (Trivy)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@0.30.0
         with:
           image-ref: exiwave/backend:${{ github.sha }}
           format: sarif
