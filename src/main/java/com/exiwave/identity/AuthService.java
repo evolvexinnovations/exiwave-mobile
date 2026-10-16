@@ -50,6 +50,7 @@ public class AuthService {
     private final OtpChallengeRepository challenges;
     private final PhoneNumbers phones;
     private final SmsProvider sms;
+    private final PasswordHasher passwords;
     private final JwtService jwt;
     private final SessionRevocationService revocation;
     private final RateLimiter rateLimiter;
@@ -60,8 +61,8 @@ public class AuthService {
     private final MeterRegistry metrics;
 
     public AuthService(UserRepository users, DeviceRepository devices, AuthSessionRepository sessions,
-                       OtpChallengeRepository challenges, PhoneNumbers phones, SmsProvider sms, JwtService jwt,
-                       SessionRevocationService revocation, RateLimiter rateLimiter, AuditService audit,
+                       OtpChallengeRepository challenges, PhoneNumbers phones, SmsProvider sms, PasswordHasher passwords,
+                       JwtService jwt, SessionRevocationService revocation, RateLimiter rateLimiter, AuditService audit,
                        ApplicationEventPublisher events, ExiWaveProperties props, Clock clock, MeterRegistry metrics) {
         this.users = users;
         this.devices = devices;
@@ -69,6 +70,7 @@ public class AuthService {
         this.challenges = challenges;
         this.phones = phones;
         this.sms = sms;
+        this.passwords = passwords;
         this.jwt = jwt;
         this.revocation = revocation;
         this.rateLimiter = rateLimiter;
@@ -159,24 +161,109 @@ public class AuthService {
             default -> {}
         }
 
-        Device device = resolveDevice(user, req, now);
+        Device device = resolveDevice(user, req.device(), req.deviceId(), now);
         AuthResponse response = openSession(user, device, now, newAccount);
         audit.success(user.getId(), device.getId(), newAccount ? "ACCOUNT_CREATED" : "AUTH_SIGN_IN", "device", device.getId().toString());
         metrics.counter("exiwave.auth.sign_in", "new", String.valueOf(newAccount)).increment();
         return response;
     }
 
-    private Device resolveDevice(User user, OtpVerify req, Instant now) {
-        if (req.deviceId() != null) {
-            Optional<Device> existing = devices.findByIdAndUserId(req.deviceId(), user.getId()).filter(Device::isActive);
+    // ------------------------------------------------------------- password registration / login
+
+    /**
+     * First-time sign-up with email + password. Phone is stored (hashed) so OTP-backup login still
+     * works. If an OTP-only account already exists for the phone it is upgraded with a password;
+     * an account that already has a password is rejected (log in instead).
+     */
+    @Transactional
+    public AuthResponse register(RegisterRequest req, String clientIpHash) {
+        rateLimiter.check("register:ip:" + clientIpHash, 10, Duration.ofMinutes(10));
+        PhoneNumbers.Normalized phone = phones.normalize(req.phoneNumber());
+        String phoneHash = phones.hash(phone.e164());
+        String email = req.email().trim().toLowerCase();
+        Instant now = clock.instant();
+
+        users.findByEmail(email).ifPresent(u -> {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "That email is already registered. Please log in.");
+        });
+
+        boolean newAccount;
+        User user = users.lockByPhoneHash(phoneHash).orElse(null);
+        if (user == null) {
+            user = new User(phoneHash, phone.region(), now);
+            newAccount = true;
+        } else {
+            if (user.hasPassword()) {
+                throw new ApiException(ErrorCode.VALIDATION_FAILED, "An account already exists for this phone number. Please log in.");
+            }
+            if (user.getState() == UserState.SUSPENDED) throw new ApiException(ErrorCode.ACCOUNT_SUSPENDED, "This account is suspended.");
+            newAccount = false;
+        }
+        user.register(req.name(), email, passwords.hash(req.password()), req.address(), now);
+        user = users.save(user);
+        if (newAccount) events.publishEvent(new DomainEvents.AccountStateChanged(user.getId(), "CREATED"));
+
+        Device device = resolveDevice(user, req.device(), req.deviceId(), now);
+        AuthResponse response = openSession(user, device, now, newAccount);
+        audit.success(user.getId(), device.getId(), "ACCOUNT_REGISTERED", "device", device.getId().toString());
+        metrics.counter("exiwave.auth.register").increment();
+        return response;
+    }
+
+    /** Returning login with email (or phone) + password. Generic error to avoid account enumeration. */
+    @Transactional
+    public AuthResponse passwordLogin(PasswordLogin req, String clientIpHash) {
+        rateLimiter.check("pwlogin:ip:" + clientIpHash, 30, Duration.ofMinutes(10));
+        Instant now = clock.instant();
+        String identifier = req.identifier().trim();
+
+        User user = null;
+        if (identifier.contains("@")) {
+            user = users.findByEmail(identifier.toLowerCase()).orElse(null);
+        } else {
+            try {
+                String phoneHash = phones.hash(phones.normalize(identifier).e164());
+                rateLimiter.check("pwlogin:acct:" + phoneHash, 10, Duration.ofMinutes(15));
+                user = users.findByPhoneHash(phoneHash).orElse(null);
+            } catch (ApiException ignored) {
+                // Malformed phone: fall through to generic invalid-credentials below.
+            }
+        }
+        if (user != null) rateLimiter.check("pwlogin:acct:" + user.getId(), 10, Duration.ofMinutes(15));
+
+        if (user == null || !passwords.matches(req.password(), user.getPasswordHash())) {
+            metrics.counter("exiwave.auth.pwlogin_failed").increment();
+            audit.record(user == null ? null : user.getId(), null, "AUTH_PASSWORD_FAILED", "user", null, "DENIED", null);
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Incorrect email/phone or password.");
+        }
+        switch (user.getState()) {
+            case SUSPENDED -> throw new ApiException(ErrorCode.ACCOUNT_SUSPENDED, "This account is suspended.");
+            case DELETION_REQUESTED -> {
+                user.setState(UserState.ACTIVE, now);
+                users.save(user);
+                events.publishEvent(new DomainEvents.AccountStateChanged(user.getId(), "ACTIVE"));
+            }
+            case DELETED -> throw new ApiException(ErrorCode.VALIDATION_FAILED, "Incorrect email/phone or password.");
+            default -> {}
+        }
+        Device device = resolveDevice(user, req.device(), req.deviceId(), now);
+        AuthResponse response = openSession(user, device, now, false);
+        audit.success(user.getId(), device.getId(), "AUTH_PASSWORD_SIGN_IN", "device", device.getId().toString());
+        metrics.counter("exiwave.auth.pwlogin").increment();
+        return response;
+    }
+
+    private Device resolveDevice(User user, DeviceInfo info, UUID deviceId, Instant now) {
+        if (deviceId != null) {
+            Optional<Device> existing = devices.findByIdAndUserId(deviceId, user.getId()).filter(Device::isActive);
             if (existing.isPresent()) {
                 Device d = existing.get();
-                d.touch(now, req.device().appVersion());
-                if (req.device().name() != null && !req.device().name().isBlank()) d.rename(req.device().name());
+                d.touch(now, info.appVersion());
+                if (info.name() != null && !info.name().isBlank()) d.rename(info.name());
                 return devices.save(d);
             }
         }
-        return devices.save(new Device(user.getId(), req.device().name(), req.device().platform(), req.device().appVersion(), now));
+        return devices.save(new Device(user.getId(), info.name(), info.platform(), info.appVersion(), now));
     }
 
     private AuthResponse openSession(User user, Device device, Instant now, boolean newAccount) {

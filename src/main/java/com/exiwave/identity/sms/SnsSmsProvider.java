@@ -11,32 +11,43 @@ import java.util.Map;
 
 /**
  * AWS SNS transactional SMS. Region and credentials come from the default provider chain (the ECS
- * task role in production). Delivery to Indian numbers requires the AWS account's SMS origination /
- * DLT registration to be complete; until then SNS rejects the message and this returns false.
+ * task role in production).
+ *
+ * <p>India (TRAI/DLT): delivery to Indian numbers requires the message to carry the sender's
+ * DLT registration — the Principal Entity Id and the approved Content Template Id — alongside the
+ * registered Sender Id (Header). These are passed as the {@code AWS.MM.SMS.*} message attributes.
+ * The {@link #sendOtp} message text MUST match the registered DLT template exactly (same wording,
+ * with the code in the variable slot), or the operator rejects it. Until the Entity/Template Ids are
+ * configured and DLT registration is live, SNS rejects India-bound messages and this returns false.
  */
 public class SnsSmsProvider implements SmsProvider {
     private static final Logger log = LoggerFactory.getLogger(SnsSmsProvider.class);
 
     private final SnsClient sns;
     private final String senderId;
+    private final String entityId;
+    private final String templateId;
 
-    public SnsSmsProvider(SnsClient sns, String senderId) {
+    public SnsSmsProvider(SnsClient sns, String senderId, String entityId, String templateId) {
         this.sns = sns;
         this.senderId = senderId;
+        this.entityId = entityId;
+        this.templateId = templateId;
     }
 
     @Override
     public boolean sendOtp(String e164, String code) {
         try {
             Map<String, MessageAttributeValue> attrs = new HashMap<>();
-            attrs.put("AWS.SNS.SMS.SMSType",
-                    MessageAttributeValue.builder().dataType("String").stringValue("Transactional").build());
-            if (senderId != null && !senderId.isBlank()) {
-                attrs.put("AWS.SNS.SMS.SenderID",
-                        MessageAttributeValue.builder().dataType("String").stringValue(senderId).build());
-            }
+            attrs.put("AWS.SNS.SMS.SMSType", stringAttr("Transactional"));
+            putIfPresent(attrs, "AWS.SNS.SMS.SenderID", senderId);
+            // India DLT headers. Harmless for other countries; required for India delivery.
+            putIfPresent(attrs, "AWS.MM.SMS.EntityId", entityId);
+            putIfPresent(attrs, "AWS.MM.SMS.TemplateId", templateId);
+
             sns.publish(PublishRequest.builder()
                     .phoneNumber(e164)
+                    // Must match the registered DLT content template exactly (variable = the code).
                     .message(code + " is your ExiWave verification code. It expires in 5 minutes.")
                     .messageAttributes(attrs)
                     .build());
@@ -46,6 +57,14 @@ public class SnsSmsProvider implements SmsProvider {
             log.warn("sns otp send failed: {}", e.getClass().getSimpleName());
             return false;
         }
+    }
+
+    private static void putIfPresent(Map<String, MessageAttributeValue> attrs, String key, String value) {
+        if (value != null && !value.isBlank()) attrs.put(key, stringAttr(value));
+    }
+
+    private static MessageAttributeValue stringAttr(String value) {
+        return MessageAttributeValue.builder().dataType("String").stringValue(value).build();
     }
 
     @Override

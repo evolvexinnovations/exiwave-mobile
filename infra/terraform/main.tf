@@ -274,6 +274,8 @@ locals {
     { name = "AWS_REGION", value = var.region },           # SNS client region
     { name = "EXIWAVE_SMS_PROVIDER", value = var.sms_provider },
     { name = "EXIWAVE_SMS_SENDER_ID", value = var.sms_sender_id },
+    { name = "EXIWAVE_SMS_ENTITY_ID", value = var.sms_entity_id },
+    { name = "EXIWAVE_SMS_TEMPLATE_ID", value = var.sms_template_id },
     { name = "EXIWAVE_OTP_DEV_CODE", value = var.otp_dev_code },
     { name = "EXIWAVE_OTP_TEST_NUMBERS", value = var.otp_test_numbers },
   ]
@@ -310,7 +312,7 @@ resource "aws_ecs_task_definition" "app" {
       stopTimeout  = 30
       dependsOn    = [{ containerName = "redis", condition = "HEALTHY" }]
       logConfiguration = { logDriver = "awslogs", options = { awslogs-group = aws_cloudwatch_log_group.app.name, awslogs-region = var.region, awslogs-stream-prefix = "backend" } }
-      healthCheck  = { command = ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/actuator/health/liveness || exit 1"], interval = 30, timeout = 5, retries = 3, startPeriod = 60 }
+      healthCheck  = { command = ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/actuator/health/liveness || exit 1"], interval = 30, timeout = 5, retries = 3, startPeriod = 150 }
     },
     {
       name         = "redis"
@@ -349,7 +351,7 @@ resource "aws_ecs_service" "app" {
   task_definition                    = aws_ecs_task_definition.app.arn
   desired_count                      = var.desired_count
   launch_type                        = "FARGATE"
-  health_check_grace_period_seconds  = 90
+  health_check_grace_period_seconds  = 240 # backend cold-starts in ~110s on 1 vCPU; give ALB health checks headroom before the circuit breaker counts failures
   deployment_minimum_healthy_percent = 100
   deployment_maximum_percent         = 200
   deployment_circuit_breaker {

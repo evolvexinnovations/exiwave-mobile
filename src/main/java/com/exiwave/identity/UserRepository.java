@@ -13,6 +13,9 @@ import java.util.UUID;
 public interface UserRepository extends JpaRepository<User, UUID> {
     Optional<User> findByPhoneHash(String phoneHash);
 
+    @Query("select u from User u where lower(u.email) = lower(:email)")
+    Optional<User> findByEmail(String email);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select u from User u where u.phoneHash = :phoneHash")
     Optional<User> lockByPhoneHash(String phoneHash);

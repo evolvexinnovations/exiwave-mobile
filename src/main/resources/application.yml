@@ -152,8 +152,10 @@ exiwave:
       test-numbers: ${EXIWAVE_OTP_TEST_NUMBERS:}
     max-sessions-per-user: 10
   sms:
-    provider: ${EXIWAVE_SMS_PROVIDER:none}   # none | log-metadata | sns
-    sender-id: ${EXIWAVE_SMS_SENDER_ID:}     # optional SNS Sender ID (must be DLT-registered for India)
+    provider: ${EXIWAVE_SMS_PROVIDER:none}     # none | log-metadata | sns
+    sender-id: ${EXIWAVE_SMS_SENDER_ID:}       # DLT-registered Sender ID / Header (India), e.g. EXIWVE
+    entity-id: ${EXIWAVE_SMS_ENTITY_ID:}       # DLT Principal Entity ID (PEID) — required to deliver to India
+    template-id: ${EXIWAVE_SMS_TEMPLATE_ID:}   # DLT Content Template ID for the OTP message — required for India
   push:
     provider: ${EXIWAVE_PUSH_PROVIDER:none}  # none | expo
     expo:

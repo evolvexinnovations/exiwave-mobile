@@ -23,6 +23,18 @@ public class AuthController {
         this.auth = auth;
     }
 
+    @PostMapping("/register")
+    @Operation(summary = "First-time sign-up with name, email, password, address and phone; opens a device session")
+    public ApiResponse<AuthResponse> register(@Valid @RequestBody RegisterRequest req, HttpServletRequest http) {
+        return ApiResponse.ok(auth.register(req, ipHash(http)));
+    }
+
+    @PostMapping("/password/login")
+    @Operation(summary = "Returning login with email (or phone) + password")
+    public ApiResponse<AuthResponse> passwordLogin(@Valid @RequestBody PasswordLogin req, HttpServletRequest http) {
+        return ApiResponse.ok(auth.passwordLogin(req, ipHash(http)));
+    }
+
     @PostMapping("/otp/request")
     @Operation(summary = "Send a one-time code to a phone number (same response whether or not an account exists)")
     public ApiResponse<OtpRequested> requestOtp(@Valid @RequestBody OtpRequest req, HttpServletRequest http) {

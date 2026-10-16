@@ -89,7 +89,19 @@ variable "sms_provider" {
 variable "sms_sender_id" {
   type        = string
   default     = ""
-  description = "Optional SNS Sender ID (must be DLT-registered for India)."
+  description = "DLT-registered Sender ID / Header for India SMS (e.g. EXIWVE)."
+}
+
+variable "sms_entity_id" {
+  type        = string
+  default     = ""
+  description = "DLT Principal Entity ID (PEID). Required to deliver SMS to Indian numbers via SNS."
+}
+
+variable "sms_template_id" {
+  type        = string
+  default     = ""
+  description = "DLT Content Template ID for the OTP message. Required for India; the message text must match the registered template exactly."
 }
 
 variable "otp_dev_code" {

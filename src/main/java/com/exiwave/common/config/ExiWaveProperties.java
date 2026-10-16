@@ -31,7 +31,7 @@ public record ExiWaveProperties(
         public record Otp(int length, Duration ttl, int maxAttempts, Duration resendCooldown, String devCode,
                           List<String> testNumbers) {}
     }
-    public record Sms(String provider, String senderId) {}
+    public record Sms(String provider, String senderId, String entityId, String templateId) {}
     public record Push(String provider, Expo expo, int maxAttempts, int batchSize) {
         public record Expo(String url, String accessToken) {}
     }

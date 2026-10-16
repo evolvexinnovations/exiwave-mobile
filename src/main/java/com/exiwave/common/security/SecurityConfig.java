@@ -53,7 +53,8 @@ public class SecurityConfig {
                 .requestMatchers("/actuator/health/**", "/actuator/health", "/actuator/info").permitAll()
                 .requestMatchers("/actuator/prometheus", "/actuator/metrics/**").hasRole("INTERNAL")
                 .requestMatchers("/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
-                .requestMatchers(HttpMethod.POST, "/api/v1/auth/otp/request", "/api/v1/auth/otp/verify",
+                .requestMatchers(HttpMethod.POST, "/api/v1/auth/register", "/api/v1/auth/password/login",
+                        "/api/v1/auth/otp/request", "/api/v1/auth/otp/verify",
                         "/api/v1/auth/refresh", "/api/v1/auth/logout").permitAll()
                 .requestMatchers("/api/v1/public/**").permitAll()
                 .requestMatchers("/ws/**").permitAll()   // authenticated at STOMP CONNECT (see realtime)
