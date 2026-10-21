@@ -199,7 +199,8 @@ public class AuthService {
             if (user.getState() == UserState.SUSPENDED) throw new ApiException(ErrorCode.ACCOUNT_SUSPENDED, "This account is suspended.");
             newAccount = false;
         }
-        user.register(req.name(), email, passwords.hash(req.password()), req.address(), now);
+        user.register(req.firstName(), req.lastName(), email, passwords.hash(req.password()),
+                req.age(), req.country(), req.stateRegion(), req.city(), req.marketingOptIn(), now);
         user = users.save(user);
         if (newAccount) events.publishEvent(new DomainEvents.AccountStateChanged(user.getId(), "CREATED"));
 

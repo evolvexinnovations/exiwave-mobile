@@ -24,6 +24,20 @@ public class User {
     private String passwordHash;
     @Column(nullable = false, length = 300)
     private String address = "";
+    @Column(name = "first_name", length = 80)
+    private String firstName;
+    @Column(name = "last_name", length = 80)
+    private String lastName;
+    @Column
+    private Integer age;
+    @Column(length = 100)
+    private String country;
+    @Column(name = "state_region", length = 120)
+    private String stateRegion;
+    @Column(length = 120)
+    private String city;
+    @Column(name = "marketing_opt_in", nullable = false)
+    private boolean marketingOptIn = false;
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 24)
     private UserState state = UserState.ACTIVE;
@@ -54,6 +68,13 @@ public class User {
     public String getEmail() { return email; }
     public String getPasswordHash() { return passwordHash; }
     public String getAddress() { return address; }
+    public String getFirstName() { return firstName; }
+    public String getLastName() { return lastName; }
+    public Integer getAge() { return age; }
+    public String getCountry() { return country; }
+    public String getStateRegion() { return stateRegion; }
+    public String getCity() { return city; }
+    public boolean isMarketingOptIn() { return marketingOptIn; }
     public boolean hasPassword() { return passwordHash != null && !passwordHash.isBlank(); }
     public UserState getState() { return state; }
     public Instant getDeletionRequestedAt() { return deletionRequestedAt; }
@@ -69,12 +90,24 @@ public class User {
         this.updatedAt = now;
     }
 
-    /** Set (or complete) the password credential and contact details during registration. */
-    public void register(String name, String email, String passwordHash, String address, Instant now) {
-        if (name != null && !name.isBlank()) this.displayName = name;
+    /**
+     * Complete first-time registration (§5): name, credential, age and location. The public
+     * {@code displayName} is derived from first + last name so the rest of the app keeps working.
+     */
+    public void register(String firstName, String lastName, String email, String passwordHash,
+                         Integer age, String country, String stateRegion, String city,
+                         boolean marketingOptIn, Instant now) {
+        this.firstName = firstName == null ? null : firstName.trim();
+        this.lastName = lastName == null ? null : lastName.trim();
+        String combined = ((this.firstName == null ? "" : this.firstName) + " " + (this.lastName == null ? "" : this.lastName)).trim();
+        if (!combined.isBlank()) this.displayName = combined;
         this.email = email;
         this.passwordHash = passwordHash;
-        if (address != null) this.address = address;
+        this.age = age;
+        this.country = country == null || country.isBlank() ? null : country.trim();
+        this.stateRegion = stateRegion == null || stateRegion.isBlank() ? null : stateRegion.trim();
+        this.city = city == null || city.isBlank() ? null : city.trim();
+        this.marketingOptIn = marketingOptIn;
         this.updatedAt = now;
     }
 
@@ -94,6 +127,13 @@ public class User {
         this.email = null;
         this.passwordHash = null;
         this.address = "";
+        this.firstName = null;
+        this.lastName = null;
+        this.age = null;
+        this.country = null;
+        this.stateRegion = null;
+        this.city = null;
+        this.marketingOptIn = false;
         this.state = UserState.DELETED;
         this.updatedAt = now;
     }

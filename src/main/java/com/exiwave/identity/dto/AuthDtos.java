@@ -3,6 +3,8 @@ package com.exiwave.identity.dto;
 import com.exiwave.identity.Platform;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
@@ -27,12 +29,21 @@ public final class AuthDtos {
                             /** When re-authenticating a known device, pass its id to reuse it. */
                             UUID deviceId) {}
 
-    /** First-time sign-up: email + password are the primary credential; phone is kept for OTP-backup login. */
-    public record RegisterRequest(@NotBlank @Size(max = 80) String name,
+    /**
+     * First-time sign-up (spec §5): first/last name, email + password (primary credential),
+     * age, and location. Phone is kept (hashed) for OTP-backup login. Name and location support
+     * Unicode; age is numeric and bounded; the backend never trusts the client for eligibility.
+     */
+    public record RegisterRequest(@NotBlank @Size(max = 80) String firstName,
+                                  @NotBlank @Size(max = 80) String lastName,
                                   @NotBlank @Email @Size(max = 255) String email,
                                   @NotBlank @Size(min = 8, max = 100) String password,
-                                  @Size(max = 300) String address,
+                                  @NotNull @Min(13) @Max(120) Integer age,
+                                  @NotBlank @Size(max = 100) String country,
+                                  @Size(max = 120) String stateRegion,
+                                  @Size(max = 120) String city,
                                   @NotBlank @Size(max = 24) String phoneNumber,
+                                  boolean marketingOptIn,
                                   @NotNull @Valid DeviceInfo device,
                                   UUID deviceId) {}
 
