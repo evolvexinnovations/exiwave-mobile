@@ -100,7 +100,7 @@ public class PolicyService implements AccountDataEraser, AccountDataExporter {
         CommunicationPolicy p = policies.findById(userId).orElse(null);
         if (p == null) return PolicySnapshot.defaults(userId);
         List<PolicySnapshot.PersonRule> pr = rules.findByUserId(userId).stream()
-                .map(r -> new PolicySnapshot.PersonRule(r.getSubjectUserId(), r.getChannel(), r.isAllow(), r.isBypassSchedule(), r.isBypassQuietHours()))
+                .map(r -> new PolicySnapshot.PersonRule(r.getSubjectUserId(), r.getChannel(), r.isAllow(), r.isBypassSchedule(), r.isBypassQuietHours(), r.getWindowStart(), r.getWindowEnd()))
                 .toList();
         List<PolicySnapshot.ScheduleWindow> ws = windows.findByUserId(userId).stream()
                 .map(w -> new PolicySnapshot.ScheduleWindow(w.getChannel(), w.getDayOfWeek(), w.getStartTime(), w.getEndTime())).toList();
@@ -179,7 +179,7 @@ public class PolicyService implements AccountDataEraser, AccountDataExporter {
             if (rules.countByUserId(me.userId()) >= MAX_PERSON_RULES) throw ApiException.badRequest("Too many person rules.");
             return new PolicyPersonRule(me.userId(), subjectUserId, req.channel(), clock.instant());
         });
-        r.set(req.allow(), req.bypassSchedule(), req.bypassQuietHours());
+        r.set(req.allow(), req.bypassSchedule(), req.bypassQuietHours(), req.windowStart(), req.windowEnd());
         rules.save(r);
         p.bump(clock.instant());
         policies.save(p);
@@ -239,7 +239,7 @@ public class PolicyService implements AccountDataEraser, AccountDataExporter {
         return new PolicyView(s.version(), s.callBase(), s.messageBase(), s.unknownContactMode(), s.callScheduleEnabled(),
                 s.messageScheduleEnabled(), s.quietHoursEnabled(), s.quietStart(), s.quietEnd(), s.dndEnabled(), s.dndUntil(),
                 s.timezone(), s.readReceiptsEnabled(),
-                s.personRules().stream().map(r -> new PersonRuleView(r.subjectUserId(), r.channel(), r.allow(), r.bypassSchedule(), r.bypassQuietHours())).toList(),
+                s.personRules().stream().map(r -> new PersonRuleView(r.subjectUserId(), r.channel(), r.allow(), r.bypassSchedule(), r.bypassQuietHours(), r.windowStart(), r.windowEnd())).toList(),
                 s.windows().stream().map(w -> new WindowView(w.channel(), w.dayOfWeek(), w.start(), w.end())).toList(),
                 s.overrides().stream().map(o -> new OverrideView(o.id(), o.channel(), o.mode(), o.until())).toList(),
                 updatedAt);

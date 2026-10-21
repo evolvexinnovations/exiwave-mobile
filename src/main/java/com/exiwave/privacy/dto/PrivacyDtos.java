@@ -19,7 +19,8 @@ public final class PrivacyDtos {
                              boolean readReceiptsEnabled, List<PersonRuleView> people, List<WindowView> schedule,
                              List<OverrideView> overrides, Instant updatedAt) {}
 
-    public record PersonRuleView(UUID userId, Channel channel, boolean allow, boolean bypassSchedule, boolean bypassQuietHours) {}
+    public record PersonRuleView(UUID userId, Channel channel, boolean allow, boolean bypassSchedule,
+                                 boolean bypassQuietHours, LocalTime windowStart, LocalTime windowEnd) {}
     public record WindowView(Channel channel, @Min(1) @Max(7) int dayOfWeek, @NotNull LocalTime start, @NotNull LocalTime end) {}
     public record OverrideView(UUID id, Channel channel, String mode, Instant until) {}
 
@@ -32,7 +33,10 @@ public final class PrivacyDtos {
 
     public record ReplaceSchedule(@NotNull @Size(max = 56) List<@Valid WindowView> windows) {}
 
-    public record SetPersonRule(@NotNull Channel channel, boolean allow, boolean bypassSchedule, boolean bypassQuietHours) {}
+    /** windowStart/windowEnd (optional): when allow=true and both are set, this person may reach the
+     *  user only within that time-of-day window (user's timezone; end &lt;= start wraps past midnight). */
+    public record SetPersonRule(@NotNull Channel channel, boolean allow, boolean bypassSchedule,
+                                boolean bypassQuietHours, LocalTime windowStart, LocalTime windowEnd) {}
 
     public record CreateOverride(@NotNull Channel channel, @NotNull @Pattern(regexp = "OPEN|CLOSED") String mode,
                                  @NotNull @Future Instant until) {}

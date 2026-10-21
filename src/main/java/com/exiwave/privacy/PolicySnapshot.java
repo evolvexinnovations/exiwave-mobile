@@ -29,14 +29,28 @@ public record PolicySnapshot(
         List<ScheduleWindow> windows,
         List<TemporaryOverride> overrides
 ) {
-    public record PersonRule(UUID subjectUserId, Channel channel, boolean allow, boolean bypassSchedule, boolean bypassQuietHours) {}
+    /**
+     * A per-person rule. When {@code allow} is true and both window bounds are set, this person may
+     * reach the user ONLY within [windowStart, windowEnd) in the user's timezone (end &lt;= start
+     * wraps past midnight); outside it the attempt is denied even if the base policy would allow it.
+     */
+    public record PersonRule(UUID subjectUserId, Channel channel, boolean allow, boolean bypassSchedule,
+                             boolean bypassQuietHours, LocalTime windowStart, LocalTime windowEnd) {
+        /** A rule without a per-person time window. */
+        public PersonRule(UUID subjectUserId, Channel channel, boolean allow, boolean bypassSchedule, boolean bypassQuietHours) {
+            this(subjectUserId, channel, allow, bypassSchedule, bypassQuietHours, null, null);
+        }
+        public boolean hasWindow() { return windowStart != null && windowEnd != null; }
+    }
     /** ISO day of week 1..7, local times in {@link #timezone}; end <= start crosses midnight. */
     public record ScheduleWindow(Channel channel, int dayOfWeek, LocalTime start, LocalTime end) {}
     /** OPEN ignores the schedule until {@code until}; CLOSED admits only bypass rules. */
     public record TemporaryOverride(UUID id, Channel channel, String mode, Instant until) {}
 
     public static PolicySnapshot defaults(UUID userId) {
-        return new PolicySnapshot(userId, 0, BasePolicy.CONTACTS_ONLY, BasePolicy.EVERYONE, "ALLOW", false, false,
+        // Version 1 matches the row lazily created on first write (CommunicationPolicy starts at 1),
+        // so a client that reads defaults then saves with that version does not hit a phantom conflict.
+        return new PolicySnapshot(userId, 1, BasePolicy.CONTACTS_ONLY, BasePolicy.EVERYONE, "ALLOW", false, false,
                 false, null, null, false, null, "UTC", true, List.of(), List.of(), List.of());
     }
 }

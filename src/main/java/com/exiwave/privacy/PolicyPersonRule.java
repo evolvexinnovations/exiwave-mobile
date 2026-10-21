@@ -3,6 +3,7 @@ package com.exiwave.privacy;
 import jakarta.persistence.*;
 
 import java.time.Instant;
+import java.time.LocalTime;
 import java.util.UUID;
 
 @Entity
@@ -22,6 +23,11 @@ public class PolicyPersonRule {
     private boolean bypassSchedule;
     @Column(name = "bypass_quiet_hours", nullable = false)
     private boolean bypassQuietHours;
+    /** Optional per-person allowed window (user's timezone); both set = reachable only within it. */
+    @Column(name = "window_start")
+    private LocalTime windowStart;
+    @Column(name = "window_end")
+    private LocalTime windowEnd;
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
@@ -44,10 +50,15 @@ public class PolicyPersonRule {
     public boolean isAllow() { return "ALLOW".equals(effect); }
     public boolean isBypassSchedule() { return bypassSchedule; }
     public boolean isBypassQuietHours() { return bypassQuietHours; }
+    public LocalTime getWindowStart() { return windowStart; }
+    public LocalTime getWindowEnd() { return windowEnd; }
 
-    public void set(boolean allow, boolean bypassSchedule, boolean bypassQuietHours) {
+    public void set(boolean allow, boolean bypassSchedule, boolean bypassQuietHours, LocalTime windowStart, LocalTime windowEnd) {
         this.effect = allow ? "ALLOW" : "DENY";
         this.bypassSchedule = allow && bypassSchedule;
         this.bypassQuietHours = allow && bypassQuietHours;
+        // A window only constrains an ALLOW rule; a DENY already blocks the person entirely.
+        this.windowStart = allow ? windowStart : null;
+        this.windowEnd = allow ? windowEnd : null;
     }
 }

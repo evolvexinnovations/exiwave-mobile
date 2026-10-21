@@ -41,6 +41,17 @@ public final class PolicyEvaluator {
         boolean bypassSchedule = explicitAllow && rule.get().bypassSchedule();
         boolean bypassQuiet = explicitAllow && rule.get().bypassQuietHours();
 
+        ZoneId zone = zone(p.timezone());
+        ZonedDateTime local = now.atZone(zone);
+
+        // Per-person time window: an ALLOW rule with a window permits this person ONLY within it,
+        // in the user's timezone. Outside it the attempt is denied regardless of the base policy —
+        // this is how "only let X reach me between 6-9pm" restricts a contact or everyone-reachable user.
+        if (explicitAllow && rule.get().hasWindow()
+                && !inWindow(local.toLocalTime(), rule.get().windowStart(), rule.get().windowEnd())) {
+            return Decision.deny(Decision.Reason.PERSON_OUTSIDE_WINDOW, v);
+        }
+
         Optional<PolicySnapshot.TemporaryOverride> override = p.overrides().stream()
                 .filter(o -> o.channel() == channel && o.until().isAfter(now)).findFirst();
         if (override.isPresent() && "CLOSED".equals(override.get().mode()) && !bypassSchedule) {
@@ -58,8 +69,6 @@ public final class PolicyEvaluator {
             }
         }
 
-        ZoneId zone = zone(p.timezone());
-        ZonedDateTime local = now.atZone(zone);
         boolean scheduleEnabled = channel == Channel.CALL ? p.callScheduleEnabled() : p.messageScheduleEnabled();
         boolean openOverride = override.isPresent() && "OPEN".equals(override.get().mode());
         if (scheduleEnabled && !openOverride && !bypassSchedule && !insideAnyWindow(p, channel, local)) {

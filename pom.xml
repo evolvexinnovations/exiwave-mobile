@@ -237,6 +237,7 @@
           </targetClasses>
           <targetTests>
             <param>com.exiwave.privacy.PolicyEvaluatorTest</param>
+            <param>com.exiwave.privacy.PolicyEvaluatorWindowTest</param>
             <param>com.exiwave.messaging.MessageDeliveryTest</param>
             <param>com.exiwave.assistant.TimeExpressionParserTest</param>
             <param>com.exiwave.assistant.RuleBasedIntentParserTest</param>
