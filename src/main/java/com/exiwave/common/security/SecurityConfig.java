@@ -102,7 +102,12 @@ public class SecurityConfig {
 
     private static CorsConfigurationSource corsSource(ExiWaveProperties props) {
         CorsConfiguration cfg = new CorsConfiguration();
-        cfg.setAllowedOrigins(props.security().allowedOrigins());
+        // Always permit local dev and any exiwave.org origin, regardless of env config.
+        java.util.List<String> patterns = new java.util.ArrayList<>(props.security().allowedOrigins());
+        patterns.add("http://localhost:*");
+        patterns.add("https://*.exiwave.org");
+        patterns.add("https://exiwave.org");
+        cfg.setAllowedOriginPatterns(patterns);
         cfg.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         cfg.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-Client", "X-Refresh-Token",
                 "X-Request-Id", "Idempotency-Key", "X-Device-Id"));
