@@ -3,12 +3,22 @@ package com.exiwave.groups;
 import com.exiwave.common.api.ApiResponse;
 import com.exiwave.common.api.PageResponse;
 import com.exiwave.common.security.AuthenticatedUser;
+import com.exiwave.common.error.ApiException;
+import com.exiwave.common.error.ErrorCode;
 import com.exiwave.groups.dto.GroupDtos.*;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import org.springframework.http.CacheControl;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -18,9 +28,11 @@ import java.util.UUID;
 @Tag(name = "Groups")
 public class GroupController {
     private final GroupService groups;
+    private final GroupAvatarService groupAvatars;
 
-    public GroupController(GroupService groups) {
+    public GroupController(GroupService groups, GroupAvatarService groupAvatars) {
         this.groups = groups;
+        this.groupAvatars = groupAvatars;
     }
 
     @PostMapping
@@ -93,5 +105,32 @@ public class GroupController {
     public ApiResponse<Void> role(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID groupId, @PathVariable UUID userId, @Valid @RequestBody SetRole req) {
         groups.setRole(me, groupId, userId, req);
         return ApiResponse.ok();
+    }
+
+    /** Upload/replace the group photo. Raw image bytes; type comes from Content-Type. Any member may set it. */
+    @PutMapping(value = "/{groupId}/avatar", consumes = { MediaType.IMAGE_JPEG_VALUE, MediaType.IMAGE_PNG_VALUE, "image/webp" })
+    public ApiResponse<Map<String, Instant>> setAvatar(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID groupId, HttpServletRequest req) throws IOException {
+        if (req.getContentLengthLong() > GroupAvatarService.MAX_BYTES) throw new ApiException(ErrorCode.PAYLOAD_TOO_LARGE, "Group photos must be under 1 MB.");
+        try (InputStream in = req.getInputStream()) {
+            byte[] data = in.readNBytes((int) GroupAvatarService.MAX_BYTES + 1);
+            if (data.length > GroupAvatarService.MAX_BYTES) throw new ApiException(ErrorCode.PAYLOAD_TOO_LARGE, "Group photos must be under 1 MB.");
+            Instant at = groupAvatars.setAvatar(me, groupId, req.getContentType(), data);
+            return ApiResponse.ok(Map.of("avatarUpdatedAt", at));
+        }
+    }
+
+    @DeleteMapping("/{groupId}/avatar")
+    public ApiResponse<Void> deleteAvatar(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID groupId) {
+        groupAvatars.deleteAvatar(me, groupId);
+        return ApiResponse.ok();
+    }
+
+    @GetMapping("/{groupId}/avatar")
+    public ResponseEntity<byte[]> getAvatar(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID groupId) {
+        GroupAvatarService.AvatarImage img = groupAvatars.getAvatar(me, groupId);
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(img.contentType()))
+                .cacheControl(CacheControl.maxAge(Duration.ofHours(1)).cachePrivate())
+                .body(img.data());
     }
 }

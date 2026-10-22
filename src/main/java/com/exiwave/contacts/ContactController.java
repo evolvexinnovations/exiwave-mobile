@@ -49,8 +49,8 @@ public class ContactController {
     }
 
     @GetMapping("/profile/{userId}")
-    public ApiResponse<UserDtos.PublicProfile> profile(@PathVariable UUID userId) {
-        return ApiResponse.ok(users.publicProfile(userId));
+    public ApiResponse<UserDtos.PublicProfile> profile(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID userId) {
+        return ApiResponse.ok(users.publicProfile(userId, me == null ? null : me.userId()));
     }
 
     @GetMapping("/blocks")

@@ -54,8 +54,8 @@ public class UserController {
     }
 
     @GetMapping("/{id}/avatar")
-    public ResponseEntity<byte[]> getAvatar(@PathVariable UUID id) {
-        AvatarService.AvatarImage img = avatars.getAvatar(id);
+    public ResponseEntity<byte[]> getAvatar(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) {
+        AvatarService.AvatarImage img = avatars.getAvatar(id, me == null ? null : me.userId());
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType(img.contentType()))
                 .cacheControl(CacheControl.maxAge(Duration.ofHours(1)).cachePrivate())

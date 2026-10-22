@@ -45,6 +45,7 @@ public class AssistantService implements AccountDataEraser {
     private static final Duration CONFIRM_TTL = Duration.ofMinutes(2);
 
     private final IntentParser parser;
+    private final AssistantAnswerer answerer;
     private final ContactRepository contacts;
     private final UserService users;
     private final CommunicationAuthorizationService authz;
@@ -60,11 +61,12 @@ public class AssistantService implements AccountDataEraser {
     private final Clock clock;
     private final MeterRegistry metrics;
 
-    public AssistantService(IntentParser parser, ContactRepository contacts, UserService users, CommunicationAuthorizationService authz,
+    public AssistantService(IntentParser parser, AssistantAnswerer answerer, ContactRepository contacts, UserService users, CommunicationAuthorizationService authz,
                             CallService calls, ShoppingListService lists, ReminderService reminders, MemoryService memory,
                             AssistantConfirmationRepository confirmations, RateLimiter rateLimiter, AuditService audit, ObjectMapper mapper,
                             ExiWaveProperties props, Clock clock, MeterRegistry metrics) {
         this.parser = parser;
+        this.answerer = answerer;
         this.contacts = contacts;
         this.users = users;
         this.authz = authz;
@@ -109,8 +111,10 @@ public class AssistantService implements AccountDataEraser {
                         "url", "https://open.spotify.com/search/" + enc(intent.slot("query")),
                         "note", "Opens the official Spotify app; playback is controlled there."));
                 case REMEMBER -> remember(me, intent);
-                case UNSUPPORTED -> Result.of(Status.UNSUPPORTED, null,
-                        "I can call a contact, add items to your shopping list, set reminders, or search YouTube and Spotify.", Map.of());
+                case UNSUPPORTED -> answerer.answer(req.text())
+                        .map(ans -> Result.of(Status.DONE, "chat.answer", ans, Map.of()))
+                        .orElseGet(() -> Result.of(Status.UNSUPPORTED, null,
+                                "I can call a contact, add items to your shopping list, set reminders, or search YouTube and Spotify.", Map.of()));
             };
         } catch (ApiException e) {
             metrics.counter("exiwave.assistant.failed", "code", e.code().name()).increment();

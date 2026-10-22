@@ -27,6 +27,7 @@ import static org.mockito.Mockito.*;
 class AvatarServiceTest {
     @Mock UserAvatarRepository avatars;
     @Mock UserRepository users;
+    @Mock ProfilePrivacyService privacy;
     private final Clock clock = Clock.fixed(Instant.parse("2026-10-21T13:00:00Z"), ZoneOffset.UTC);
     private AvatarService service;
 
@@ -35,12 +36,13 @@ class AvatarServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new AvatarService(avatars, users, clock);
+        service = new AvatarService(avatars, users, privacy, clock);
         user = new User("hash", "IN", clock.instant());
         me = new AuthenticatedUser(user.getId(), UUID.randomUUID(), UUID.randomUUID());
         when(users.findById(user.getId())).thenReturn(Optional.of(user));
         when(users.save(any(User.class))).thenAnswer(i -> i.getArgument(0));
         when(avatars.save(any(UserAvatar.class))).thenAnswer(i -> i.getArgument(0));
+        when(privacy.canSeePhoto(any(), any())).thenReturn(true);
     }
 
     @Test
@@ -93,7 +95,7 @@ class AvatarServiceTest {
     void getAvatar_returnsImage() {
         UUID id = UUID.randomUUID();
         when(avatars.findById(id)).thenReturn(Optional.of(new UserAvatar(id, "image/jpeg", new byte[]{7, 7}, clock.instant())));
-        var img = service.getAvatar(id);
+        var img = service.getAvatar(id, UUID.randomUUID());
         assertThat(img.contentType()).isEqualTo("image/jpeg");
         assertThat(img.data()).containsExactly(7, 7);
     }
@@ -102,7 +104,7 @@ class AvatarServiceTest {
     void getAvatar_404WhenAbsent() {
         UUID id = UUID.randomUUID();
         when(avatars.findById(id)).thenReturn(Optional.empty());
-        assertThatThrownBy(() -> service.getAvatar(id)).isInstanceOf(ApiException.class);
+        assertThatThrownBy(() -> service.getAvatar(id, UUID.randomUUID())).isInstanceOf(ApiException.class);
     }
 
     @Test

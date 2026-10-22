@@ -26,6 +26,8 @@ public class GroupChat {
     private Instant updatedAt;
     @Column(name = "deleted_at")
     private Instant deletedAt;
+    @Column(name = "avatar_updated_at")
+    private Instant avatarUpdatedAt;
     @Version
     private long version;
 
@@ -49,8 +51,12 @@ public class GroupChat {
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
     public Instant getDeletedAt() { return deletedAt; }
+    public Instant getAvatarUpdatedAt() { return avatarUpdatedAt; }
     public long getVersion() { return version; }
     public boolean isDeleted() { return deletedAt != null; }
+
+    public void markAvatar(Instant now) { this.avatarUpdatedAt = now; this.updatedAt = now; }
+    public void clearAvatar(Instant now) { this.avatarUpdatedAt = null; this.updatedAt = now; }
 
     public void update(String name, String description, Boolean onlyAdminsPost, Boolean onlyAdminsInvite, Instant now) {
         if (name != null) this.name = name;

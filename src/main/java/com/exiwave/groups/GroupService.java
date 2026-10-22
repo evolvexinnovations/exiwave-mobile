@@ -279,7 +279,7 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
     private GroupView view(GroupChat g, UUID viewer) {
         GroupMember.Role role = members.findByGroupIdAndUserId(g.getId(), viewer).map(GroupMember::getRole).orElse(null);
         return new GroupView(g.getId(), g.getName(), g.getDescription(), g.getCreatedBy(), g.isOnlyAdminsPost(), g.isOnlyAdminsInvite(),
-                members.countByGroupId(g.getId()), role, g.getVersion(), g.getCreatedAt(), g.getUpdatedAt());
+                members.countByGroupId(g.getId()), role, g.getVersion(), g.getCreatedAt(), g.getUpdatedAt(), g.getAvatarUpdatedAt());
     }
 
     @Transactional

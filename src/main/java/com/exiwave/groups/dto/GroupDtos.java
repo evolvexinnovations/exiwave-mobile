@@ -20,7 +20,7 @@ public final class GroupDtos {
                               Boolean onlyAdminsPost, Boolean onlyAdminsInvite) {}
 
     public record GroupView(UUID id, String name, String description, UUID createdBy, boolean onlyAdminsPost, boolean onlyAdminsInvite,
-                            long memberCount, GroupMember.Role myRole, long version, Instant createdAt, Instant updatedAt) {}
+                            long memberCount, GroupMember.Role myRole, long version, Instant createdAt, Instant updatedAt, Instant avatarUpdatedAt) {}
 
     public record MemberView(UUID userId, String displayName, GroupMember.Role role, Instant joinedAt) {}
 

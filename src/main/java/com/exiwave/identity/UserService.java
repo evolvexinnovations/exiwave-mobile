@@ -7,6 +7,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -16,10 +17,12 @@ import java.util.stream.Collectors;
 @Service
 public class UserService {
     private final UserRepository users;
+    private final ProfilePrivacyService privacy;
     private final Clock clock;
 
-    public UserService(UserRepository users, Clock clock) {
+    public UserService(UserRepository users, ProfilePrivacyService privacy, Clock clock) {
         this.users = users;
+        this.privacy = privacy;
         this.clock = clock;
     }
 
@@ -27,7 +30,7 @@ public class UserService {
     public MeView me(AuthenticatedUser me) {
         User u = require(me.userId());
         return new MeView(u.getId(), u.getDisplayName(), u.getAbout(), u.getPhoneRegion(), u.getPhoneE164(), u.getState().name(),
-                u.getAvatarUpdatedAt(), u.getCreatedAt(), u.getDeletionRequestedAt());
+                u.getAvatarUpdatedAt(), u.getPhotoVisibility(), u.getCreatedAt(), u.getDeletionRequestedAt());
     }
 
     @Transactional
@@ -35,15 +38,18 @@ public class UserService {
         User u = require(me.userId());
         u.updateProfile(req.displayName() == null ? null : req.displayName().trim(), req.about() == null ? null : req.about().trim(),
                 clock.instant());
+        if (req.photoVisibility() != null) u.setPhotoVisibility(req.photoVisibility());
         users.save(u);
         return me(me);
     }
 
     @Transactional(readOnly = true)
-    public PublicProfile publicProfile(UUID userId) {
+    public PublicProfile publicProfile(UUID userId, UUID viewerId) {
         User u = require(userId);
         if (u.getState() == UserState.DELETED) throw ApiException.notFound("User");
-        return new PublicProfile(u.getId(), u.getDisplayName(), u.getAbout(), u.getPhoneE164(), u.getAvatarUpdatedAt());
+        // Hide the cache-busting timestamp when the viewer may not see the photo, so the client never fetches it.
+        Instant avatarAt = privacy.canSeePhoto(userId, viewerId) ? u.getAvatarUpdatedAt() : null;
+        return new PublicProfile(u.getId(), u.getDisplayName(), u.getAbout(), u.getPhoneE164(), avatarAt);
     }
 
     @Transactional(readOnly = true)

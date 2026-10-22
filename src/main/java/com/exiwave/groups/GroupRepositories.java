@@ -16,6 +16,8 @@ public final class GroupRepositories {
 
     public interface Groups extends JpaRepository<GroupChat, UUID> {}
 
+    public interface GroupAvatars extends JpaRepository<GroupAvatar, UUID> {}
+
     public interface Members extends JpaRepository<GroupMember, UUID> {
         Optional<GroupMember> findByGroupIdAndUserId(UUID groupId, UUID userId);
         List<GroupMember> findByGroupId(UUID groupId);

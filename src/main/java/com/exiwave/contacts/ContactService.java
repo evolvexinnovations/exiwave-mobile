@@ -93,7 +93,7 @@ public class ContactService implements RelationshipQuery, AccountDataEraser, Acc
             c.setAlias(req.alias().isBlank() ? null : req.alias().trim());
             contacts.save(c);
         }
-        return view(c, userService.publicProfile(c.getContactUserId()));
+        return view(c, userService.publicProfile(c.getContactUserId(), me.userId()));
     }
 
     @Transactional(readOnly = true)

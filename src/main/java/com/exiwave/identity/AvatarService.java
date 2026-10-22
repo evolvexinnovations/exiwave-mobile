@@ -23,11 +23,13 @@ public class AvatarService implements AccountDataEraser {
 
     private final UserAvatarRepository avatars;
     private final UserRepository users;
+    private final ProfilePrivacyService privacy;
     private final Clock clock;
 
-    public AvatarService(UserAvatarRepository avatars, UserRepository users, Clock clock) {
+    public AvatarService(UserAvatarRepository avatars, UserRepository users, ProfilePrivacyService privacy, Clock clock) {
         this.avatars = avatars;
         this.users = users;
+        this.privacy = privacy;
         this.clock = clock;
     }
 
@@ -49,8 +51,11 @@ public class AvatarService implements AccountDataEraser {
         return now;
     }
 
+    /** Serves the photo bytes, enforcing the owner's photo-visibility setting. A viewer who may not see
+     *  the photo gets a 404 — the same response as a missing photo, so the setting itself isn't leaked. */
     @Transactional(readOnly = true)
-    public AvatarImage getAvatar(UUID userId) {
+    public AvatarImage getAvatar(UUID userId, UUID viewerId) {
+        if (!privacy.canSeePhoto(userId, viewerId)) throw ApiException.notFound("Avatar");
         UserAvatar a = avatars.findById(userId).orElseThrow(() -> ApiException.notFound("Avatar"));
         return new AvatarImage(a.getContentType(), a.getData(), a.getUpdatedAt());
     }

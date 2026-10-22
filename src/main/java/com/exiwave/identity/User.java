@@ -47,6 +47,9 @@ public class User {
     private UserState state = UserState.ACTIVE;
     @Column(name = "avatar_updated_at")
     private Instant avatarUpdatedAt;
+    @Enumerated(EnumType.STRING)
+    @Column(name = "photo_visibility", nullable = false, length = 20)
+    private PhotoVisibility photoVisibility = PhotoVisibility.EVERYONE;
     @Column(name = "deletion_requested_at")
     private Instant deletionRequestedAt;
     @Column(name = "created_at", nullable = false)
@@ -91,6 +94,8 @@ public class User {
     public Instant getAvatarUpdatedAt() { return avatarUpdatedAt; }
     public void markAvatar(Instant now) { this.avatarUpdatedAt = now; this.updatedAt = now; }
     public void clearAvatar(Instant now) { this.avatarUpdatedAt = null; this.updatedAt = now; }
+    public PhotoVisibility getPhotoVisibility() { return photoVisibility; }
+    public void setPhotoVisibility(PhotoVisibility v) { if (v != null) this.photoVisibility = v; }
     public Instant getDeletionRequestedAt() { return deletionRequestedAt; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
@@ -150,6 +155,7 @@ public class User {
         this.city = null;
         this.marketingOptIn = false;
         this.avatarUpdatedAt = null;
+        this.photoVisibility = PhotoVisibility.EVERYONE;
         this.state = UserState.DELETED;
         this.updatedAt = now;
     }
