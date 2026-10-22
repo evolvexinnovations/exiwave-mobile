@@ -36,7 +36,11 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
     @Override
     public void registerStompEndpoints(StompEndpointRegistry registry) {
         registry.setErrorHandler(new RootCauseStompErrorHandler());
-        registry.addEndpoint("/ws").setAllowedOrigins(props.security().allowedOrigins().toArray(String[]::new));
+        java.util.List<String> patterns = new java.util.ArrayList<>(props.security().allowedOrigins());
+        patterns.add("http://localhost:*");
+        patterns.add("https://*.exiwave.org");
+        patterns.add("https://exiwave.org");
+        registry.addEndpoint("/ws").setAllowedOriginPatterns(patterns.toArray(String[]::new));
     }
 
     /** ERROR frames carry our user-safe reason (e.g. "Your session is no longer valid.") instead of the channel wrapper text. */
