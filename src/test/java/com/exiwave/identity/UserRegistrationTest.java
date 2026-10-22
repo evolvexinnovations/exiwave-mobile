@@ -47,7 +47,10 @@ class UserRegistrationTest {
     void anonymizeClearsEveryRegistrationField() {
         User u = fresh();
         u.register("Ravi", "Kumar", "ravi@example.com", "h", 27, "India", "Telangana", "Hyderabad", true, NOW);
+        u.setPhoneE164("+919000000000", NOW);
+        assertThat(u.getPhoneE164()).isEqualTo("+919000000000");
         u.anonymize(NOW);
+        assertThat(u.getPhoneE164()).isNull();
         assertThat(u.getFirstName()).isNull();
         assertThat(u.getLastName()).isNull();
         assertThat(u.getAge()).isNull();

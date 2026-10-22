@@ -26,8 +26,8 @@ public class UserService {
     @Transactional(readOnly = true)
     public MeView me(AuthenticatedUser me) {
         User u = require(me.userId());
-        return new MeView(u.getId(), u.getDisplayName(), u.getAbout(), u.getPhoneRegion(), u.getState().name(), u.getCreatedAt(),
-                u.getDeletionRequestedAt());
+        return new MeView(u.getId(), u.getDisplayName(), u.getAbout(), u.getPhoneRegion(), u.getPhoneE164(), u.getState().name(),
+                u.getAvatarUpdatedAt(), u.getCreatedAt(), u.getDeletionRequestedAt());
     }
 
     @Transactional
@@ -43,13 +43,13 @@ public class UserService {
     public PublicProfile publicProfile(UUID userId) {
         User u = require(userId);
         if (u.getState() == UserState.DELETED) throw ApiException.notFound("User");
-        return new PublicProfile(u.getId(), u.getDisplayName(), u.getAbout());
+        return new PublicProfile(u.getId(), u.getDisplayName(), u.getAbout(), u.getPhoneE164(), u.getAvatarUpdatedAt());
     }
 
     @Transactional(readOnly = true)
     public Map<UUID, PublicProfile> publicProfiles(List<UUID> ids) {
         return users.findAllById(ids).stream().filter(u -> u.getState() != UserState.DELETED)
-                .collect(Collectors.toMap(User::getId, u -> new PublicProfile(u.getId(), u.getDisplayName(), u.getAbout())));
+                .collect(Collectors.toMap(User::getId, u -> new PublicProfile(u.getId(), u.getDisplayName(), u.getAbout(), u.getPhoneE164(), u.getAvatarUpdatedAt())));
     }
 
     @Transactional(readOnly = true)

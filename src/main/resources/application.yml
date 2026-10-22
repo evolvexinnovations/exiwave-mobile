@@ -136,7 +136,7 @@ exiwave:
     refresh-token-ttl: ${EXIWAVE_REFRESH_TTL:P30D}
     # Server pepper for hashing phone numbers in contact discovery and OTP codes.
     hash-pepper: ${EXIWAVE_HASH_PEPPER:}
-    allowed-origins: ${EXIWAVE_ALLOWED_ORIGINS:http://localhost:5173,http://localhost:8081}
+    allowed-origins: ${EXIWAVE_ALLOWED_ORIGINS:https://www.exiwave.org,https://exiwave.org,https://web.exiwave.org,http://localhost:5173,http://localhost:8081}
     # Internal/ops endpoints (e.g. admin) are protected by a separate bearer secret.
     internal-api-token: ${EXIWAVE_INTERNAL_API_TOKEN:}
   auth:

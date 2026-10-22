@@ -161,6 +161,8 @@ public class AuthService {
             default -> {}
         }
 
+        user.setPhoneE164(phone.e164(), now); // record/backfill the plaintext number (WhatsApp-style identity)
+        users.save(user);
         Device device = resolveDevice(user, req.device(), req.deviceId(), now);
         AuthResponse response = openSession(user, device, now, newAccount);
         audit.success(user.getId(), device.getId(), newAccount ? "ACCOUNT_CREATED" : "AUTH_SIGN_IN", "device", device.getId().toString());
@@ -201,6 +203,7 @@ public class AuthService {
         }
         user.register(req.firstName(), req.lastName(), email, passwords.hash(req.password()),
                 req.age(), req.country(), req.stateRegion(), req.city(), req.marketingOptIn(), now);
+        user.setPhoneE164(phone.e164(), now);
         user = users.save(user);
         if (newAccount) events.publishEvent(new DomainEvents.AccountStateChanged(user.getId(), "CREATED"));
 
@@ -287,6 +290,17 @@ public class AuthService {
     private AuthResponse issue(User user, Device device, AuthSession session, String refreshToken, boolean newAccount) {
         JwtService.IssuedToken access = jwt.issue(new AuthenticatedUser(user.getId(), device.getId(), session.getId()));
         return new AuthResponse(access.token(), access.expiresAt(), refreshToken, user.getId(), device.getId(), session.getId(), newAccount);
+    }
+
+    /**
+     * Create a brand-new linked (companion) device for an already-authenticated user and open its
+     * session. Used by the device-link (QR/code) flow after the primary device approves a web login.
+     */
+    @Transactional
+    public AuthResponse openLinkedSession(UUID userId, DeviceInfo info, Instant now) {
+        User user = users.findById(userId).filter(User::isActive).orElseThrow(() -> ApiException.notFound("User"));
+        Device device = devices.save(new Device(user.getId(), info.name(), info.platform(), info.appVersion(), now));
+        return openSession(user, device, now, false);
     }
 
     private String hashCode(String phoneHash, String code) {

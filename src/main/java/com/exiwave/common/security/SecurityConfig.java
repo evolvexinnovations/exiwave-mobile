@@ -56,6 +56,7 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.POST, "/api/v1/auth/register", "/api/v1/auth/password/login",
                         "/api/v1/auth/otp/request", "/api/v1/auth/otp/verify",
                         "/api/v1/auth/refresh", "/api/v1/auth/logout").permitAll()
+                .requestMatchers(HttpMethod.POST, "/api/v1/link/start", "/api/v1/link/claim").permitAll()
                 .requestMatchers("/api/v1/public/**").permitAll()
                 .requestMatchers("/ws/**").permitAll()   // authenticated at STOMP CONNECT (see realtime)
                 .requestMatchers("/internal/**").hasRole("INTERNAL")

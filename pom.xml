@@ -234,6 +234,7 @@
             <param>com.exiwave.payments.UpiService</param>
             <param>com.exiwave.common.crypto.Hashing</param>
             <param>com.exiwave.common.security.JwtService</param>
+            <param>com.exiwave.transfer.TransferService</param>
           </targetClasses>
           <targetTests>
             <param>com.exiwave.privacy.PolicyEvaluatorTest</param>
@@ -244,6 +245,8 @@
             <param>com.exiwave.payments.UpiServiceTest</param>
             <param>com.exiwave.identity.JwtServiceTest</param>
             <param>com.exiwave.common.crypto.HashingTest</param>
+            <param>com.exiwave.transfer.TransferServiceTest</param>
+            <param>com.exiwave.transfer.TransferSanitizeTest</param>
           </targetTests>
           <outputFormats>
             <param>HTML</param>

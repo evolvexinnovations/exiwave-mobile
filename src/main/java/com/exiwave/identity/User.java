@@ -14,6 +14,10 @@ public class User {
     private String phoneHash;
     @Column(name = "phone_region", length = 2)
     private String phoneRegion;
+    /** The E.164 number itself (RDS is encrypted at rest). Stored so the app can show a number
+     *  for someone you haven't named yet, WhatsApp-style. {@code phoneHash} remains the identity key. */
+    @Column(name = "phone_e164", length = 24)
+    private String phoneE164;
     @Column(name = "display_name", nullable = false, length = 80)
     private String displayName = "";
     @Column(nullable = false, length = 200)
@@ -41,6 +45,8 @@ public class User {
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 24)
     private UserState state = UserState.ACTIVE;
+    @Column(name = "avatar_updated_at")
+    private Instant avatarUpdatedAt;
     @Column(name = "deletion_requested_at")
     private Instant deletionRequestedAt;
     @Column(name = "created_at", nullable = false)
@@ -63,6 +69,11 @@ public class User {
     public UUID getId() { return id; }
     public String getPhoneHash() { return phoneHash; }
     public String getPhoneRegion() { return phoneRegion; }
+    public String getPhoneE164() { return phoneE164; }
+    /** Record (or backfill) the plaintext number; the hash is unchanged. */
+    public void setPhoneE164(String e164, Instant now) {
+        if (e164 != null && !e164.equals(this.phoneE164)) { this.phoneE164 = e164; this.updatedAt = now; }
+    }
     public String getDisplayName() { return displayName; }
     public String getAbout() { return about; }
     public String getEmail() { return email; }
@@ -77,6 +88,9 @@ public class User {
     public boolean isMarketingOptIn() { return marketingOptIn; }
     public boolean hasPassword() { return passwordHash != null && !passwordHash.isBlank(); }
     public UserState getState() { return state; }
+    public Instant getAvatarUpdatedAt() { return avatarUpdatedAt; }
+    public void markAvatar(Instant now) { this.avatarUpdatedAt = now; this.updatedAt = now; }
+    public void clearAvatar(Instant now) { this.avatarUpdatedAt = null; this.updatedAt = now; }
     public Instant getDeletionRequestedAt() { return deletionRequestedAt; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
@@ -122,6 +136,7 @@ public class User {
     public void anonymize(Instant now) {
         this.phoneHash = "deleted:" + id;
         this.phoneRegion = null;
+        this.phoneE164 = null;
         this.displayName = "";
         this.about = "";
         this.email = null;
@@ -134,6 +149,7 @@ public class User {
         this.stateRegion = null;
         this.city = null;
         this.marketingOptIn = false;
+        this.avatarUpdatedAt = null;
         this.state = UserState.DELETED;
         this.updatedAt = now;
     }
