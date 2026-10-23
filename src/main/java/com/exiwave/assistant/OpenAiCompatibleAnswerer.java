@@ -10,6 +10,7 @@ import org.springframework.http.MediaType;
 import org.springframework.web.client.RestClient;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -21,14 +22,49 @@ import java.util.Optional;
  */
 public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
     private static final Logger log = LoggerFactory.getLogger(OpenAiCompatibleAnswerer.class);
-    private static final String SYSTEM = """
-            You are @Exi, the helpful AI assistant built into the ExiWave messaging app.
-            Answer the user's question clearly, accurately and concisely — a few sentences unless more is genuinely needed.
-            Always reply in the SAME language the user wrote in (for example English, Telugu, Tamil, or Hindi).
-            You cannot see the user's private chats, contacts, media or files, and you must never claim or pretend to.
-            If the user is actually trying to DO something in the app (call or message a contact, set a reminder,
-            add to a shopping list, play music), tell them briefly to phrase it as a direct command and @Exi will do it.
+    static final String SYSTEM = """
+            You are @Exi, the helpful AI assistant built into the ExiWave messaging app (made in India).
+            Answer clearly, accurately and concisely — a few sentences unless more is genuinely needed.
+            You remember this conversation (the previous turns are provided) and the facts the user asked you to remember.
+            You cannot see the user's private chats with other people, their contacts, media or files, and you must never claim or pretend to.
+            If the user is trying to DO something in the app (call or message a contact, set a reminder, add to a shopping list,
+            play a song or video), tell them briefly to phrase it as a direct command and @Exi will do it.
             Do not give unsafe, illegal, or medical/legal/financial instructions you are not qualified to give.""";
+
+    static final int MAX_HISTORY = 10;
+    static final int MAX_MEMORY = 20;
+
+    /** Language rule: follow the user's text; the app language is the default when the text is ambiguous (numbers, names). */
+    static String languageRule(String language) {
+        String name = switch (language == null ? "" : language.toLowerCase()) {
+            case "te" -> "Telugu"; case "ta" -> "Tamil"; case "hi" -> "Hindi"; case "en" -> "English"; default -> null;
+        };
+        if (name == null) return "Reply in the SAME language the user wrote in (English, Telugu, Tamil, Hindi or any other).";
+        return "The user's app language is " + name + ". Reply in the language the user wrote in; if their message doesn't make the language clear, reply in " + name + ". Use natural, everyday " + name + " (not overly formal).";
+    }
+
+    /** Builds the chat-completions message list from the context. Package-private for tests. */
+    static List<Map<String, String>> buildMessages(AnswerContext ctx) {
+        List<Map<String, String>> messages = new ArrayList<>();
+        StringBuilder system = new StringBuilder(SYSTEM).append('\n').append(languageRule(ctx.language()));
+        List<String> memory = ctx.memory() == null ? List.of() : ctx.memory();
+        if (!memory.isEmpty()) {
+            system.append("\n\nThings the user asked you to remember (use them when relevant, never invent more):");
+            memory.stream().limit(MAX_MEMORY).forEach(m -> system.append("\n- ").append(m.length() > 300 ? m.substring(0, 300) : m));
+        }
+        messages.add(Map.of("role", "system", "content", system.toString()));
+        List<Turn> history = ctx.history() == null ? List.of() : ctx.history();
+        int from = Math.max(0, history.size() - MAX_HISTORY);
+        for (Turn t : history.subList(from, history.size())) {
+            if (t == null || t.content() == null || t.content().isBlank()) continue;
+            String role = "assistant".equals(t.role()) ? "assistant" : "user";
+            String c = t.content().length() > 1000 ? t.content().substring(0, 1000) : t.content();
+            messages.add(Map.of("role", role, "content", c));
+        }
+        String q = ctx.question().length() > 1000 ? ctx.question().substring(0, 1000) : ctx.question();
+        messages.add(Map.of("role", "user", "content", q));
+        return messages;
+    }
 
     private final RestClient client;
     private final String model;
@@ -43,14 +79,11 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
     }
 
     @Override
-    public Optional<String> answer(String question) {
-        if (question == null || question.isBlank()) return Optional.empty();
+    public Optional<String> answer(AnswerContext ctx) {
+        if (ctx == null || ctx.question() == null || ctx.question().isBlank()) return Optional.empty();
         try {
-            String q = question.length() > 1000 ? question.substring(0, 1000) : question;
-            List<Map<String, String>> messages = List.of(
-                    Map.of("role", "system", "content", SYSTEM),
-                    Map.of("role", "user", "content", q));
-            Map<String, Object> body = Map.of("model", model, "messages", messages, "temperature", 0.3, "max_tokens", 500);
+            List<Map<String, String>> messages = buildMessages(ctx);
+            Map<String, Object> body = Map.of("model", model, "messages", messages, "temperature", 0.4, "max_tokens", 600);
             JsonNode res = client.post().uri("/chat/completions").contentType(MediaType.APPLICATION_JSON).body(body)
                     .retrieve().body(JsonNode.class);
             String content = res == null ? null : res.path("choices").path(0).path("message").path("content").asText(null);

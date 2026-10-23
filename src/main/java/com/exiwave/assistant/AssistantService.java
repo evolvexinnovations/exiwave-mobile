@@ -83,7 +83,13 @@ public class AssistantService implements AccountDataEraser {
         this.metrics = metrics;
     }
 
-    public record Request(@NotBlank @Size(max = 500) String text, @Size(max = 64) String timezone) {}
+    /** One earlier @Exi turn the app sends back so Exi can follow the conversation (user's own Exi chat only). */
+    public record Turn(@Size(max = 16) String role, @Size(max = 1000) String content) {}
+    public record Request(@NotBlank @Size(max = 500) String text, @Size(max = 64) String timezone,
+                          @Size(max = 8) String language, @Size(max = 10) List<Turn> history) {
+        /** Backwards-compatible constructor for callers/tests that only pass text + timezone. */
+        public Request(String text, String timezone) { this(text, timezone, null, null); }
+    }
     public enum Status { DONE, NEEDS_CONFIRMATION, NEEDS_CLARIFICATION, UNSUPPORTED, FAILED }
     public record Result(Status status, String action, String message, Map<String, Object> data, UUID confirmationId) {
         static Result of(Status s, String action, String message, Map<String, Object> data) { return new Result(s, action, message, data, null); }
@@ -111,7 +117,8 @@ public class AssistantService implements AccountDataEraser {
                         "url", "https://open.spotify.com/search/" + enc(intent.slot("query")),
                         "note", "Opens the official Spotify app; playback is controlled there."));
                 case REMEMBER -> remember(me, intent);
-                case UNSUPPORTED -> answerer.answer(req.text())
+                case UNSUPPORTED -> answerer.answer(new AssistantAnswerer.AnswerContext(req.text(), req.language(), memory.recall(me.userId(), 20),
+                                req.history() == null ? List.of() : req.history().stream().map(t -> new AssistantAnswerer.Turn(t.role(), t.content())).toList()))
                         .map(ans -> Result.of(Status.DONE, "chat.answer", ans, Map.of()))
                         .orElseGet(() -> Result.of(Status.UNSUPPORTED, null,
                                 "I can call a contact, add items to your shopping list, set reminders, or search YouTube and Spotify.", Map.of()));

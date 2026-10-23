@@ -19,7 +19,7 @@ public class AssistantConfig {
     public AssistantAnswerer assistantAnswerer(ExiWaveProperties props, ObjectMapper mapper) {
         if (openAiConfigured(props)) return new OpenAiCompatibleAnswerer(props, mapper);
         return new AssistantAnswerer() {
-            @Override public java.util.Optional<String> answer(String question) { return java.util.Optional.empty(); }
+            @Override public java.util.Optional<String> answer(AnswerContext ctx) { return java.util.Optional.empty(); }
             @Override public boolean enabled() { return false; }
         };
     }
