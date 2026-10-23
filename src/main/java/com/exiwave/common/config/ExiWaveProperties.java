@@ -44,7 +44,11 @@ public record ExiWaveProperties(
     public record Messaging(int maxEnvelopeBytes, Duration queueRetention, int maxPendingPerRecipientDevice, int syncPageSize) {}
     public record Transfer(long maxBytes, Duration sessionTtl, List<String> allowedContentTypes) {}
     public record Status(Duration ttl, int maxPayloadBytes) {}
-    public record Calls(Duration ringTimeout, Duration setupTimeout, Duration maxDuration, Turn turn, List<String> stunUris) {
+    public record Calls(Duration ringTimeout, Duration setupTimeout, Duration maxDuration, Turn turn, List<String> stunUris, LiveKit livekit) {
+        /** LiveKit (Cloud or self-hosted): when configured, calls carry media through LiveKit rooms instead of P2P WebRTC. */
+        public record LiveKit(String url, String apiKey, String apiSecret, Duration tokenTtl) {
+            public boolean enabled() { return url != null && !url.isBlank() && apiKey != null && !apiKey.isBlank() && apiSecret != null && !apiSecret.isBlank(); }
+        }
         /**
          * TURN relay. Either coturn's REST scheme (sharedSecret → short-lived HMAC credentials) or a
          * hosted provider's static username/credential (e.g. Metered, Twilio NTS static, Xirsys).

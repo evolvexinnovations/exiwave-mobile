@@ -195,6 +195,11 @@ exiwave:
       username: ${EXIWAVE_TURN_USERNAME:}
       credential: ${EXIWAVE_TURN_CREDENTIAL:}
     stun-uris: ${EXIWAVE_STUN_URIS:stun:stun.l.google.com:19302}
+    livekit:
+      url: ${EXIWAVE_LIVEKIT_URL:}               # wss://<project>.livekit.cloud — blank = P2P WebRTC (needs TURN)
+      api-key: ${EXIWAVE_LIVEKIT_API_KEY:}
+      api-secret: ${EXIWAVE_LIVEKIT_API_SECRET:}
+      token-ttl: PT2H
   realtime:
     max-connections-per-user: 5
     presence-ttl: PT60S

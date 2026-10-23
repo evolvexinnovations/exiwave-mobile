@@ -7,6 +7,7 @@ import com.exiwave.common.security.AuthenticatedUser;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import io.swagger.v3.oas.annotations.Operation;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.UUID;
@@ -41,6 +42,12 @@ public class CallController {
     @GetMapping("/ice-servers")
     public ApiResponse<IceConfig> ice(@AuthenticationPrincipal AuthenticatedUser me) {
         return ApiResponse.ok(calls.iceConfig(me));
+    }
+
+    @GetMapping("/{callId}/livekit")
+    @Operation(summary = "LiveKit room access (url + scoped token) for a participant of this call")
+    public ApiResponse<LiveKitAccess> livekit(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID callId) {
+        return ApiResponse.ok(calls.livekitAccess(me, callId));
     }
 
     @GetMapping("/{callId}")

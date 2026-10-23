@@ -162,3 +162,9 @@ variable "ai_model" {
   type        = string
   default     = "gpt-4o-mini"
 }
+
+variable "livekit_url" {
+  description = "LiveKit server URL (wss://<project>.livekit.cloud). Key/secret live in Secrets Manager (livekit-api-key / livekit-api-secret)."
+  type        = string
+  default     = "wss://exiwave-0mo8jkpa.livekit.cloud"
+}

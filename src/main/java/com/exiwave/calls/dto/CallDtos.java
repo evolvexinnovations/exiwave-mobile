@@ -24,5 +24,9 @@ public final class CallDtos {
                          @NotNull @Size(max = 65536) String payload) {}
 
     public record IceServer(List<String> urls, String username, String credential) {}
-    public record IceConfig(List<IceServer> iceServers, Instant expiresAt) {}
+    /** LiveKit room access for one participant of one call. The token is scoped to that room only. */
+    public record LiveKitAccess(String url, String room, String token, String identity, Instant expiresAt) {}
+
+    /** `transport` tells the app how media flows: "livekit" (rooms) or "p2p" (direct WebRTC with these ICE servers). */
+    public record IceConfig(List<IceServer> iceServers, Instant expiresAt, String transport) {}
 }

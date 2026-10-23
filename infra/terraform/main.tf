@@ -16,7 +16,7 @@ resource "aws_ecr_lifecycle_policy" "backend" {
 
 # Values are set out-of-band (console/CLI), never in Terraform state or source.
 resource "aws_secretsmanager_secret" "app" {
-  for_each = toset(["jwt-secret", "hash-pepper", "internal-api-token", "db-password", "redis-auth", "turn-secret", "expo-push-token", "ai-api-key"])
+  for_each = toset(["jwt-secret", "hash-pepper", "internal-api-token", "db-password", "redis-auth", "turn-secret", "expo-push-token", "ai-api-key", "livekit-api-key", "livekit-api-secret"])
   name     = "${local.name}/${each.key}"
 }
 
@@ -271,6 +271,7 @@ locals {
     { name = "EXIWAVE_PUSH_PROVIDER", value = "expo" },
     { name = "EXIWAVE_FIREBASE_PROJECT_ID", value = var.firebase_project_id },  # Firebase Phone Auth (blank = off)
     { name = "EXIWAVE_SINGLE_DEVICE", value = "true" },
+    { name = "EXIWAVE_LIVEKIT_URL", value = var.livekit_url },      # wss://<project>.livekit.cloud; media via LiveKit rooms
     { name = "EXIWAVE_AI_PROVIDER", value = var.ai_provider },    # "openai-compatible" turns on @Exi Q&A
     { name = "EXIWAVE_AI_BASE_URL", value = var.ai_base_url },
     { name = "EXIWAVE_AI_MODEL", value = var.ai_model },
@@ -293,6 +294,8 @@ locals {
     { name = "EXIWAVE_INTERNAL_API_TOKEN", valueFrom = aws_secretsmanager_secret.app["internal-api-token"].arn },
     { name = "EXIWAVE_DB_PASSWORD", valueFrom = "${aws_db_instance.pg.master_user_secret[0].secret_arn}:password::" },
     { name = "EXIWAVE_AI_API_KEY", valueFrom = aws_secretsmanager_secret.app["ai-api-key"].arn },  # set the value in Secrets Manager
+    { name = "EXIWAVE_LIVEKIT_API_KEY", valueFrom = aws_secretsmanager_secret.app["livekit-api-key"].arn },
+    { name = "EXIWAVE_LIVEKIT_API_SECRET", valueFrom = aws_secretsmanager_secret.app["livekit-api-secret"].arn },
     { name = "EXPO_PUSH_ACCESS_TOKEN", valueFrom = aws_secretsmanager_secret.app["expo-push-token"].arn },
     # Redis is a no-auth sidecar; TURN and Expo push are not enabled in the minimal deploy, so those
     # secrets are omitted here to avoid empty-secret task-start failures. Add them back when enabled.

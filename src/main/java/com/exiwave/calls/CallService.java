@@ -217,7 +217,7 @@ public class CallService implements AccountDataEraser {
                 servers.add(new IceServer(turn.uris(), turn.username(), turn.credential()));
             }
         }
-        return new IceConfig(servers, expires);
+        return new IceConfig(servers, expires, livekitEnabled() ? "livekit" : "p2p");
     }
 
     static String turnCredential(String secret, String username) {
@@ -228,6 +228,45 @@ public class CallService implements AccountDataEraser {
         } catch (java.security.GeneralSecurityException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    // ------------------------------------------------------------------ LiveKit
+
+    public boolean livekitEnabled() { return props.calls().livekit() != null && props.calls().livekit().enabled(); }
+
+    /**
+     * Mint a LiveKit access token for a participant of an active call. Room = the call id, so a token
+     * can't be reused for any other call; identity = userId so the other side can label the track.
+     * LiveKit tokens are plain HS256 JWTs: iss = API key, sub = identity, "video" grant.
+     */
+    @Transactional(readOnly = true)
+    public LiveKitAccess livekitAccess(AuthenticatedUser me, UUID callId) {
+        if (!livekitEnabled()) throw new ApiException(ErrorCode.VALIDATION_FAILED, "Calls are not available right now.");
+        CallSession c = calls.findById(callId).orElseThrow(() -> ApiException.notFound("Call"));
+        if (!c.isParticipant(me.userId())) throw ApiException.notFound("Call");
+        if (c.getState() == CallState.ENDED) throw ApiException.invalidState("This call has ended.");
+        var lk = props.calls().livekit();
+        Instant now = clock.instant();
+        Instant exp = now.plus(lk.tokenTtl() == null ? Duration.ofHours(2) : lk.tokenTtl());
+        String room = "call-" + c.getId();
+        String identity = me.userId().toString();
+        Map<String, Object> grant = new LinkedHashMap<>();
+        grant.put("roomJoin", true);
+        grant.put("room", room);
+        grant.put("canPublish", true);
+        grant.put("canSubscribe", true);
+        grant.put("canPublishData", true);
+        String token = io.jsonwebtoken.Jwts.builder()
+                .issuer(lk.apiKey())
+                .subject(identity)
+                .issuedAt(java.util.Date.from(now))
+                .notBefore(java.util.Date.from(now.minusSeconds(30)))
+                .expiration(java.util.Date.from(exp))
+                .claim("name", identity)
+                .claim("video", grant)
+                .signWith(io.jsonwebtoken.security.Keys.hmacShaKeyFor(lk.apiSecret().getBytes(StandardCharsets.UTF_8)), io.jsonwebtoken.Jwts.SIG.HS256)
+                .compact();
+        return new LiveKitAccess(lk.url(), room, token, identity, exp);
     }
 
     // ------------------------------------------------------------------ queries and maintenance
