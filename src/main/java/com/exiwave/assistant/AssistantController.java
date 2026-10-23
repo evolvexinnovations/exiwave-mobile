@@ -24,6 +24,11 @@ public class AssistantController {
         return ApiResponse.ok(assistant.handle(me, req));
     }
 
+    @PostMapping("/translate")
+    public ApiResponse<AssistantService.TranslateResult> translate(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody AssistantService.TranslateRequest req) {
+        return ApiResponse.ok(assistant.translate(me, req));
+    }
+
     @PostMapping("/confirm/{confirmationId}")
     public ApiResponse<AssistantService.Result> confirm(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID confirmationId) {
         return ApiResponse.ok(assistant.confirm(me, confirmationId));

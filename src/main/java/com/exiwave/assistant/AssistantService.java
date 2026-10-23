@@ -91,6 +91,24 @@ public class AssistantService implements AccountDataEraser {
         public Request(String text, String timezone) { this(text, timezone, null, null); }
     }
     public enum Status { DONE, NEEDS_CONFIRMATION, NEEDS_CLARIFICATION, UNSUPPORTED, FAILED }
+
+    /** Live-caption translation during calls: short utterances, target = the listener's app language. */
+    public record TranslateRequest(@NotBlank @Size(max = 600) String text, @NotBlank @Size(max = 8) String to, @Size(max = 8) String from) {}
+    public record TranslateResult(String text, String to) {}
+
+    private static final Map<String, String> LANG_NAMES = Map.of("en", "English", "te", "Telugu", "ta", "Tamil", "hi", "Hindi",
+            "kn", "Kannada", "ml", "Malayalam", "mr", "Marathi", "bn", "Bengali", "gu", "Gujarati", "pa", "Punjabi");
+
+    @Transactional(readOnly = true)
+    public TranslateResult translate(AuthenticatedUser me, TranslateRequest req) {
+        rateLimiter.check("exi:tr:" + me.userId(), 240, Duration.ofMinutes(1)); // captions fire every few seconds
+        String to = LANG_NAMES.getOrDefault(req.to().toLowerCase(), req.to());
+        String from = req.from() == null ? null : LANG_NAMES.getOrDefault(req.from().toLowerCase(), req.from());
+        String prompt = "Translate the following spoken sentence" + (from == null ? "" : " from " + from) + " into " + to
+                + ". Output ONLY the translation, no quotes, no explanation. Keep names and numbers as they are.\n\n" + req.text();
+        String out = answerer.answer(new AssistantAnswerer.AnswerContext(prompt, null, List.of(), List.of())).orElse(req.text());
+        return new TranslateResult(out.trim(), req.to());
+    }
     public record Result(Status status, String action, String message, Map<String, Object> data, UUID confirmationId) {
         static Result of(Status s, String action, String message, Map<String, Object> data) { return new Result(s, action, message, data, null); }
     }

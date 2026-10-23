@@ -1,0 +1,861 @@
+From 07df86a8cf023b9fcbf30634ab4bff754ed72f90 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 23 Oct 2026 15:30:56 +0000
+Subject: [PATCH 1/3] Group voice/video calls on LiveKit (start/join/leave/end,
+ ringing to members, sweeper)
+
+- V13 group_call + group_call_participant; one ACTIVE call per group.
+- POST /groups/{id}/call starts-or-joins and rings every other member (realtime call.group-incoming + push call.group);
+  /group-calls/{id}/join|leave|end; GET current call. Room gcall-<id>; token minting shared with 1:1 (CallService.mintLiveKit).
+- Ends when the last participant leaves, after 2 min empty, or at 6 h. 4 service tests.
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Npmty7SzxAM4HoujHtVNyS
+---
+ .../java/com/exiwave/calls/CallService.java   |   8 +-
+ .../com/exiwave/calls/group/GroupCall.java    |  37 ++++
+ .../calls/group/GroupCallController.java      |  55 ++++++
+ .../calls/group/GroupCallParticipant.java     |  35 ++++
+ .../calls/group/GroupCallRepositories.java    |  25 +++
+ .../exiwave/calls/group/GroupCallService.java | 181 ++++++++++++++++++
+ .../notifications/push/ExpoPushProvider.java  |   2 +
+ .../db/migration/V13__group_calls.sql         |  20 ++
+ .../calls/group/GroupCallServiceTest.java     | 113 +++++++++++
+ 9 files changed, 474 insertions(+), 2 deletions(-)
+ create mode 100644 src/main/java/com/exiwave/calls/group/GroupCall.java
+ create mode 100644 src/main/java/com/exiwave/calls/group/GroupCallController.java
+ create mode 100644 src/main/java/com/exiwave/calls/group/GroupCallParticipant.java
+ create mode 100644 src/main/java/com/exiwave/calls/group/GroupCallRepositories.java
+ create mode 100644 src/main/java/com/exiwave/calls/group/GroupCallService.java
+ create mode 100644 src/main/resources/db/migration/V13__group_calls.sql
+ create mode 100644 src/test/java/com/exiwave/calls/group/GroupCallServiceTest.java
+
+diff --git a/src/main/java/com/exiwave/calls/CallService.java b/src/main/java/com/exiwave/calls/CallService.java
+index 4013f0f..6f4c0df 100644
+--- a/src/main/java/com/exiwave/calls/CallService.java
++++ b/src/main/java/com/exiwave/calls/CallService.java
+@@ -245,11 +245,15 @@ public class CallService implements AccountDataEraser {
+         CallSession c = calls.findById(callId).orElseThrow(() -> ApiException.notFound("Call"));
+         if (!c.isParticipant(me.userId())) throw ApiException.notFound("Call");
+         if (c.getState() == CallState.ENDED) throw ApiException.invalidState("This call has ended.");
++        return mintLiveKit("call-" + c.getId(), me.userId().toString());
++    }
++
++    /** Mint a LiveKit access token scoped to one room. Used for 1:1 calls and group calls alike. */
++    public LiveKitAccess mintLiveKit(String room, String identity) {
++        if (!livekitEnabled()) throw new ApiException(ErrorCode.VALIDATION_FAILED, "Calls are not available right now.");
+         var lk = props.calls().livekit();
+         Instant now = clock.instant();
+         Instant exp = now.plus(lk.tokenTtl() == null ? Duration.ofHours(2) : lk.tokenTtl());
+-        String room = "call-" + c.getId();
+-        String identity = me.userId().toString();
+         Map<String, Object> grant = new LinkedHashMap<>();
+         grant.put("roomJoin", true);
+         grant.put("room", room);
+diff --git a/src/main/java/com/exiwave/calls/group/GroupCall.java b/src/main/java/com/exiwave/calls/group/GroupCall.java
+new file mode 100644
+index 0000000..ae025fb
+--- /dev/null
++++ b/src/main/java/com/exiwave/calls/group/GroupCall.java
+@@ -0,0 +1,37 @@
++package com.exiwave.calls.group;
++
++import jakarta.persistence.*;
++
++import java.time.Instant;
++import java.util.UUID;
++
++@Entity
++@Table(name = "group_call")
++public class GroupCall {
++    public enum State { ACTIVE, ENDED }
++
++    @Id private UUID id;
++    @Column(name = "group_id", nullable = false) private UUID groupId;
++    @Column(name = "started_by", nullable = false) private UUID startedBy;
++    @Column(nullable = false, length = 8) private String media;
++    @Enumerated(EnumType.STRING) @Column(nullable = false, length = 8) private State state = State.ACTIVE;
++    @Column(name = "created_at", nullable = false) private Instant createdAt;
++    @Column(name = "ended_at") private Instant endedAt;
++    @Column(name = "peak_participants", nullable = false) private int peakParticipants;
++
++    protected GroupCall() {}
++    public GroupCall(UUID groupId, UUID startedBy, String media, Instant now) {
++        this.id = UUID.randomUUID(); this.groupId = groupId; this.startedBy = startedBy; this.media = media; this.createdAt = now;
++    }
++    public UUID getId() { return id; }
++    public UUID getGroupId() { return groupId; }
++    public UUID getStartedBy() { return startedBy; }
++    public String getMedia() { return media; }
++    public State getState() { return state; }
++    public Instant getCreatedAt() { return createdAt; }
++    public Instant getEndedAt() { return endedAt; }
++    public int getPeakParticipants() { return peakParticipants; }
++    public boolean isActive() { return state == State.ACTIVE; }
++    public void end(Instant now) { this.state = State.ENDED; this.endedAt = now; }
++    public void notePeak(int n) { if (n > peakParticipants) peakParticipants = n; }
++}
+diff --git a/src/main/java/com/exiwave/calls/group/GroupCallController.java b/src/main/java/com/exiwave/calls/group/GroupCallController.java
+new file mode 100644
+index 0000000..dda5dbe
+--- /dev/null
++++ b/src/main/java/com/exiwave/calls/group/GroupCallController.java
+@@ -0,0 +1,55 @@
++package com.exiwave.calls.group;
++
++import com.exiwave.common.api.ApiResponse;
++import com.exiwave.common.security.AuthenticatedUser;
++import io.swagger.v3.oas.annotations.Operation;
++import io.swagger.v3.oas.annotations.tags.Tag;
++import jakarta.validation.Valid;
++import jakarta.validation.constraints.NotNull;
++import jakarta.validation.constraints.Pattern;
++import org.springframework.security.core.annotation.AuthenticationPrincipal;
++import org.springframework.web.bind.annotation.*;
++
++import java.util.UUID;
++
++@RestController
++@RequestMapping("/api/v1")
++@Tag(name = "Group calls")
++public class GroupCallController {
++    public record StartRequest(@NotNull @Pattern(regexp = "AUDIO|VIDEO") String media) {}
++
++    private final GroupCallService service;
++    public GroupCallController(GroupCallService service) { this.service = service; }
++
++    @PostMapping("/groups/{groupId}/call")
++    @Operation(summary = "Start the group's call (or join the active one) and get LiveKit access")
++    public ApiResponse<GroupCallService.JoinResult> start(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID groupId, @Valid @RequestBody StartRequest req) {
++        return ApiResponse.ok(service.start(me, groupId, req.media()));
++    }
++
++    @GetMapping("/groups/{groupId}/call")
++    @Operation(summary = "The group's active call, if any")
++    public ApiResponse<GroupCallService.GroupCallView> current(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID groupId) {
++        return ApiResponse.ok(service.current(me, groupId).orElse(null));
++    }
++
++    @PostMapping("/group-calls/{callId}/join")
++    public ApiResponse<GroupCallService.JoinResult> join(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID callId) {
++        return ApiResponse.ok(service.join(me, callId));
++    }
++
++    @PostMapping("/group-calls/{callId}/leave")
++    public ApiResponse<GroupCallService.GroupCallView> leave(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID callId) {
++        return ApiResponse.ok(service.leave(me, callId));
++    }
++
++    @PostMapping("/group-calls/{callId}/end")
++    public ApiResponse<GroupCallService.GroupCallView> end(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID callId) {
++        return ApiResponse.ok(service.endForAll(me, callId));
++    }
++
++    @GetMapping("/group-calls/{callId}")
++    public ApiResponse<GroupCallService.GroupCallView> get(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID callId) {
++        return ApiResponse.ok(service.get(me, callId));
++    }
++}
+diff --git a/src/main/java/com/exiwave/calls/group/GroupCallParticipant.java b/src/main/java/com/exiwave/calls/group/GroupCallParticipant.java
+new file mode 100644
+index 0000000..2684e6b
+--- /dev/null
++++ b/src/main/java/com/exiwave/calls/group/GroupCallParticipant.java
+@@ -0,0 +1,35 @@
++package com.exiwave.calls.group;
++
++import jakarta.persistence.*;
++
++import java.io.Serializable;
++import java.time.Instant;
++import java.util.Objects;
++import java.util.UUID;
++
++@Entity
++@Table(name = "group_call_participant")
++@IdClass(GroupCallParticipant.Key.class)
++public class GroupCallParticipant {
++    public static class Key implements Serializable {
++        private UUID callId; private UUID userId;
++        public Key() {}
++        public Key(UUID callId, UUID userId) { this.callId = callId; this.userId = userId; }
++        @Override public boolean equals(Object o) { return o instanceof Key k && Objects.equals(callId, k.callId) && Objects.equals(userId, k.userId); }
++        @Override public int hashCode() { return Objects.hash(callId, userId); }
++    }
++    @Id @Column(name = "call_id") private UUID callId;
++    @Id @Column(name = "user_id") private UUID userId;
++    @Column(name = "joined_at", nullable = false) private Instant joinedAt;
++    @Column(name = "left_at") private Instant leftAt;
++
++    protected GroupCallParticipant() {}
++    public GroupCallParticipant(UUID callId, UUID userId, Instant now) { this.callId = callId; this.userId = userId; this.joinedAt = now; }
++    public UUID getCallId() { return callId; }
++    public UUID getUserId() { return userId; }
++    public Instant getJoinedAt() { return joinedAt; }
++    public Instant getLeftAt() { return leftAt; }
++    public boolean isPresent() { return leftAt == null; }
++    public void rejoin(Instant now) { this.joinedAt = now; this.leftAt = null; }
++    public void leave(Instant now) { this.leftAt = now; }
++}
+diff --git a/src/main/java/com/exiwave/calls/group/GroupCallRepositories.java b/src/main/java/com/exiwave/calls/group/GroupCallRepositories.java
+new file mode 100644
+index 0000000..b13eac7
+--- /dev/null
++++ b/src/main/java/com/exiwave/calls/group/GroupCallRepositories.java
+@@ -0,0 +1,25 @@
++package com.exiwave.calls.group;
++
++import org.springframework.data.jpa.repository.JpaRepository;
++import org.springframework.data.jpa.repository.Query;
++
++import java.time.Instant;
++import java.util.List;
++import java.util.Optional;
++import java.util.UUID;
++
++public final class GroupCallRepositories {
++    private GroupCallRepositories() {}
++
++    public interface Calls extends JpaRepository<GroupCall, UUID> {
++        Optional<GroupCall> findFirstByGroupIdAndStateOrderByCreatedAtDesc(UUID groupId, GroupCall.State state);
++        @Query("select c from GroupCall c where c.state = com.exiwave.calls.group.GroupCall$State.ACTIVE and c.createdAt < :before")
++        List<GroupCall> findActiveOlderThan(Instant before);
++    }
++
++    public interface Participants extends JpaRepository<GroupCallParticipant, GroupCallParticipant.Key> {
++        List<GroupCallParticipant> findByCallId(UUID callId);
++        Optional<GroupCallParticipant> findByCallIdAndUserId(UUID callId, UUID userId);
++        long countByCallIdAndLeftAtIsNull(UUID callId);
++    }
++}
+diff --git a/src/main/java/com/exiwave/calls/group/GroupCallService.java b/src/main/java/com/exiwave/calls/group/GroupCallService.java
+new file mode 100644
+index 0000000..cde149c
+--- /dev/null
++++ b/src/main/java/com/exiwave/calls/group/GroupCallService.java
+@@ -0,0 +1,181 @@
++package com.exiwave.calls.group;
++
++import com.exiwave.calls.CallService;
++import com.exiwave.calls.dto.CallDtos.LiveKitAccess;
++import com.exiwave.common.audit.AuditService;
++import com.exiwave.common.error.ApiException;
++import com.exiwave.common.events.DomainEvents;
++import com.exiwave.common.ratelimit.RateLimiter;
++import com.exiwave.common.security.AuthenticatedUser;
++import com.exiwave.groups.GroupRepositories;
++import com.exiwave.identity.Device;
++import com.exiwave.identity.DeviceRepository;
++import io.micrometer.core.instrument.MeterRegistry;
++import org.springframework.context.ApplicationEventPublisher;
++import org.springframework.scheduling.annotation.Scheduled;
++import org.springframework.stereotype.Service;
++import org.springframework.transaction.annotation.Transactional;
++
++import java.time.Clock;
++import java.time.Duration;
++import java.time.Instant;
++import java.util.*;
++
++/**
++ * Group voice/video calls on LiveKit. One ACTIVE call per group; any member can start it (everyone
++ * else gets a ringing push + realtime frame), join while it's active, and leave. When the last
++ * participant leaves — or nobody has been in it for a while — the call ends and members are told.
++ * Media never touches this server; LiveKit relays it. Room name = "gcall-<callId>".
++ */
++@Service
++public class GroupCallService {
++    public record ParticipantView(UUID userId, Instant joinedAt, boolean present) {}
++    public record GroupCallView(UUID id, UUID groupId, UUID startedBy, String media, String state, Instant createdAt, Instant endedAt,
++                                List<ParticipantView> participants, int presentCount) {}
++    public record JoinResult(GroupCallView call, LiveKitAccess livekit) {}
++
++    private static final Duration EMPTY_CALL_TTL = Duration.ofMinutes(2);
++    private static final Duration MAX_DURATION = Duration.ofHours(6);
++
++    private final GroupCallRepositories.Calls calls;
++    private final GroupCallRepositories.Participants participants;
++    private final GroupRepositories.Members members;
++    private final DeviceRepository devices;
++    private final CallService callService;
++    private final ApplicationEventPublisher events;
++    private final RateLimiter rateLimiter;
++    private final AuditService audit;
++    private final Clock clock;
++    private final MeterRegistry metrics;
++
++    public GroupCallService(GroupCallRepositories.Calls calls, GroupCallRepositories.Participants participants, GroupRepositories.Members members,
++                            DeviceRepository devices, CallService callService, ApplicationEventPublisher events, RateLimiter rateLimiter,
++                            AuditService audit, Clock clock, MeterRegistry metrics) {
++        this.calls = calls; this.participants = participants; this.members = members; this.devices = devices; this.callService = callService;
++        this.events = events; this.rateLimiter = rateLimiter; this.audit = audit; this.clock = clock; this.metrics = metrics;
++    }
++
++    private void requireMember(UUID groupId, UUID userId) {
++        if (members.findByGroupIdAndUserId(groupId, userId).isEmpty()) throw ApiException.forbidden("You are not in this group.");
++    }
++
++    /** Start (or return the already-active) call for a group and join it. */
++    @Transactional
++    public JoinResult start(AuthenticatedUser me, UUID groupId, String media) {
++        rateLimiter.check("gcall:start:" + me.userId(), 20, Duration.ofMinutes(10));
++        requireMember(groupId, me.userId());
++        if (!callService.livekitEnabled()) throw ApiException.invalidState("Group calls are not available right now.");
++        Instant now = clock.instant();
++        Optional<GroupCall> existing = calls.findFirstByGroupIdAndStateOrderByCreatedAtDesc(groupId, GroupCall.State.ACTIVE);
++        GroupCall call = existing.orElseGet(() -> calls.save(new GroupCall(groupId, me.userId(), media, now)));
++        boolean fresh = existing.isEmpty();
++        JoinResult r = join(me, call.getId());
++        if (fresh) {
++            metrics.counter("exiwave.groupcalls.started", "media", media).increment();
++            audit.success(me.userId(), me.deviceId(), "GROUP_CALL_STARTED", "group", groupId.toString());
++            Map<String, String> data = Map.of("callId", call.getId().toString(), "groupId", groupId.toString(),
++                    "starterId", me.userId().toString(), "media", media);
++            for (UUID uid : members.memberIds(groupId)) {
++                if (uid.equals(me.userId())) continue;
++                for (Device d : devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(uid)) {
++                    events.publishEvent(new DomainEvents.RealtimeFrame(uid, d.getId(), "call.group-incoming", data));
++                }
++                events.publishEvent(new DomainEvents.PushRequested(uid, null, "call.group", "gcall:" + call.getId() + ":" + uid, data, true, false));
++            }
++        }
++        return r;
++    }
++
++    @Transactional
++    public JoinResult join(AuthenticatedUser me, UUID callId) {
++        GroupCall call = calls.findById(callId).orElseThrow(() -> ApiException.notFound("Call"));
++        requireMember(call.getGroupId(), me.userId());
++        if (!call.isActive()) throw ApiException.invalidState("This call has ended.");
++        Instant now = clock.instant();
++        GroupCallParticipant p = participants.findByCallIdAndUserId(callId, me.userId())
++                .map(x -> { x.rejoin(now); return x; })
++                .orElseGet(() -> new GroupCallParticipant(callId, me.userId(), now));
++        participants.save(p);
++        call.notePeak((int) participants.countByCallIdAndLeftAtIsNull(callId));
++        calls.save(call);
++        broadcast(call, "call.group-updated");
++        return new JoinResult(view(call), callService.mintLiveKit("gcall-" + call.getId(), me.userId().toString()));
++    }
++
++    @Transactional
++    public GroupCallView leave(AuthenticatedUser me, UUID callId) {
++        GroupCall call = calls.findById(callId).orElseThrow(() -> ApiException.notFound("Call"));
++        Instant now = clock.instant();
++        participants.findByCallIdAndUserId(callId, me.userId()).ifPresent(p -> { p.leave(now); participants.save(p); });
++        if (call.isActive() && participants.countByCallIdAndLeftAtIsNull(callId) == 0) {
++            end(call, now, "last_left");
++        } else {
++            broadcast(call, "call.group-updated");
++        }
++        return view(call);
++    }
++
++    /** Explicit end-for-everyone by the starter or a group admin. */
++    @Transactional
++    public GroupCallView endForAll(AuthenticatedUser me, UUID callId) {
++        GroupCall call = calls.findById(callId).orElseThrow(() -> ApiException.notFound("Call"));
++        boolean admin = members.findByGroupIdAndUserId(call.getGroupId(), me.userId()).map(m -> m.getRole() != com.exiwave.groups.GroupMember.Role.MEMBER).orElse(false);
++        if (!call.getStartedBy().equals(me.userId()) && !admin) throw ApiException.forbidden("Only the starter or an admin can end the call for everyone.");
++        if (call.isActive()) end(call, clock.instant(), "ended_by_" + (admin ? "admin" : "starter"));
++        return view(call);
++    }
++
++    @Transactional(readOnly = true)
++    public Optional<GroupCallView> current(AuthenticatedUser me, UUID groupId) {
++        requireMember(groupId, me.userId());
++        return calls.findFirstByGroupIdAndStateOrderByCreatedAtDesc(groupId, GroupCall.State.ACTIVE).map(this::view);
++    }
++
++    @Transactional(readOnly = true)
++    public GroupCallView get(AuthenticatedUser me, UUID callId) {
++        GroupCall call = calls.findById(callId).orElseThrow(() -> ApiException.notFound("Call"));
++        requireMember(call.getGroupId(), me.userId());
++        return view(call);
++    }
++
++    /** Housekeeping: end calls that have been empty for a while or ran past the max duration. */
++    @Scheduled(fixedDelayString = "PT60S", initialDelayString = "PT30S")
++    @Transactional
++    public void sweep() {
++        Instant now = clock.instant();
++        for (GroupCall c : calls.findActiveOlderThan(now.minus(EMPTY_CALL_TTL))) {
++            if (participants.countByCallIdAndLeftAtIsNull(c.getId()) == 0) end(c, now, "empty");
++            else if (c.getCreatedAt().plus(MAX_DURATION).isBefore(now)) end(c, now, "max_duration");
++        }
++    }
++
++    private void end(GroupCall call, Instant now, String reason) {
++        call.end(now);
++        calls.save(call);
++        for (GroupCallParticipant p : participants.findByCallId(call.getId())) if (p.isPresent()) { p.leave(now); participants.save(p); }
++        metrics.counter("exiwave.groupcalls.ended", "reason", reason).increment();
++        broadcast(call, "call.group-ended");
++    }
++
++    private void broadcast(GroupCall call, String type) {
++        GroupCallView v = view(call);
++        Map<String, Object> data = new LinkedHashMap<>();
++        data.put("callId", call.getId().toString());
++        data.put("groupId", call.getGroupId().toString());
++        data.put("media", call.getMedia());
++        data.put("presentCount", v.presentCount());
++        data.put("participants", v.participants().stream().filter(ParticipantView::present).map(p -> p.userId().toString()).toList());
++        for (UUID uid : members.memberIds(call.getGroupId())) {
++            for (Device d : devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(uid)) {
++                events.publishEvent(new DomainEvents.RealtimeFrame(uid, d.getId(), type, data));
++            }
++        }
++    }
++
++    GroupCallView view(GroupCall c) {
++        List<ParticipantView> ps = participants.findByCallId(c.getId()).stream()
++                .map(p -> new ParticipantView(p.getUserId(), p.getJoinedAt(), p.isPresent())).toList();
++        int present = (int) ps.stream().filter(ParticipantView::present).count();
++        return new GroupCallView(c.getId(), c.getGroupId(), c.getStartedBy(), c.getMedia(), c.getState().name(), c.getCreatedAt(), c.getEndedAt(), ps, present);
++    }
++}
+diff --git a/src/main/java/com/exiwave/notifications/push/ExpoPushProvider.java b/src/main/java/com/exiwave/notifications/push/ExpoPushProvider.java
+index 5679fd0..3a3fd24 100644
+--- a/src/main/java/com/exiwave/notifications/push/ExpoPushProvider.java
++++ b/src/main/java/com/exiwave/notifications/push/ExpoPushProvider.java
+@@ -86,6 +86,7 @@ public class ExpoPushProvider implements PushProvider {
+         return switch (type) {
+             case "message.new" -> "GROUP".equals(data.get("conversationType")) ? "New group message" : "New message";
+             case "call.incoming" -> "Incoming call";
++            case "call.group" -> "Incoming group call";
+             case "call.missed" -> "Missed call";
+             case "group.event" -> "Group update";
+             case "status.new" -> "New status";
+@@ -100,6 +101,7 @@ public class ExpoPushProvider implements PushProvider {
+         return switch (type) {
+             case "message.new" -> "You have a new message.";
+             case "call.incoming" -> "Someone is calling you.";
++            case "call.group" -> "A group call has started. Tap to join.";
+             case "call.missed" -> "You missed a call.";
+             case "reminder.due" -> "A reminder is due.";
+             case "security.event" -> "There was a change to your account security.";
+diff --git a/src/main/resources/db/migration/V13__group_calls.sql b/src/main/resources/db/migration/V13__group_calls.sql
+new file mode 100644
+index 0000000..e66d603
+--- /dev/null
++++ b/src/main/resources/db/migration/V13__group_calls.sql
+@@ -0,0 +1,20 @@
++-- Group voice/video calls (LiveKit rooms): one active call per group; members join/leave freely.
++CREATE TABLE group_call (
++    id              UUID PRIMARY KEY,
++    group_id        UUID        NOT NULL REFERENCES group_chat (id),
++    started_by      UUID        NOT NULL REFERENCES app_user (id),
++    media           VARCHAR(8)  NOT NULL,                 -- AUDIO | VIDEO
++    state           VARCHAR(8)  NOT NULL,                 -- ACTIVE | ENDED
++    created_at      TIMESTAMPTZ NOT NULL,
++    ended_at        TIMESTAMPTZ,
++    peak_participants INT       NOT NULL DEFAULT 0
++);
++CREATE INDEX idx_group_call_active ON group_call (group_id) WHERE state = 'ACTIVE';
++
++CREATE TABLE group_call_participant (
++    call_id     UUID        NOT NULL REFERENCES group_call (id) ON DELETE CASCADE,
++    user_id     UUID        NOT NULL REFERENCES app_user (id),
++    joined_at   TIMESTAMPTZ NOT NULL,
++    left_at     TIMESTAMPTZ,
++    PRIMARY KEY (call_id, user_id)
++);
+diff --git a/src/test/java/com/exiwave/calls/group/GroupCallServiceTest.java b/src/test/java/com/exiwave/calls/group/GroupCallServiceTest.java
+new file mode 100644
+index 0000000..82b48c7
+--- /dev/null
++++ b/src/test/java/com/exiwave/calls/group/GroupCallServiceTest.java
+@@ -0,0 +1,113 @@
++package com.exiwave.calls.group;
++
++import com.exiwave.calls.CallService;
++import com.exiwave.calls.dto.CallDtos.LiveKitAccess;
++import com.exiwave.common.audit.AuditService;
++import com.exiwave.common.error.ApiException;
++import com.exiwave.common.events.DomainEvents;
++import com.exiwave.common.ratelimit.RateLimiter;
++import com.exiwave.common.security.AuthenticatedUser;
++import com.exiwave.groups.GroupMember;
++import com.exiwave.groups.GroupRepositories;
++import com.exiwave.identity.Device;
++import com.exiwave.identity.DeviceRepository;
++import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.extension.ExtendWith;
++import org.mockito.ArgumentCaptor;
++import org.mockito.Mock;
++import org.mockito.junit.jupiter.MockitoExtension;
++import org.springframework.context.ApplicationEventPublisher;
++
++import java.time.Clock;
++import java.time.Instant;
++import java.time.ZoneOffset;
++import java.util.*;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.ArgumentMatchers.anyString;
++import static org.mockito.Mockito.*;
++
++@ExtendWith(MockitoExtension.class)
++class GroupCallServiceTest {
++    @Mock GroupCallRepositories.Calls calls;
++    @Mock GroupCallRepositories.Participants participants;
++    @Mock GroupRepositories.Members members;
++    @Mock DeviceRepository devices;
++    @Mock CallService callService;
++    @Mock ApplicationEventPublisher events;
++    @Mock RateLimiter rateLimiter;
++    @Mock AuditService audit;
++    private final Clock clock = Clock.fixed(Instant.parse("2026-10-23T10:00:00Z"), ZoneOffset.UTC);
++    private GroupCallService service;
++
++    private final UUID groupId = UUID.randomUUID();
++    private final AuthenticatedUser me = new AuthenticatedUser(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
++    private final UUID other = UUID.randomUUID();
++
++    @BeforeEach
++    void setUp() {
++        service = new GroupCallService(calls, participants, members, devices, callService, events, rateLimiter, audit, clock, new SimpleMeterRegistry());
++        lenient().when(calls.save(any(GroupCall.class))).thenAnswer(i -> i.getArgument(0));
++        lenient().when(participants.save(any(GroupCallParticipant.class))).thenAnswer(i -> i.getArgument(0));
++        lenient().when(members.findByGroupIdAndUserId(eq(groupId), eq(me.userId()))).thenReturn(Optional.of(mock(GroupMember.class)));
++        lenient().when(members.memberIds(groupId)).thenReturn(List.of(me.userId(), other));
++        lenient().when(devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(any())).thenReturn(List.of(mock(Device.class)));
++        lenient().when(callService.livekitEnabled()).thenReturn(true);
++        lenient().when(callService.mintLiveKit(anyString(), anyString())).thenAnswer(i -> new LiveKitAccess("wss://x", i.getArgument(0), "tok", i.getArgument(1), clock.instant()));
++    }
++
++    @Test
++    void start_createsCallJoinsStarterAndRingsOtherMembers() {
++        when(calls.findFirstByGroupIdAndStateOrderByCreatedAtDesc(groupId, GroupCall.State.ACTIVE)).thenReturn(Optional.empty());
++        when(calls.findById(any())).thenAnswer(i -> Optional.of(new GroupCall(groupId, me.userId(), "AUDIO", clock.instant())));
++        when(participants.countByCallIdAndLeftAtIsNull(any())).thenReturn(1L);
++
++        var r = service.start(me, groupId, "AUDIO");
++        assertThat(r.livekit().room()).startsWith("gcall-");
++        assertThat(r.livekit().identity()).isEqualTo(me.userId().toString());
++
++        ArgumentCaptor<Object> ev = ArgumentCaptor.forClass(Object.class);
++        verify(events, atLeastOnce()).publishEvent(ev.capture());
++        // the OTHER member gets a push + a ringing frame; the starter does not get rung
++        assertThat(ev.getAllValues().stream().filter(e -> e instanceof DomainEvents.PushRequested p && p.userId().equals(other) && p.type().equals("call.group"))).hasSize(1);
++        assertThat(ev.getAllValues().stream().filter(e -> e instanceof DomainEvents.PushRequested p && p.userId().equals(me.userId()))).isEmpty();
++    }
++
++    @Test
++    void nonMemberCannotStartOrJoin() {
++        AuthenticatedUser stranger = new AuthenticatedUser(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
++        when(members.findByGroupIdAndUserId(groupId, stranger.userId())).thenReturn(Optional.empty());
++        assertThatThrownBy(() -> service.start(stranger, groupId, "AUDIO")).isInstanceOf(ApiException.class);
++    }
++
++    @Test
++    void lastParticipantLeavingEndsTheCallAndTellsEveryone() {
++        GroupCall call = new GroupCall(groupId, me.userId(), "VIDEO", clock.instant());
++        when(calls.findById(call.getId())).thenReturn(Optional.of(call));
++        GroupCallParticipant p = new GroupCallParticipant(call.getId(), me.userId(), clock.instant());
++        when(participants.findByCallIdAndUserId(call.getId(), me.userId())).thenReturn(Optional.of(p));
++        when(participants.countByCallIdAndLeftAtIsNull(call.getId())).thenReturn(0L);
++        when(participants.findByCallId(call.getId())).thenReturn(List.of(p));
++
++        var v = service.leave(me, call.getId());
++        assertThat(v.state()).isEqualTo("ENDED");
++        assertThat(call.isActive()).isFalse();
++        ArgumentCaptor<Object> ev = ArgumentCaptor.forClass(Object.class);
++        verify(events, atLeastOnce()).publishEvent(ev.capture());
++        assertThat(ev.getAllValues().stream().anyMatch(e -> e instanceof DomainEvents.RealtimeFrame f && f.type().equals("call.group-ended"))).isTrue();
++    }
++
++    @Test
++    void onlyStarterOrAdminCanEndForAll() {
++        GroupCall call = new GroupCall(groupId, other, "AUDIO", clock.instant());
++        when(calls.findById(call.getId())).thenReturn(Optional.of(call));
++        GroupMember plain = mock(GroupMember.class);
++        when(plain.getRole()).thenReturn(GroupMember.Role.MEMBER);
++        when(members.findByGroupIdAndUserId(groupId, me.userId())).thenReturn(Optional.of(plain));
++        assertThatThrownBy(() -> service.endForAll(me, call.getId())).isInstanceOf(ApiException.class);
++    }
++}
+-- 
+2.43.0
+
+
+From af97059be661277028ef3edc8f6daf16e7b5d46c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 23 Oct 2026 15:34:47 +0000
+Subject: [PATCH 2/3] =?UTF-8?q?Assistant:=20POST=20/assistant/translate=20?=
+ =?UTF-8?q?for=20live=20call=20captions=20(short=20utterances=20=E2=86=92?=
+ =?UTF-8?q?=20listener's=20language=20via=20the=20LLM)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Npmty7SzxAM4HoujHtVNyS
+---
+ .../exiwave/assistant/AssistantController.java |  5 +++++
+ .../exiwave/assistant/AssistantService.java    | 18 ++++++++++++++++++
+ 2 files changed, 23 insertions(+)
+
+diff --git a/src/main/java/com/exiwave/assistant/AssistantController.java b/src/main/java/com/exiwave/assistant/AssistantController.java
+index 0a8790b..f34ed0d 100644
+--- a/src/main/java/com/exiwave/assistant/AssistantController.java
++++ b/src/main/java/com/exiwave/assistant/AssistantController.java
+@@ -24,6 +24,11 @@ public class AssistantController {
+         return ApiResponse.ok(assistant.handle(me, req));
+     }
+ 
++    @PostMapping("/translate")
++    public ApiResponse<AssistantService.TranslateResult> translate(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody AssistantService.TranslateRequest req) {
++        return ApiResponse.ok(assistant.translate(me, req));
++    }
++
+     @PostMapping("/confirm/{confirmationId}")
+     public ApiResponse<AssistantService.Result> confirm(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID confirmationId) {
+         return ApiResponse.ok(assistant.confirm(me, confirmationId));
+diff --git a/src/main/java/com/exiwave/assistant/AssistantService.java b/src/main/java/com/exiwave/assistant/AssistantService.java
+index 263eb1b..e3d480d 100644
+--- a/src/main/java/com/exiwave/assistant/AssistantService.java
++++ b/src/main/java/com/exiwave/assistant/AssistantService.java
+@@ -91,6 +91,24 @@ public class AssistantService implements AccountDataEraser {
+         public Request(String text, String timezone) { this(text, timezone, null, null); }
+     }
+     public enum Status { DONE, NEEDS_CONFIRMATION, NEEDS_CLARIFICATION, UNSUPPORTED, FAILED }
++
++    /** Live-caption translation during calls: short utterances, target = the listener's app language. */
++    public record TranslateRequest(@NotBlank @Size(max = 600) String text, @NotBlank @Size(max = 8) String to, @Size(max = 8) String from) {}
++    public record TranslateResult(String text, String to) {}
++
++    private static final Map<String, String> LANG_NAMES = Map.of("en", "English", "te", "Telugu", "ta", "Tamil", "hi", "Hindi",
++            "kn", "Kannada", "ml", "Malayalam", "mr", "Marathi", "bn", "Bengali", "gu", "Gujarati", "pa", "Punjabi");
++
++    @Transactional(readOnly = true)
++    public TranslateResult translate(AuthenticatedUser me, TranslateRequest req) {
++        rateLimiter.check("exi:tr:" + me.userId(), 240, Duration.ofMinutes(1)); // captions fire every few seconds
++        String to = LANG_NAMES.getOrDefault(req.to().toLowerCase(), req.to());
++        String from = req.from() == null ? null : LANG_NAMES.getOrDefault(req.from().toLowerCase(), req.from());
++        String prompt = "Translate the following spoken sentence" + (from == null ? "" : " from " + from) + " into " + to
++                + ". Output ONLY the translation, no quotes, no explanation. Keep names and numbers as they are.\n\n" + req.text();
++        String out = answerer.answer(new AssistantAnswerer.AnswerContext(prompt, null, List.of(), List.of())).orElse(req.text());
++        return new TranslateResult(out.trim(), req.to());
++    }
+     public record Result(Status status, String action, String message, Map<String, Object> data, UUID confirmationId) {
+         static Result of(Status s, String action, String message, Map<String, Object> data) { return new Result(s, action, message, data, null); }
+     }
+-- 
+2.43.0
+
+
+From 14356bc92627f9588c18f27a4ae7a7125a0be4a2 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 23 Oct 2026 15:37:09 +0000
+Subject: [PATCH 3/3] Wave: send a file to someone next to you via a 6-digit
+ code (LiveKit data room, never stored)
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Npmty7SzxAM4HoujHtVNyS
+---
+ .../java/com/exiwave/wave/WaveController.java | 39 ++++++++++
+ .../java/com/exiwave/wave/WaveService.java    | 78 +++++++++++++++++++
+ .../com/exiwave/wave/WaveServiceTest.java     | 54 +++++++++++++
+ 3 files changed, 171 insertions(+)
+ create mode 100644 src/main/java/com/exiwave/wave/WaveController.java
+ create mode 100644 src/main/java/com/exiwave/wave/WaveService.java
+ create mode 100644 src/test/java/com/exiwave/wave/WaveServiceTest.java
+
+diff --git a/src/main/java/com/exiwave/wave/WaveController.java b/src/main/java/com/exiwave/wave/WaveController.java
+new file mode 100644
+index 0000000..3d000c6
+--- /dev/null
++++ b/src/main/java/com/exiwave/wave/WaveController.java
+@@ -0,0 +1,39 @@
++package com.exiwave.wave;
++
++import com.exiwave.common.api.ApiResponse;
++import com.exiwave.common.crypto.Hashing;
++import com.exiwave.common.security.AuthenticatedUser;
++import io.swagger.v3.oas.annotations.tags.Tag;
++import jakarta.servlet.http.HttpServletRequest;
++import jakarta.validation.Valid;
++import jakarta.validation.constraints.*;
++import org.springframework.security.core.annotation.AuthenticationPrincipal;
++import org.springframework.web.bind.annotation.*;
++
++@RestController
++@RequestMapping("/api/v1/wave")
++@Tag(name = "Wave (nearby share)")
++public class WaveController {
++    public record StartRequest(@Size(max = 255) String fileName, @Min(1) long size) {}
++    public record JoinRequest(@NotBlank @Pattern(regexp = "\\d{6}") String code) {}
++
++    private final WaveService wave;
++    public WaveController(WaveService wave) { this.wave = wave; }
++
++    @PostMapping
++    public ApiResponse<WaveService.StartResult> start(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody StartRequest req) {
++        return ApiResponse.ok(wave.start(me, req.fileName(), req.size()));
++    }
++
++    @PostMapping("/join")
++    public ApiResponse<WaveService.JoinResult> join(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody JoinRequest req, HttpServletRequest http) {
++        String ip = http.getHeader("X-Forwarded-For") != null ? http.getHeader("X-Forwarded-For").split(",")[0].trim() : http.getRemoteAddr();
++        return ApiResponse.ok(wave.join(me, req.code(), Hashing.sha256Hex(ip)));
++    }
++
++    @DeleteMapping("/{code}")
++    public ApiResponse<Void> end(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable String code) {
++        wave.end(me, code);
++        return ApiResponse.ok(null);
++    }
++}
+diff --git a/src/main/java/com/exiwave/wave/WaveService.java b/src/main/java/com/exiwave/wave/WaveService.java
+new file mode 100644
+index 0000000..cd028fa
+--- /dev/null
++++ b/src/main/java/com/exiwave/wave/WaveService.java
+@@ -0,0 +1,78 @@
++package com.exiwave.wave;
++
++import com.exiwave.calls.CallService;
++import com.exiwave.calls.dto.CallDtos.LiveKitAccess;
++import com.exiwave.common.crypto.Hashing;
++import com.exiwave.common.error.ApiException;
++import com.exiwave.common.ratelimit.RateLimiter;
++import com.exiwave.common.security.AuthenticatedUser;
++import io.micrometer.core.instrument.MeterRegistry;
++import org.springframework.scheduling.annotation.Scheduled;
++import org.springframework.stereotype.Service;
++
++import java.time.Clock;
++import java.time.Duration;
++import java.time.Instant;
++import java.util.Map;
++import java.util.UUID;
++import java.util.concurrent.ConcurrentHashMap;
++
++/**
++ * "Wave" — send a file to a person next to you without a chat: the sender gets a 6-digit code, the
++ * receiver types (or scans) it, and the bytes flow phone↔phone through a short-lived LiveKit data
++ * room (encrypted in transit, never stored on any server). Works anywhere, not only on the same
++ * Wi-Fi. Sessions live 10 minutes and allow exactly one receiver.
++ */
++@Service
++public class WaveService {
++    public record WaveSession(String code, UUID ownerId, Instant createdAt, Instant expiresAt, String fileName, long size) {}
++    public record StartResult(String code, Instant expiresAt, LiveKitAccess livekit) {}
++    public record JoinResult(String fileName, long size, UUID senderId, LiveKitAccess livekit) {}
++
++    private static final Duration TTL = Duration.ofMinutes(10);
++    private final Map<String, WaveSession> sessions = new ConcurrentHashMap<>();
++    private final Map<String, UUID> claimed = new ConcurrentHashMap<>();
++    private final CallService calls;
++    private final RateLimiter rateLimiter;
++    private final Clock clock;
++    private final MeterRegistry metrics;
++
++    public WaveService(CallService calls, RateLimiter rateLimiter, Clock clock, MeterRegistry metrics) {
++        this.calls = calls; this.rateLimiter = rateLimiter; this.clock = clock; this.metrics = metrics;
++    }
++
++    public StartResult start(AuthenticatedUser me, String fileName, long size) {
++        rateLimiter.check("wave:start:" + me.userId(), 30, Duration.ofHours(1));
++        if (!calls.livekitEnabled()) throw ApiException.invalidState("Wave is not available right now.");
++        if (size <= 0 || size > 200L * 1024 * 1024) throw ApiException.badRequest("Files up to 200 MB can be waved.");
++        Instant now = clock.instant();
++        String code;
++        do { code = Hashing.randomDigits(6); } while (sessions.containsKey(code));
++        sessions.put(code, new WaveSession(code, me.userId(), now, now.plus(TTL), fileName == null ? "file" : fileName, size));
++        metrics.counter("exiwave.wave.started").increment();
++        return new StartResult(code, now.plus(TTL), calls.mintLiveKit("wave-" + code, me.userId().toString()));
++    }
++
++    public JoinResult join(AuthenticatedUser me, String code, String clientIpHash) {
++        rateLimiter.check("wave:join:ip:" + clientIpHash, 30, Duration.ofMinutes(10)); // 6 digits — keep guessing expensive
++        WaveSession s = sessions.get(code == null ? "" : code.trim());
++        if (s == null || s.expiresAt().isBefore(clock.instant())) throw ApiException.notFound("That code isn't valid or has expired.");
++        if (s.ownerId().equals(me.userId())) throw ApiException.badRequest("That's your own code.");
++        UUID prev = claimed.putIfAbsent(code, me.userId());
++        if (prev != null && !prev.equals(me.userId())) throw ApiException.invalidState("Someone has already received this file.");
++        metrics.counter("exiwave.wave.joined").increment();
++        return new JoinResult(s.fileName(), s.size(), s.ownerId(), calls.mintLiveKit("wave-" + code, me.userId().toString()));
++    }
++
++    public void end(AuthenticatedUser me, String code) {
++        WaveSession s = sessions.get(code);
++        if (s != null && s.ownerId().equals(me.userId())) { sessions.remove(code); claimed.remove(code); }
++    }
++
++    @Scheduled(fixedDelayString = "PT60S")
++    public void sweep() {
++        Instant now = clock.instant();
++        sessions.entrySet().removeIf(e -> e.getValue().expiresAt().isBefore(now));
++        claimed.keySet().removeIf(c -> !sessions.containsKey(c));
++    }
++}
+diff --git a/src/test/java/com/exiwave/wave/WaveServiceTest.java b/src/test/java/com/exiwave/wave/WaveServiceTest.java
+new file mode 100644
+index 0000000..df1b6d2
+--- /dev/null
++++ b/src/test/java/com/exiwave/wave/WaveServiceTest.java
+@@ -0,0 +1,54 @@
++package com.exiwave.wave;
++
++import com.exiwave.calls.CallService;
++import com.exiwave.calls.dto.CallDtos.LiveKitAccess;
++import com.exiwave.common.error.ApiException;
++import com.exiwave.common.ratelimit.RateLimiter;
++import com.exiwave.common.security.AuthenticatedUser;
++import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
++import org.junit.jupiter.api.Test;
++
++import java.time.Clock;
++import java.time.Instant;
++import java.time.ZoneOffset;
++import java.util.UUID;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++import static org.mockito.ArgumentMatchers.anyString;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.when;
++
++class WaveServiceTest {
++    private final Clock clock = Clock.fixed(Instant.parse("2026-10-23T10:00:00Z"), ZoneOffset.UTC);
++    private final AuthenticatedUser sender = new AuthenticatedUser(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
++    private final AuthenticatedUser receiver = new AuthenticatedUser(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
++
++    private WaveService service() {
++        CallService calls = mock(CallService.class);
++        when(calls.livekitEnabled()).thenReturn(true);
++        when(calls.mintLiveKit(anyString(), anyString())).thenAnswer(i -> new LiveKitAccess("wss://x", i.getArgument(0), "tok", i.getArgument(1), clock.instant()));
++        return new WaveService(calls, mock(RateLimiter.class), clock, new SimpleMeterRegistry());
++    }
++
++    @Test
++    void senderGetsCodeReceiverJoinsSameRoomOnlyOnce() {
++        WaveService w = service();
++        var s = w.start(sender, "photo.jpg", 1234);
++        assertThat(s.code()).hasSize(6);
++        assertThat(s.livekit().room()).isEqualTo("wave-" + s.code());
++        var j = w.join(receiver, s.code(), "ip");
++        assertThat(j.fileName()).isEqualTo("photo.jpg");
++        assertThat(j.livekit().room()).isEqualTo(s.livekit().room());
++        AuthenticatedUser third = new AuthenticatedUser(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
++        assertThatThrownBy(() -> w.join(third, s.code(), "ip2")).isInstanceOf(ApiException.class);
++    }
++
++    @Test
++    void ownerCannotJoinOwnCodeAndUnknownCodeFails() {
++        WaveService w = service();
++        var s = w.start(sender, "a.pdf", 10);
++        assertThatThrownBy(() -> w.join(sender, s.code(), "ip")).isInstanceOf(ApiException.class);
++        assertThatThrownBy(() -> w.join(receiver, "000000", "ip")).isInstanceOf(ApiException.class);
++    }
++}
+-- 
+2.43.0
+

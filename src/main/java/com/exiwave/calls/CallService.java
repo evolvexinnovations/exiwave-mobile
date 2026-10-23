@@ -245,11 +245,15 @@ public class CallService implements AccountDataEraser {
         CallSession c = calls.findById(callId).orElseThrow(() -> ApiException.notFound("Call"));
         if (!c.isParticipant(me.userId())) throw ApiException.notFound("Call");
         if (c.getState() == CallState.ENDED) throw ApiException.invalidState("This call has ended.");
+        return mintLiveKit("call-" + c.getId(), me.userId().toString());
+    }
+
+    /** Mint a LiveKit access token scoped to one room. Used for 1:1 calls and group calls alike. */
+    public LiveKitAccess mintLiveKit(String room, String identity) {
+        if (!livekitEnabled()) throw new ApiException(ErrorCode.VALIDATION_FAILED, "Calls are not available right now.");
         var lk = props.calls().livekit();
         Instant now = clock.instant();
         Instant exp = now.plus(lk.tokenTtl() == null ? Duration.ofHours(2) : lk.tokenTtl());
-        String room = "call-" + c.getId();
-        String identity = me.userId().toString();
         Map<String, Object> grant = new LinkedHashMap<>();
         grant.put("roomJoin", true);
         grant.put("room", room);

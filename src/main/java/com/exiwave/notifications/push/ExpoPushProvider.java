@@ -86,12 +86,16 @@ public class ExpoPushProvider implements PushProvider {
         return switch (type) {
             case "message.new" -> "GROUP".equals(data.get("conversationType")) ? "New group message" : "New message";
             case "call.incoming" -> "Incoming call";
+            case "call.group" -> "Incoming group call";
             case "call.missed" -> "Missed call";
             case "group.event" -> "Group update";
             case "status.new" -> "New status";
             case "circle.event" -> "Circle update";
             case "reminder.due" -> "Reminder";
             case "security.event" -> "Security alert";
+            case "game.challenge" -> "Game challenge";
+            case "game.accepted" -> "Challenge accepted";
+            case "game.finished" -> "Match over";
             default -> "ExiWave";
         };
     }
@@ -100,9 +104,13 @@ public class ExpoPushProvider implements PushProvider {
         return switch (type) {
             case "message.new" -> "You have a new message.";
             case "call.incoming" -> "Someone is calling you.";
+            case "call.group" -> "A group call has started. Tap to join.";
             case "call.missed" -> "You missed a call.";
             case "reminder.due" -> "A reminder is due.";
             case "security.event" -> "There was a change to your account security.";
+            case "game.challenge" -> "A friend challenged you to a game. Tap to play.";
+            case "game.accepted" -> "Your challenge was accepted. It's game on!";
+            case "game.finished" -> "Your match has finished. See how you did.";
             default -> "Open ExiWave to see what's new.";
         };
     }
