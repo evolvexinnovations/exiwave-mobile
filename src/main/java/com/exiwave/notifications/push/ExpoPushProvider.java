@@ -41,10 +41,14 @@ public class ExpoPushProvider implements PushProvider {
         for (PushMessage m : batch) {
             Map<String, Object> msg = new LinkedHashMap<>();
             msg.put("to", m.token());
-            msg.put("title", title(m.type()));
+            msg.put("title", title(m.type(), m.data()));
             msg.put("body", bodyFor(m.type()));
             msg.put("priority", m.highPriority() ? "high" : "default");
-            msg.put("channelId", channel(m.type()));
+            // Android: the channel decides the sound/vibration/lock-screen behaviour (set up by the app);
+            // iOS: play the per-category sound bundled with the app (falls back to the system sound).
+            msg.put("channelId", channel(m.type(), m.data()));
+            String sound = sound(m.type(), m.data());
+            if (sound != null) msg.put("sound", sound);
             Map<String, String> data = new LinkedHashMap<>(m.data());
             data.put("type", m.type());
             msg.put("data", data);
@@ -78,9 +82,9 @@ public class ExpoPushProvider implements PushProvider {
         return new PushResult(m.outboxId(), Outcome.RETRYABLE_FAILURE, null, error.isEmpty() ? status : error);
     }
 
-    private static String title(String type) {
+    static String title(String type, Map<String, String> data) {
         return switch (type) {
-            case "message.new" -> "New message";
+            case "message.new" -> "GROUP".equals(data.get("conversationType")) ? "New group message" : "New message";
             case "call.incoming" -> "Incoming call";
             case "call.missed" -> "Missed call";
             case "group.event" -> "Group update";
@@ -103,10 +107,30 @@ public class ExpoPushProvider implements PushProvider {
         };
     }
 
-    private static String channel(String type) {
-        if (type.startsWith("call.")) return "calls";
-        if (type.startsWith("message.")) return "messages";
-        return "default";
+    /** Android channel ids — must match the channels the app creates (see mobile core/push/push.ts). */
+    static final String CH_PERSONAL = "messages-v2";
+    static final String CH_GROUP = "groups-v2";
+    static final String CH_COMMUNITY = "communities-v2";
+    static final String CH_CALLS = "calls";
+    static final String CH_DEFAULT = "default";
+
+    static String channel(String type, Map<String, String> data) {
+        if (type.startsWith("call.")) return CH_CALLS;
+        if (type.startsWith("message.")) return "GROUP".equals(data.get("conversationType")) ? CH_GROUP : CH_PERSONAL;
+        if (type.startsWith("group.")) return CH_GROUP;
+        if (type.startsWith("circle.")) return CH_COMMUNITY;   // circles are ExiWave's communities
+        return CH_DEFAULT;
+    }
+
+    /** iOS sound file name (bundled by the app); null = silent (call cancel) or system default. */
+    static String sound(String type, Map<String, String> data) {
+        if ("call.cancelled".equals(type)) return null;
+        return switch (channel(type, data)) {
+            case CH_PERSONAL -> "personal.wav";
+            case CH_GROUP -> "group.wav";
+            case CH_COMMUNITY -> "community.wav";
+            default -> "default";
+        };
     }
 
     @Override

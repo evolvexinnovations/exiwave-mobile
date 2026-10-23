@@ -268,7 +268,7 @@ locals {
     { name = "EXIWAVE_REDIS_HOST", value = "localhost" },
     { name = "EXIWAVE_REDIS_SSL", value = "false" },
     { name = "EXIWAVE_ALLOWED_ORIGINS", value = var.allowed_origins },
-    { name = "EXIWAVE_PUSH_PROVIDER", value = "none" },
+    { name = "EXIWAVE_PUSH_PROVIDER", value = "expo" },
     { name = "EXIWAVE_LOG_FORMAT", value = "ecs" },
     { name = "EXIWAVE_FLYWAY_AT_BOOT", value = "true" },  # single-task minimal deploy: the app runs Flyway on boot (no separate migration task)
     { name = "AWS_REGION", value = var.region },           # SNS client region
