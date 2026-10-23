@@ -123,3 +123,26 @@ variable "monthly_budget_usd" {
   type = number
   default = 500
 }
+
+variable "firebase_project_id" {
+  description = "Firebase project id used for Phone Auth sign-in (ID-token verification). Blank disables /auth/firebase/verify."
+  type        = string
+  default     = "exiwave"
+}
+
+variable "turn_uris" {
+  description = "Comma-separated TURN URIs (hosted provider or coturn). Blank = STUN only (calls across mobile networks will fail)."
+  type        = string
+  default     = ""
+}
+variable "turn_username" {
+  description = "Static TURN username for a hosted provider (Metered/Twilio/Xirsys)."
+  type        = string
+  default     = ""
+}
+variable "turn_credential" {
+  description = "Static TURN credential for a hosted provider."
+  type        = string
+  default     = ""
+  sensitive   = true
+}

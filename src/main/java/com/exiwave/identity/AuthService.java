@@ -59,11 +59,14 @@ public class AuthService {
     private final ExiWaveProperties props;
     private final Clock clock;
     private final MeterRegistry metrics;
+    private final FirebaseTokenVerifier firebase;
 
     public AuthService(UserRepository users, DeviceRepository devices, AuthSessionRepository sessions,
                        OtpChallengeRepository challenges, PhoneNumbers phones, SmsProvider sms, PasswordHasher passwords,
                        JwtService jwt, SessionRevocationService revocation, RateLimiter rateLimiter, AuditService audit,
-                       ApplicationEventPublisher events, ExiWaveProperties props, Clock clock, MeterRegistry metrics) {
+                       ApplicationEventPublisher events, ExiWaveProperties props, Clock clock, MeterRegistry metrics,
+                       FirebaseTokenVerifier firebase) {
+        this.firebase = firebase;
         this.users = users;
         this.devices = devices;
         this.sessions = sessions;
@@ -141,6 +144,30 @@ public class AuthService {
         challenge.consume(now);
         challenges.save(challenge);
 
+        return signInByPhone(phone, phoneHash, req.device(), req.deviceId(), now, "otp");
+    }
+
+    /**
+     * Firebase Phone Auth sign-in: Firebase already sent and checked the SMS code on the phone; we
+     * verify Google's signed ID token and treat the verified number exactly like a verified OTP.
+     */
+    @Transactional
+    public AuthResponse verifyFirebase(FirebaseVerify req, String clientIpHash) {
+        rateLimiter.check("fb:verify:ip:" + clientIpHash, 30, Duration.ofMinutes(10));
+        FirebaseTokenVerifier.Verified v = firebase.verify(req.idToken());
+        Instant now = clock.instant();
+        // A token proves a verification that happened recently, not one replayed from an old session.
+        if (v.authTime().plus(Duration.ofMinutes(10)).isBefore(now)) {
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "That verification is too old. Please verify your number again.");
+        }
+        PhoneNumbers.Normalized phone = phones.normalize(v.phoneE164());
+        String phoneHash = phones.hash(phone.e164());
+        rateLimiter.check("fb:verify:phone:" + phoneHash, 10, Duration.ofMinutes(15));
+        return signInByPhone(phone, phoneHash, req.device(), req.deviceId(), now, "firebase");
+    }
+
+    /** Shared tail of every phone-verified sign-in (OTP or Firebase). */
+    private AuthResponse signInByPhone(PhoneNumbers.Normalized phone, String phoneHash, DeviceInfo info, UUID deviceId, Instant now, String method) {
         boolean newAccount = false;
         User user = users.lockByPhoneHash(phoneHash).orElse(null);
         if (user == null) {
@@ -163,12 +190,36 @@ public class AuthService {
 
         user.setPhoneE164(phone.e164(), now); // record/backfill the plaintext number (WhatsApp-style identity)
         users.save(user);
-        Device device = resolveDevice(user, req.device(), req.deviceId(), now);
+        Device device = resolveDevice(user, info, deviceId, now);
+        enforceSingleDevice(user, device, now);
         AuthResponse response = openSession(user, device, now, newAccount);
         audit.success(user.getId(), device.getId(), newAccount ? "ACCOUNT_CREATED" : "AUTH_SIGN_IN", "device", device.getId().toString());
-        metrics.counter("exiwave.auth.sign_in", "new", String.valueOf(newAccount)).increment();
+        metrics.counter("exiwave.auth.sign_in", "new", String.valueOf(newAccount), "method", method).increment();
         return response;
     }
+
+    /**
+     * Strict single login (WhatsApp-style): an account is active on ONE phone and ONE linked device.
+     * Signing in on a phone signs out every other phone; linking a web/desktop device signs out every
+     * other linked device. The surviving device keeps its keys; the signed-out ones lose their sessions
+     * and are revoked so senders stop encrypting to them.
+     */
+    void enforceSingleDevice(User user, Device keep, Instant now) {
+        if (props.auth().singleDevice() == null || !props.auth().singleDevice().enabled()) return;
+        boolean keepIsPhone = isPhone(keep.getPlatform());
+        for (Device other : devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(user.getId())) {
+            if (other.getId().equals(keep.getId())) continue;
+            if (isPhone(other.getPlatform()) != keepIsPhone) continue; // the other class of device is untouched
+            other.revoke(now);
+            devices.save(other);
+            revokeSessionsForDevice(other.getId(), "SINGLE_DEVICE");
+            audit.success(user.getId(), keep.getId(), "DEVICE_REVOKED", "device", other.getId().toString());
+            events.publishEvent(new DomainEvents.DeviceRevoked(user.getId(), other.getId()));
+            metrics.counter("exiwave.auth.single_device_evicted", "platform", String.valueOf(other.getPlatform())).increment();
+        }
+    }
+
+    static boolean isPhone(Platform p) { return p != Platform.WEB; }
 
     // ------------------------------------------------------------- password registration / login
 
@@ -300,6 +351,7 @@ public class AuthService {
     public AuthResponse openLinkedSession(UUID userId, DeviceInfo info, Instant now) {
         User user = users.findById(userId).filter(User::isActive).orElseThrow(() -> ApiException.notFound("User"));
         Device device = devices.save(new Device(user.getId(), info.name(), info.platform(), info.appVersion(), now));
+        enforceSingleDevice(user, device, now); // one linked laptop/web at a time
         return openSession(user, device, now, false);
     }
 

@@ -151,6 +151,14 @@ exiwave:
       # Comma-separated E.164 numbers that may sign in with dev-code while real SMS (DLT) is pending.
       test-numbers: ${EXIWAVE_OTP_TEST_NUMBERS:}
     max-sessions-per-user: 10
+    firebase:
+      # Firebase project id (e.g. "exiwave"). Blank = /auth/firebase/verify is disabled.
+      project-id: ${EXIWAVE_FIREBASE_PROJECT_ID:}
+      certs-url: https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com
+    single-device:
+      # Strict single login: signing in on a phone signs out every other phone; linking a laptop
+      # signs out every other linked device.
+      enabled: ${EXIWAVE_SINGLE_DEVICE:true}
   sms:
     provider: ${EXIWAVE_SMS_PROVIDER:none}     # none | log-metadata | sns
     sender-id: ${EXIWAVE_SMS_SENDER_ID:}       # DLT-registered Sender ID / Header (India), e.g. EXIWVE
@@ -181,8 +189,11 @@ exiwave:
     max-duration: PT4H
     turn:
       uris: ${EXIWAVE_TURN_URIS:}            # comma separated, e.g. turn:turn.exiwave.com:3478?transport=udp
-      shared-secret: ${EXIWAVE_TURN_SECRET:} # coturn static-auth-secret
+      shared-secret: ${EXIWAVE_TURN_SECRET:} # coturn static-auth-secret (REST scheme)
       credential-ttl: PT6H
+      # Alternative to shared-secret: a hosted TURN with fixed credentials (Metered / Twilio / Xirsys).
+      username: ${EXIWAVE_TURN_USERNAME:}
+      credential: ${EXIWAVE_TURN_CREDENTIAL:}
     stun-uris: ${EXIWAVE_STUN_URIS:stun:stun.l.google.com:19302}
   realtime:
     max-connections-per-user: 5

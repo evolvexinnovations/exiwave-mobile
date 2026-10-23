@@ -269,6 +269,11 @@ locals {
     { name = "EXIWAVE_REDIS_SSL", value = "false" },
     { name = "EXIWAVE_ALLOWED_ORIGINS", value = var.allowed_origins },
     { name = "EXIWAVE_PUSH_PROVIDER", value = "expo" },
+    { name = "EXIWAVE_FIREBASE_PROJECT_ID", value = var.firebase_project_id },  # Firebase Phone Auth (blank = off)
+    { name = "EXIWAVE_SINGLE_DEVICE", value = "true" },
+    { name = "EXIWAVE_TURN_URIS", value = var.turn_uris },           # e.g. "turn:a.relay.metered.ca:80,turn:a.relay.metered.ca:443?transport=tcp"
+    { name = "EXIWAVE_TURN_USERNAME", value = var.turn_username },   # hosted-TURN static creds (leave blank when using coturn's shared secret)
+    { name = "EXIWAVE_TURN_CREDENTIAL", value = var.turn_credential },
     { name = "EXIWAVE_LOG_FORMAT", value = "ecs" },
     { name = "EXIWAVE_FLYWAY_AT_BOOT", value = "true" },  # single-task minimal deploy: the app runs Flyway on boot (no separate migration task)
     { name = "AWS_REGION", value = var.region },           # SNS client region

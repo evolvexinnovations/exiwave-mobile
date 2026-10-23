@@ -29,6 +29,11 @@ public final class AuthDtos {
                             /** When re-authenticating a known device, pass its id to reuse it. */
                             UUID deviceId) {}
 
+    /** Firebase Phone Auth sign-in: the app verified the number with Firebase; we verify the ID token. */
+    public record FirebaseVerify(@NotBlank @Size(max = 4096) String idToken,
+                                 @NotNull @Valid DeviceInfo device,
+                                 UUID deviceId) {}
+
     /**
      * First-time sign-up (spec §5): first/last name, email + password (primary credential),
      * age, and location. Phone is kept (hashed) for OTP-backup login. Name and location support

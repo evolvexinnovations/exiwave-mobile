@@ -47,6 +47,12 @@ public class AuthController {
         return ApiResponse.ok(auth.verifyOtp(req, ipHash(http)));
     }
 
+    @PostMapping("/firebase/verify")
+    @Operation(summary = "Sign in with a Firebase Phone Auth ID token; creates the account on first sign-in and opens a device session")
+    public ApiResponse<AuthResponse> verifyFirebase(@Valid @RequestBody FirebaseVerify req, HttpServletRequest http) {
+        return ApiResponse.ok(auth.verifyFirebase(req, ipHash(http)));
+    }
+
     @PostMapping("/refresh")
     @Operation(summary = "Rotate the refresh token (X-Refresh-Token header) and issue a new access token")
     public ApiResponse<AuthResponse> refresh(@RequestHeader(value = "X-Refresh-Token", required = false) String refreshToken) {

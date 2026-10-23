@@ -209,9 +209,13 @@ public class CallService implements AccountDataEraser {
         }
         var turn = props.calls().turn();
         Instant expires = clock.instant().plus(turn.credentialTtl());
-        if (turn.uris() != null && !turn.uris().isEmpty() && turn.sharedSecret() != null && !turn.sharedSecret().isBlank()) {
-            String username = expires.getEpochSecond() + ":" + me.userId();
-            servers.add(new IceServer(turn.uris(), username, turnCredential(turn.sharedSecret(), username)));
+        if (turn.uris() != null && !turn.uris().isEmpty()) {
+            if (turn.sharedSecret() != null && !turn.sharedSecret().isBlank()) {
+                String username = expires.getEpochSecond() + ":" + me.userId();
+                servers.add(new IceServer(turn.uris(), username, turnCredential(turn.sharedSecret(), username)));
+            } else if (turn.username() != null && !turn.username().isBlank() && turn.credential() != null) {
+                servers.add(new IceServer(turn.uris(), turn.username(), turn.credential()));
+            }
         }
         return new IceConfig(servers, expires);
     }

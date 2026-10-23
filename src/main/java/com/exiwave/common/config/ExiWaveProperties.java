@@ -27,9 +27,15 @@ public record ExiWaveProperties(
 ) {
     public record Security(String jwtSecret, String jwtIssuer, Duration accessTokenTtl, Duration refreshTokenTtl,
                            String hashPepper, List<String> allowedOrigins, String internalApiToken) {}
-    public record Auth(Otp otp, @Min(1) int maxSessionsPerUser) {
+    public record Auth(Otp otp, @Min(1) int maxSessionsPerUser, Firebase firebase, SingleDevice singleDevice) {
         public record Otp(int length, Duration ttl, int maxAttempts, Duration resendCooldown, String devCode,
                           List<String> testNumbers) {}
+        /** Firebase Phone Auth: the app verifies the number with Firebase and presents the ID token here. */
+        public record Firebase(String projectId, String certsUrl) {
+            public boolean enabled() { return projectId != null && !projectId.isBlank(); }
+        }
+        /** WhatsApp-style: one active phone + one active linked (web) device per account. */
+        public record SingleDevice(boolean enabled) {}
     }
     public record Sms(String provider, String senderId, String entityId, String templateId) {}
     public record Push(String provider, Expo expo, int maxAttempts, int batchSize) {
@@ -39,7 +45,11 @@ public record ExiWaveProperties(
     public record Transfer(long maxBytes, Duration sessionTtl, List<String> allowedContentTypes) {}
     public record Status(Duration ttl, int maxPayloadBytes) {}
     public record Calls(Duration ringTimeout, Duration setupTimeout, Duration maxDuration, Turn turn, List<String> stunUris) {
-        public record Turn(List<String> uris, String sharedSecret, Duration credentialTtl) {}
+        /**
+         * TURN relay. Either coturn's REST scheme (sharedSecret → short-lived HMAC credentials) or a
+         * hosted provider's static username/credential (e.g. Metered, Twilio NTS static, Xirsys).
+         */
+        public record Turn(List<String> uris, String sharedSecret, Duration credentialTtl, String username, String credential) {}
     }
     public record Realtime(int maxConnectionsPerUser, Duration presenceTtl, String instanceId) {}
     public record RateLimit(boolean enabled) {}
