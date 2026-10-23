@@ -146,3 +146,19 @@ variable "turn_credential" {
   default     = ""
   sensitive   = true
 }
+
+variable "ai_provider" {
+  description = "@Exi answer provider: \"openai-compatible\" or \"none\". The API key lives in Secrets Manager (<name>/ai-api-key)."
+  type        = string
+  default     = "openai-compatible"
+}
+variable "ai_base_url" {
+  description = "OpenAI-compatible base URL (OpenAI: https://api.openai.com/v1; Groq: https://api.groq.com/openai/v1; etc.)."
+  type        = string
+  default     = "https://api.openai.com/v1"
+}
+variable "ai_model" {
+  description = "Model name for @Exi answers."
+  type        = string
+  default     = "gpt-4o-mini"
+}
