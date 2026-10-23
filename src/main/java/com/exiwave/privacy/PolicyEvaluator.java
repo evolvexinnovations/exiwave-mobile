@@ -30,6 +30,21 @@ public final class PolicyEvaluator {
 
     public static Decision evaluate(PolicySnapshot p, UUID senderId, Relationship rel, Channel channel, Instant now) {
         long v = p.version();
+        if (channel == Channel.VIDEO_CALL) {
+            // A video call is first of all a call; only VIDEO_CALL-specific person rules/overrides add to that.
+            Decision asCall = evaluate(p, senderId, rel, Channel.CALL, now);
+            if (!asCall.authorized()) return asCall;
+            Optional<PolicySnapshot.PersonRule> vr = p.personRules().stream()
+                    .filter(r -> r.subjectUserId().equals(senderId) && r.channel() == Channel.VIDEO_CALL).findFirst();
+            if (vr.isPresent() && !vr.get().allow()) return Decision.deny(Decision.Reason.PERSON_DENIED, v);
+            if (vr.isPresent() && vr.get().hasWindow()
+                    && !inWindow(now.atZone(zone(p.timezone())).toLocalTime(), vr.get().windowStart(), vr.get().windowEnd())) {
+                return Decision.deny(Decision.Reason.PERSON_OUTSIDE_WINDOW, v);
+            }
+            boolean closed = p.overrides().stream().anyMatch(o -> o.channel() == Channel.VIDEO_CALL && "CLOSED".equals(o.mode()) && o.until().isAfter(now));
+            if (closed) return Decision.deny(Decision.Reason.OVERRIDE_CLOSED, v);
+            return asCall;
+        }
         if (senderId.equals(p.userId())) return Decision.deny(Decision.Reason.SELF, v);
         if (rel.recipientBlockedSender()) return Decision.deny(Decision.Reason.BLOCKED_BY_RECIPIENT, v);
         if (rel.senderBlockedRecipient()) return Decision.deny(Decision.Reason.SENDER_BLOCKED_RECIPIENT, v);

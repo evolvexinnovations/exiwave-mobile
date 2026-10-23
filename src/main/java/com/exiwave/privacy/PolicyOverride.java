@@ -12,7 +12,7 @@ public class PolicyOverride {
     private UUID id;
     @Column(name = "user_id", nullable = false)
     private UUID userId;
-    @Enumerated(EnumType.STRING) @Column(nullable = false, length = 8)
+    @Enumerated(EnumType.STRING) @Column(nullable = false, length = 16)
     private Channel channel;
     @Column(nullable = false, length = 16)
     private String mode;            // OPEN | CLOSED

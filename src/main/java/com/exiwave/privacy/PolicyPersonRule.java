@@ -15,7 +15,7 @@ public class PolicyPersonRule {
     private UUID userId;
     @Column(name = "subject_user_id", nullable = false)
     private UUID subjectUserId;
-    @Enumerated(EnumType.STRING) @Column(nullable = false, length = 8)
+    @Enumerated(EnumType.STRING) @Column(nullable = false, length = 16)
     private Channel channel;
     @Column(nullable = false, length = 8)
     private String effect;          // ALLOW | DENY

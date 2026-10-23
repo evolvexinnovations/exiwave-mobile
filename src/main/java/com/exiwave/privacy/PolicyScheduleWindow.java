@@ -12,7 +12,7 @@ public class PolicyScheduleWindow {
     private UUID id;
     @Column(name = "user_id", nullable = false)
     private UUID userId;
-    @Enumerated(EnumType.STRING) @Column(nullable = false, length = 8)
+    @Enumerated(EnumType.STRING) @Column(nullable = false, length = 16)
     private Channel channel;
     @Column(name = "day_of_week", nullable = false)
     private short dayOfWeek;

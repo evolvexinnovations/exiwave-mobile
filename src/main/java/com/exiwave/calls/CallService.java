@@ -67,7 +67,7 @@ public class CallService implements AccountDataEraser {
     public CallView initiate(AuthenticatedUser me, InitiateRequest req) {
         rateLimiter.check("call:init:" + me.userId(), 30, Duration.ofMinutes(10));
         if (req.calleeId().equals(me.userId())) throw ApiException.badRequest("You cannot call yourself.");
-        Decision decision = authz.authorize(me.userId(), req.calleeId(), Channel.CALL);
+        Decision decision = authz.authorize(me.userId(), req.calleeId(), "VIDEO".equals(req.media()) ? Channel.VIDEO_CALL : Channel.CALL);
         if (!decision.authorized()) {
             metrics.counter("exiwave.calls.rejected", "reason", decision.reason().name()).increment();
             audit.denied(me.userId(), me.deviceId(), "CALL_INITIATE", "user", req.calleeId().toString(), decision.reason().name());
