@@ -46,6 +46,7 @@ class TransferServiceTest {
     @Mock GroupMembershipQuery groups;
     @Mock RateLimiter rateLimiter;
     @Mock ExiWaveProperties props;
+    @Mock StatusMediaAccess statusAccess;
 
     private final Clock clock = Clock.fixed(Instant.parse("2026-10-21T10:00:00Z"), ZoneOffset.UTC);
     private TransferService service;
@@ -60,7 +61,7 @@ class TransferServiceTest {
         when(props.transfer()).thenReturn(new ExiWaveProperties.Transfer(
                 MAX, Duration.ofHours(24), List.of("image/jpeg", "text/plain", "application/octet-stream")));
         when(sessions.save(any(TransferSession.class))).thenAnswer(inv -> inv.getArgument(0));
-        service = new TransferService(sessions, blobs, authz, groups, rateLimiter, props, clock, metrics);
+        service = new TransferService(sessions, blobs, authz, groups, rateLimiter, props, clock, metrics, statusAccess);
         principal = new AuthenticatedUser(me, UUID.randomUUID(), UUID.randomUUID());
     }
 
@@ -353,5 +354,134 @@ class TransferServiceTest {
         verify(blobs).delete(a);
         verify(blobs).delete(b);
         verify(sessions).deleteByIds(List.of(a, b));
+    }
+
+    // ---- status media (purpose "status": no recipient, pinned to a status, audience-gated download) ----
+
+    private TransferService.CreateTransfer statusReq(long size) {
+        return new TransferService.CreateTransfer(null, null, "status.bin", "application/octet-stream", size, null, "status");
+    }
+
+    private TransferSession statusSession() {
+        Instant now = clock.instant();
+        var s = new TransferSession(me, null, null, "status.bin", "application/octet-stream", 4, null, now, now.plus(Duration.ofHours(24)));
+        s.markStatusPurpose();
+        return s;
+    }
+
+    @Test
+    void statusCreate_needsNoRecipient_andSkipsPeerAuthorization() {
+        var view = service.create(principal, statusReq(10));
+        assertThat(view.purpose()).isEqualTo("status");
+        assertThat(view.recipientUserId()).isNull();
+        assertThat(view.statusId()).isNull();
+        verifyNoInteractions(authz, groups);
+    }
+
+    @Test
+    void statusCreate_rejectsRecipientOrGroup_andStillEnforcesSizeAndType() {
+        assertThatThrownBy(() -> service.create(principal, new TransferService.CreateTransfer(peer, null, "s.bin", "application/octet-stream", 4, null, "status")))
+                .isInstanceOf(ApiException.class);
+        assertThatThrownBy(() -> service.create(principal, statusReq(MAX + 1)))
+                .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.PAYLOAD_TOO_LARGE));
+        assertThatThrownBy(() -> service.create(principal, new TransferService.CreateTransfer(null, null, "x.exe", "application/x-msdownload", 4, null, "status")))
+                .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.UNSUPPORTED_MEDIA_TYPE));
+    }
+
+    @Test
+    void pinToStatus_alignsExpiryWithStatus_andBindsStatusId() {
+        var s = statusSession();
+        s.uploaded(4, "abc");
+        when(sessions.findById(s.getId())).thenReturn(Optional.of(s));
+        UUID statusId = UUID.randomUUID();
+        Instant statusExpiry = clock.instant().plus(Duration.ofHours(24));
+        service.pinToStatus(me, s.getId(), statusId, statusExpiry);
+        assertThat(s.getStatusId()).isEqualTo(statusId);
+        assertThat(s.getExpiresAt()).isEqualTo(statusExpiry);
+        verify(sessions).save(s);
+    }
+
+    @Test
+    void pinToStatus_rejectsNotUploaded_notOwned_notStatusPurpose_alreadyPinned() {
+        UUID statusId = UUID.randomUUID();
+        Instant exp = clock.instant().plus(Duration.ofHours(24));
+
+        var notUploaded = statusSession();                    // CREATED
+        when(sessions.findById(notUploaded.getId())).thenReturn(Optional.of(notUploaded));
+        assertThatThrownBy(() -> service.pinToStatus(me, notUploaded.getId(), statusId, exp)).isInstanceOf(ApiException.class);
+
+        var ready = statusSession(); ready.uploaded(4, "x");
+        when(sessions.findById(ready.getId())).thenReturn(Optional.of(ready));
+        assertThatThrownBy(() -> service.pinToStatus(peer, ready.getId(), statusId, exp)).isInstanceOf(ApiException.class); // not mine
+
+        var chat = created(4, null); chat.uploaded(4, "x");   // purpose CHAT
+        when(sessions.findById(chat.getId())).thenReturn(Optional.of(chat));
+        assertThatThrownBy(() -> service.pinToStatus(me, chat.getId(), statusId, exp)).isInstanceOf(ApiException.class);
+
+        var pinned = statusSession(); pinned.uploaded(4, "x"); pinned.pinToStatus(UUID.randomUUID(), exp);
+        when(sessions.findById(pinned.getId())).thenReturn(Optional.of(pinned));
+        assertThatThrownBy(() -> service.pinToStatus(me, pinned.getId(), statusId, exp)).isInstanceOf(ApiException.class);
+
+        assertThatThrownBy(() -> service.pinToStatus(me, UUID.randomUUID(), statusId, exp)).isInstanceOf(ApiException.class); // unknown
+        verify(sessions, never()).save(any(TransferSession.class));
+    }
+
+    @Test
+    void download_ofPinnedStatusMedia_isGatedByStatusVisibility() {
+        var s = statusSession();
+        s.uploaded(4, "abc");
+        UUID statusId = UUID.randomUUID();
+        s.pinToStatus(statusId, clock.instant().plus(Duration.ofHours(24)));
+        when(sessions.findById(s.getId())).thenReturn(Optional.of(s));
+        when(blobs.get(s.getId())).thenReturn(Optional.of(new byte[]{1, 2, 3, 4}));
+        var viewer = new AuthenticatedUser(peer, UUID.randomUUID(), UUID.randomUUID());
+
+        when(statusAccess.canViewStatus(statusId, peer)).thenReturn(false);
+        assertThatThrownBy(() -> service.download(viewer, s.getId()))
+                .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.RESOURCE_NOT_FOUND));
+
+        when(statusAccess.canViewStatus(statusId, peer)).thenReturn(true);
+        assertThat(service.download(viewer, s.getId()).data()).containsExactly(1, 2, 3, 4);
+        assertThat(service.download(principal, s.getId()).data()).containsExactly(1, 2, 3, 4); // the author always can
+    }
+
+    @Test
+    void download_ofUnpinnedStatusMedia_onlyBySender() {
+        var s = statusSession();
+        s.uploaded(4, "abc");
+        when(sessions.findById(s.getId())).thenReturn(Optional.of(s));
+        var viewer = new AuthenticatedUser(peer, UUID.randomUUID(), UUID.randomUUID());
+        assertThatThrownBy(() -> service.download(viewer, s.getId())).isInstanceOf(ApiException.class);
+        verifyNoInteractions(statusAccess);
+    }
+
+    @Test
+    void complete_byViewerOnStatusMedia_isNoOp_bySenderFreesBlob() {
+        var s = statusSession();
+        s.uploaded(4, "abc");
+        UUID statusId = UUID.randomUUID();
+        s.pinToStatus(statusId, clock.instant().plus(Duration.ofHours(24)));
+        when(sessions.findById(s.getId())).thenReturn(Optional.of(s));
+        when(statusAccess.canViewStatus(statusId, peer)).thenReturn(true);
+        service.complete(new AuthenticatedUser(peer, UUID.randomUUID(), UUID.randomUUID()), s.getId());
+        assertThat(s.getState()).isEqualTo("READY");
+        verify(blobs, never()).delete(any());
+        service.complete(principal, s.getId());
+        assertThat(s.getState()).isEqualTo("COMPLETED");
+        verify(blobs).delete(s.getId());
+    }
+
+    @Test
+    void releaseStatusMedia_deletesBlobs_andExpiresSessions() {
+        var a = statusSession(); a.uploaded(4, "x");
+        var b = statusSession(); b.uploaded(4, "y"); b.complete(clock.instant());
+        List<UUID> ids = List.of(UUID.randomUUID());
+        when(sessions.findByStatusIdIn(ids)).thenReturn(List.of(a, b));
+        assertThat(service.releaseStatusMedia(ids)).isEqualTo(2);
+        verify(blobs).delete(a.getId());
+        verify(blobs).delete(b.getId());
+        assertThat(a.getState()).isEqualTo("EXPIRED");
+        assertThat(b.getState()).isEqualTo("COMPLETED");
+        assertThat(service.releaseStatusMedia(List.of())).isZero();
     }
 }

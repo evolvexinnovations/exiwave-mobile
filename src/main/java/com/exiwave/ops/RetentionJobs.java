@@ -55,6 +55,7 @@ public class RetentionJobs {
     private final IdempotencyRecordRepository idempotency;
     private final AssistantService assistant;
     private final ReminderService reminders;
+    private final com.exiwave.memory.ConversationHistoryService conversations;
     private final GroupService groups;
     private final PolicyRepositories.Overrides overrides;
     private final AccountLifecycleService lifecycle;
@@ -65,7 +66,8 @@ public class RetentionJobs {
 
     public RetentionJobs(MessagingService messaging, StatusService status, TransferService transfer, CallService calls, CallSessionRepository callSessions,
                          NotificationService notifications, OtpChallengeRepository otps, AuthSessionRepository sessions, AuditEventRepository audit,
-                         IdempotencyRecordRepository idempotency, AssistantService assistant, ReminderService reminders, GroupService groups,
+                         IdempotencyRecordRepository idempotency, AssistantService assistant, ReminderService reminders,
+                         com.exiwave.memory.ConversationHistoryService conversations, GroupService groups,
                          PolicyRepositories.Overrides overrides, AccountLifecycleService lifecycle, TransactionTemplate tx, ExiWaveProperties props,
                          Clock clock, MeterRegistry metrics) {
         this.messaging = messaging;
@@ -80,6 +82,7 @@ public class RetentionJobs {
         this.idempotency = idempotency;
         this.assistant = assistant;
         this.reminders = reminders;
+        this.conversations = conversations;
         this.groups = groups;
         this.overrides = overrides;
         this.lifecycle = lifecycle;
@@ -113,6 +116,7 @@ public class RetentionJobs {
         run("push.outbox", () -> notifications.purgeOld(Duration.ofDays(7)));
         run("calls.history", () -> tx.execute(s -> callSessions.deleteEndedBefore(clock.instant().minus(Duration.ofDays(90)))));
         run("reminders.finished", reminders::purgeFinished);
+        run("assistant.turns", conversations::purgeOld);
         run("audit.retention", () -> tx.execute(s -> audit.deleteOlderThan(clock.instant().minus(props.retention().auditRetention()))));
         run("accounts.purge", () -> lifecycle.purgeDueAccounts(50));
     }

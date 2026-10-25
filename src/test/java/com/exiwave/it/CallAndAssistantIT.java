@@ -79,13 +79,47 @@ class CallAndAssistantIT extends AbstractIT {
         assertThat(rem.get("status").asText()).isEqualTo("DONE");
         assertThat(data(getAs("/api/v1/reminders", a).andReturn()).get("items")).hasSize(1);
 
-        JsonNode mem = data(postJson("/api/v1/assistant/ask", a, Map.of("text", "remember that my locker code is 4321")).andReturn());
-        assertThat(mem.get("status").asText()).isEqualTo("FAILED");   // memory is opt-in
+        JsonNode remView = data(getAs("/api/v1/reminders", a).andReturn()).get("items").get(0);
+        assertThat(remView.get("kind").asText()).isEqualTo("REMINDER");
+        assertThat(remView.get("recurrence").asText()).isEqualTo("NONE");
+        assertThat(remView.get("at").asText()).endsWith("T18:00:00+05:30");
+        assertThat(rem.get("actions")).hasSize(1);
+        assertThat(rem.get("actions").get(0).get("ok").asBoolean()).isTrue();
+
+        JsonNode mem = data(postJson("/api/v1/assistant/ask", a, Map.of("text", "remember that my locker code is 4321", "timezone", "Asia/Kolkata")).andReturn());
+        assertThat(mem.get("status").asText()).isEqualTo("NEEDS_CAPABILITY");   // memory is opt-in: the app offers [Enable memory] and resends data.request
+        assertThat(mem.get("capability").asText()).isEqualTo("memory");
+        assertThat(mem.get("data").get("request").get("text").asText()).isEqualTo("remember that my locker code is 4321");
+        JsonNode caps = data(getAs("/api/v1/assistant/capabilities", a).andReturn());
+        assertThat(caps).anySatisfy(c -> { assertThat(c.get("id").asText()).isEqualTo("memory"); assertThat(c.get("enabled").asBoolean()).isFalse(); });
         putJson("/api/v1/memory/setting", a, Map.of("enabled", true)).andExpect(status(200));
         assertThat(data(postJson("/api/v1/assistant/ask", a, Map.of("text", "remember that my locker code is 4321")).andReturn()).get("status").asText()).isEqualTo("DONE");
         assertThat(data(getAs("/api/v1/memory/entries", a).andReturn()).get("items")).hasSize(1);
+        assertThat(data(getAs("/api/v1/assistant/capabilities", a).andReturn())).anySatisfy(c -> { assertThat(c.get("id").asText()).isEqualTo("conversation_history"); assertThat(c.get("enabled").asBoolean()).isTrue(); });
         putJson("/api/v1/memory/setting", a, Map.of("enabled", false)).andExpect(status(200));
         assertThat(data(getAs("/api/v1/memory/entries", a).andReturn()).get("items")).isEmpty();   // opt-out deletes
+
+        // Important dates: calendar date + yearly reminders at 09:00 local, visible through /reminders; delete cancels them
+        JsonNode date = data(postJson("/api/v1/assistant/dates", a, Map.of("label", "Sister's birthday", "relation", "sister", "month", 8, "day", 14,
+                "remindDaysBefore", java.util.List.of(1, 0), "timezone", "Asia/Kolkata")).andExpect(status(200)).andReturn());
+        assertThat(date.path("year").isMissingNode() || date.path("year").isNull()).isTrue();   // never invented
+        assertThat(date.get("reminders")).hasSize(2);
+        assertThat(date.get("reminders").get(0).get("recurrence").asText()).isEqualTo("YEARLY");
+        assertThat(date.get("reminders").get(0).get("at").asText()).contains("T09:00:00+05:30");
+        assertThat(data(getAs("/api/v1/reminders", a).andReturn()).get("items")).hasSize(3);
+        JsonNode updated = data(putJson("/api/v1/assistant/dates/" + date.get("id").asText(), a, Map.of("label", "Sister's birthday", "month", 8, "day", 15,
+                "remindDaysBefore", java.util.List.of(0), "timezone", "Asia/Kolkata")).andExpect(status(200)).andReturn());
+        assertThat(updated.get("day").asInt()).isEqualTo(15);
+        assertThat(updated.get("reminders")).hasSize(1);
+        assertThat(data(getAs("/api/v1/assistant/dates", a).andReturn())).hasSize(1);
+        deleteAs("/api/v1/assistant/dates/" + date.get("id").asText(), a).andExpect(status(200));
+        assertThat(data(getAs("/api/v1/assistant/dates", a).andReturn())).isEmpty();
+        assertThat(data(getAs("/api/v1/reminders", a).andReturn()).get("items")).hasSize(1);
+
+        // Status never presents the model as Exi's identity: it only appears under diagnostics
+        JsonNode st = data(getAs("/api/v1/assistant/status", a).andReturn());
+        assertThat(st.has("model")).isFalse();
+        assertThat(st.get("enabled").asBoolean()).isFalse();
 
         assertThat(data(postJson("/api/v1/assistant/ask", a, Map.of("text", "wire money to Bob")).andReturn()).get("status").asText()).isEqualTo("UNSUPPORTED");
     }

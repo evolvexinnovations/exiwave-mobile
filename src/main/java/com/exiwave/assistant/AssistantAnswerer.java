@@ -33,6 +33,22 @@ public interface AssistantAnswerer {
 
     default Optional<String> answer(String question) { return answer(AnswerContext.of(question)); }
 
+    // ---------------------------------------------------------------- tool calling (Exi orchestration)
+
+    /** One tool the model may call: OpenAI function-calling shape ({@code parameters} is a JSON schema). */
+    record ToolSpec(String name, String description, java.util.Map<String, Object> parameters) {}
+    /** A tool call the model asked for; {@code arguments} is the parsed JSON object (never null). */
+    record ToolCall(String id, String name, com.fasterxml.jackson.databind.JsonNode arguments) {}
+    /** The model's turn: free text and/or tool calls (either may be empty, never both when present). */
+    record Reply(String content, List<ToolCall> toolCalls) {}
+
+    /**
+     * One chat-completions round with tools. {@code messages} are OpenAI-style maps (roles system/user/
+     * assistant/tool; assistant messages may carry {@code tool_calls}, tool messages {@code tool_call_id}).
+     * Empty = provider unavailable; the caller falls back to deterministic handling.
+     */
+    default Optional<Reply> complete(List<java.util.Map<String, Object>> messages, List<ToolSpec> tools) { return Optional.empty(); }
+
     /** Whether a real AI provider is wired (so the UI/telemetry can tell Q&A from the rules fallback). */
     default boolean enabled() { return true; }
 

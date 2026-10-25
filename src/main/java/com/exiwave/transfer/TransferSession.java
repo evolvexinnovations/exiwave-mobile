@@ -24,6 +24,10 @@ public class TransferSession {
     @Column(name = "expires_at", nullable = false) private Instant expiresAt;
     @Column(name = "completed_at") private Instant completedAt;
     @Column(name = "download_count", nullable = false) private int downloadCount;
+    /** CHAT (default: a message attachment) or STATUS (a status photo/video, pinned to the status on post). */
+    @Column(nullable = false, length = 12) private String purpose = "CHAT";
+    /** For STATUS transfers: the status this blob belongs to once pinned; null until then. */
+    @Column(name = "status_id") private UUID statusId;
 
     protected TransferSession() {}
 
@@ -55,10 +59,16 @@ public class TransferSession {
     public Instant getExpiresAt() { return expiresAt; }
     public Instant getCompletedAt() { return completedAt; }
     public int getDownloadCount() { return downloadCount; }
+    public String getPurpose() { return purpose; }
+    public UUID getStatusId() { return statusId; }
+    public boolean isStatusMedia() { return "STATUS".equals(purpose); }
 
     public void uploaded(long size, String checksum) { this.receivedSize = size; this.checksum = checksum; this.state = "READY"; }
     public void downloaded() { this.downloadCount++; }
     public void complete(Instant now) { this.state = "COMPLETED"; this.completedAt = now; }
     public void cancel() { this.state = "CANCELLED"; }
     public void expire() { this.state = "EXPIRED"; }
+    public void markStatusPurpose() { this.purpose = "STATUS"; }
+    /** Bind this STATUS transfer to a status and keep it alive exactly as long as the status. */
+    public void pinToStatus(UUID statusId, Instant statusExpiresAt) { this.statusId = statusId; this.expiresAt = statusExpiresAt; }
 }

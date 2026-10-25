@@ -25,6 +25,9 @@ public class StatusPost {
     private Instant expiresAt;
     @Column(name = "deleted_at")
     private Instant deletedAt;
+    /** Optional relay transfer carrying this status' encrypted photo/video (purpose STATUS, pinned to this post). */
+    @Column(name = "media_transfer_id")
+    private UUID mediaTransferId;
 
     protected StatusPost() {}
 
@@ -45,6 +48,8 @@ public class StatusPost {
     public String getAudience() { return audience; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getExpiresAt() { return expiresAt; }
+    public UUID getMediaTransferId() { return mediaTransferId; }
+    public void attachMedia(UUID transferId) { this.mediaTransferId = transferId; }
     public boolean isVisible(Instant now) { return deletedAt == null && expiresAt.isAfter(now); }
     public void delete(Instant now) { this.deletedAt = now; this.ciphertext = new byte[0]; }
 }

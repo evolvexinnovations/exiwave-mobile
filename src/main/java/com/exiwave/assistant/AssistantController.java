@@ -29,10 +29,16 @@ public class AssistantController {
         return ApiResponse.ok(assistant.translate(me, req));
     }
 
-    /** Exi diagnostics (any signed-in user; no secrets): provider on/off, model, last success / last error. */
-    @org.springframework.web.bind.annotation.GetMapping("/status")
-    public ApiResponse<com.exiwave.assistant.AssistantAnswerer.Status> status() {
+    /** Exi health (any signed-in user; no secrets). {@code diagnostics} is for developer screens only — never surface the model name as Exi's identity. */
+    @GetMapping("/status")
+    public ApiResponse<AssistantService.StatusView> status() {
         return ApiResponse.ok(assistant.status());
+    }
+
+    /** What Exi can do here, and which of it the user has switched on (drives Settings and [Enable …] prompts). */
+    @GetMapping("/capabilities")
+    public ApiResponse<java.util.List<CapabilityRegistry.Capability>> capabilities(@AuthenticationPrincipal AuthenticatedUser me) {
+        return ApiResponse.ok(assistant.capabilities(me));
     }
 
     @PostMapping("/confirm/{confirmationId}")

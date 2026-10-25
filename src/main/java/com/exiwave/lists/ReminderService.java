@@ -56,7 +56,7 @@ public class ReminderService implements AccountDataEraser, AccountDataExporter {
         }
         if (reminders.countByOwnerIdAndState(userId, "SCHEDULED") >= MAX_SCHEDULED) throw ApiException.badRequest("Reminder limit reached.");
         Reminder r = reminders.save(new Reminder(userId, req.clientReminderId() == null || req.clientReminderId().isBlank() ? null : req.clientReminderId(),
-                req.label().trim(), req.dueAt(), req.timezone(), clock.instant()));
+                req.label().trim(), req.dueAt(), req.timezone(), req.kind(), req.recurrence(), req.importantDateId(), clock.instant()));
         sync(userId, r.getId());
         return r;
     }
@@ -81,18 +81,53 @@ public class ReminderService implements AccountDataEraser, AccountDataExporter {
     public ReminderView update(AuthenticatedUser me, UUID id, UpdateReminder req) {
         Reminder r = reminders.findByIdAndOwnerId(id, me.userId()).orElseThrow(() -> ApiException.notFound("Reminder"));
         validate(req.dueAt(), req.timezone());
-        r.update(req.label() == null ? null : req.label().trim(), req.dueAt(), req.timezone(), clock.instant());
-        sync(me.userId(), r.getId());
-        return view(reminders.save(r));
+        return view(updateInternal(me.userId(), id, req));
     }
 
     @Transactional
-    public void cancel(AuthenticatedUser me, UUID id) {
-        Reminder r = reminders.findByIdAndOwnerId(id, me.userId()).orElseThrow(() -> ApiException.notFound("Reminder"));
+    public Reminder updateInternal(UUID userId, UUID id, UpdateReminder req) {
+        Reminder r = reminders.findByIdAndOwnerId(id, userId).orElseThrow(() -> ApiException.notFound("Reminder"));
+        validate(req.dueAt(), req.timezone());
+        r.update(req.label() == null ? null : req.label().trim(), req.dueAt(), req.timezone(), req.kind(), req.recurrence(), clock.instant());
+        sync(userId, r.getId());
+        return reminders.save(r);
+    }
+
+    @Transactional
+    public void cancel(AuthenticatedUser me, UUID id) { cancelInternal(me.userId(), id); }
+
+    @Transactional
+    public Reminder cancelInternal(UUID userId, UUID id) {
+        Reminder r = reminders.findByIdAndOwnerId(id, userId).orElseThrow(() -> ApiException.notFound("Reminder"));
         r.cancel(clock.instant());
         reminders.save(r);
-        sync(me.userId(), r.getId());
+        sync(userId, r.getId());
+        return r;
     }
+
+    /** Cancels every reminder backing an important date (used when the date is edited or deleted). */
+    @Transactional
+    public int cancelForImportantDate(UUID userId, UUID importantDateId) {
+        List<Reminder> linked = reminders.findByOwnerIdAndImportantDateIdAndState(userId, importantDateId, "SCHEDULED");
+        Instant now = clock.instant();
+        linked.forEach(r -> { r.cancel(now); reminders.save(r); sync(userId, r.getId()); });
+        return linked.size();
+    }
+
+    @Transactional(readOnly = true)
+    public List<Reminder> scheduledForImportantDate(UUID userId, UUID importantDateId) {
+        return reminders.findByOwnerIdAndImportantDateIdAndState(userId, importantDateId, "SCHEDULED");
+    }
+
+    /** For Exi: the user's scheduled reminders due up to {@code until} (null = all), soonest first. */
+    @Transactional(readOnly = true)
+    public List<Reminder> scheduled(UUID userId, Instant until) {
+        return reminders.findByOwnerIdAndStateOrderByDueAtAsc(userId, "SCHEDULED", PageRequest.of(0, 200)).getContent().stream()
+                .filter(r -> until == null || !r.getDueAt().isAfter(until)).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public java.util.Optional<Reminder> find(UUID userId, UUID id) { return reminders.findByIdAndOwnerId(id, userId); }
 
     @Scheduled(fixedDelayString = "PT15S", initialDelayString = "PT20S")
     public void fireDue() {
@@ -108,12 +143,16 @@ public class ReminderService implements AccountDataEraser, AccountDataExporter {
         Instant now = clock.instant();
         List<Reminder> due = reminders.claimDue(now, limit);
         for (Reminder r : due) {
+            String at = at(r);           // the occurrence that is firing (before any recurrence roll-forward)
             r.fired(now);
             reminders.save(r);
-            Map<String, String> data = Map.of("reminderId", r.getId().toString(), "clientReminderId", r.getClientReminderId() == null ? "" : r.getClientReminderId());
-            events.publishEvent(new DomainEvents.PushRequested(r.getOwnerId(), null, "reminder.due", "rem:" + r.getId(), data, true, true));
+            String type = r.getKind() == Reminder.Kind.ALARM ? "reminder.alarm" : "reminder.due";
+            Map<String, String> data = Map.of("reminderId", r.getId().toString(), "clientReminderId", r.getClientReminderId() == null ? "" : r.getClientReminderId(),
+                    "title", r.getLabel(), "at", at, "kind", r.getKind().name());
+            // Dedupe key includes the occurrence so a recurring reminder's next fire is not swallowed.
+            events.publishEvent(new DomainEvents.PushRequested(r.getOwnerId(), null, type, "rem:" + r.getId() + ":" + at, data, true, true));
             devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(r.getOwnerId())
-                    .forEach(d -> events.publishEvent(new DomainEvents.RealtimeFrame(r.getOwnerId(), d.getId(), "reminder.due", data)));
+                    .forEach(d -> events.publishEvent(new DomainEvents.RealtimeFrame(r.getOwnerId(), d.getId(), type, data)));
         }
         return due.size();
     }
@@ -129,8 +168,14 @@ public class ReminderService implements AccountDataEraser, AccountDataExporter {
                 .forEach(d -> events.publishEvent(new DomainEvents.RealtimeFrame(userId, d.getId(), "reminder.changed", data)));
     }
 
-    static ReminderView view(Reminder r) {
-        return new ReminderView(r.getId(), r.getClientReminderId(), r.getLabel(), r.getDueAt(), r.getTimezone(), r.getState(), r.getCreatedAt(), r.getFiredAt());
+    public static ReminderView view(Reminder r) {
+        return new ReminderView(r.getId(), r.getClientReminderId(), r.getLabel(), r.getDueAt(), at(r), r.getTimezone(), r.getKind(), r.getRecurrence(),
+                r.getImportantDateId(), r.getState(), r.getCreatedAt(), r.getFiredAt());
+    }
+
+    /** Local wall-clock rendering of the due moment, e.g. {@code 2026-10-26T06:30:00+05:30}. */
+    public static String at(Reminder r) {
+        return r.getDueAt().atZone(r.zone()).truncatedTo(java.time.temporal.ChronoUnit.SECONDS).format(java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME);
     }
 
     @Override

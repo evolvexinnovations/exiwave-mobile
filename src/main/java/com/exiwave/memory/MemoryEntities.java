@@ -48,4 +48,25 @@ public final class MemoryEntities {
         public Instant getUpdatedAt() { return updatedAt; }
         public void setContent(String content, Instant now) { this.content = content; this.updatedAt = now; }
     }
+
+    /** One Exi conversation turn, kept only while Memory is on (see {@link ConversationHistoryService}). */
+    @Entity(name = "AssistantTurn")
+    @Table(name = "assistant_turn")
+    public static class Turn {
+        @Id private UUID id;
+        @Column(name = "user_id", nullable = false) private UUID userId;
+        @Column(nullable = false, length = 16) private String role;
+        @Column(nullable = false, length = 2000) private String content;
+        @Column(name = "created_at", nullable = false) private Instant createdAt;
+
+        protected Turn() {}
+        public Turn(UUID userId, String role, String content, Instant now) {
+            this.id = UUID.randomUUID(); this.userId = userId; this.role = role; this.content = content; this.createdAt = now;
+        }
+        public UUID getId() { return id; }
+        public UUID getUserId() { return userId; }
+        public String getRole() { return role; }
+        public String getContent() { return content; }
+        public Instant getCreatedAt() { return createdAt; }
+    }
 }

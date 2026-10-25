@@ -41,6 +41,7 @@ public final class ListRepositories {
         Optional<Reminder> findByIdAndOwnerId(UUID id, UUID ownerId);
         Optional<Reminder> findByOwnerIdAndClientReminderId(UUID ownerId, String clientReminderId);
         long countByOwnerIdAndState(UUID ownerId, String state);
+        List<Reminder> findByOwnerIdAndImportantDateIdAndState(UUID ownerId, UUID importantDateId, String state);
         @Query(value = "select * from reminder where state = 'SCHEDULED' and due_at <= :now order by due_at limit :limit for update skip locked", nativeQuery = true)
         List<Reminder> claimDue(Instant now, int limit);
         @Modifying @Query("delete from Reminder r where r.ownerId = :userId")

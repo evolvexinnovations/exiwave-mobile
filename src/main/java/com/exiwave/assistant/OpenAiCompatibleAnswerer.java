@@ -75,10 +75,22 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
         return messages;
     }
 
+    /** Plan-mode addendum used when the endpoint rejects {@code tools}: the model answers with strict JSON instead. */
+    static final String PLAN_FORMAT = """
+
+            TOOLS: you cannot call functions natively here. Instead respond ONLY with a JSON object, one of:
+            {"tool_calls":[{"name":"<tool>","arguments":{...}}]}   (one or more calls to run now)
+            {"message":"<your final reply to the user>"}
+            Available tools (name — description — JSON schema of arguments):
+            """;
+
     private final RestClient client;
     private final String model;
+    private final ObjectMapper mapper;
     private volatile java.time.Instant lastOkAt, lastErrorAt;
     private volatile String lastError;
+    /** Set once the provider answers 4xx to a request carrying {@code tools}; we then use plan mode. */
+    private volatile boolean toolsUnsupported;
 
     @Override public Status status() { return new Status(true, model, lastOkAt, lastErrorAt, lastError); }
 
@@ -89,6 +101,109 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
         this.client = RestClient.builder().baseUrl(props.assistant().openai().baseUrl()).requestFactory(f)
                 .defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + props.assistant().openai().apiKey()).build();
         this.model = props.assistant().openai().model();
+        this.mapper = mapper;
+    }
+
+    @Override
+    public Optional<Reply> complete(List<Map<String, Object>> messages, List<ToolSpec> tools) {
+        if (messages == null || messages.isEmpty()) return Optional.empty();
+        try {
+            if (toolsUnsupported || tools.isEmpty()) return planMode(messages, tools);
+            Map<String, Object> body = new java.util.LinkedHashMap<>(Map.of("model", model, "messages", messages, "temperature", 0.2, "max_tokens", 900));
+            body.put("tools", tools.stream().map(t -> Map.of("type", "function", "function",
+                    Map.of("name", t.name(), "description", t.description(), "parameters", t.parameters()))).toList());
+            body.put("tool_choice", "auto");
+            JsonNode res = client.post().uri("/chat/completions").contentType(MediaType.APPLICATION_JSON).body(body).retrieve().body(JsonNode.class);
+            Reply reply = parseNative(res == null ? null : res.path("choices").path(0).path("message"));
+            if (reply == null) { note("empty reply from provider"); return Optional.empty(); }
+            lastOkAt = java.time.Instant.now();
+            return Optional.of(reply);
+        } catch (org.springframework.web.client.RestClientResponseException e) {
+            String body = e.getResponseBodyAsString();
+            if (e.getStatusCode().is4xxClientError() && e.getStatusCode().value() != 401 && e.getStatusCode().value() != 429 && !toolsUnsupported) {
+                // Endpoint without function calling (older/local models): remember and switch to JSON plan mode.
+                log.warn("exi provider rejected tools (HTTP {}): {} — switching to plan mode", e.getStatusCode().value(), body.length() > 200 ? body.substring(0, 200) : body);
+                toolsUnsupported = true;
+                try { return planMode(messages, tools); } catch (Exception e2) { return fail(e2); }
+            }
+            return fail(e);
+        } catch (Exception e) {
+            return fail(e);
+        }
+    }
+
+    /** Same conversation without native tools: tool calls/results are folded into plain text and the model answers in strict JSON. */
+    private Optional<Reply> planMode(List<Map<String, Object>> messages, List<ToolSpec> tools) throws Exception {
+        List<Map<String, Object>> folded = new ArrayList<>();
+        for (Map<String, Object> m : messages) {
+            Object role = m.get("role");
+            if ("tool".equals(role)) folded.add(Map.of("role", "user", "content", "TOOL RESULT (" + m.getOrDefault("name", "") + "): " + m.get("content")));
+            else if ("assistant".equals(role) && m.get("tool_calls") != null) folded.add(Map.of("role", "assistant", "content", mapper.writeValueAsString(Map.of("tool_calls", m.get("tool_calls")))));
+            else folded.add(m);
+        }
+        if (!tools.isEmpty()) {
+            StringBuilder sb = new StringBuilder(String.valueOf(folded.get(0).get("content"))).append(PLAN_FORMAT);
+            for (ToolSpec t : tools) sb.append("- ").append(t.name()).append(" — ").append(t.description()).append(" — ").append(mapper.writeValueAsString(t.parameters())).append('\n');
+            folded.set(0, Map.of("role", "system", "content", sb.toString()));
+        }
+        Map<String, Object> body = new java.util.LinkedHashMap<>(Map.of("model", model, "messages", folded, "temperature", 0.2, "max_tokens", 900));
+        if (!tools.isEmpty()) body.put("response_format", Map.of("type", "json_object"));
+        JsonNode res = client.post().uri("/chat/completions").contentType(MediaType.APPLICATION_JSON).body(body).retrieve().body(JsonNode.class);
+        String content = res == null ? null : res.path("choices").path(0).path("message").path("content").asText(null);
+        if (content == null || content.isBlank()) { note("empty reply from provider"); return Optional.empty(); }
+        lastOkAt = java.time.Instant.now();
+        return Optional.of(tools.isEmpty() ? new Reply(content.trim(), List.of()) : parsePlan(content, mapper));
+    }
+
+    /** Parses a native chat-completions assistant message (content + tool_calls). Package-private for tests. */
+    static Reply parseNative(JsonNode message) {
+        if (message == null || message.isMissingNode()) return null;
+        String content = message.path("content").isTextual() ? message.path("content").asText().trim() : "";
+        List<ToolCall> calls = new ArrayList<>();
+        for (JsonNode tc : message.path("tool_calls")) {
+            String name = tc.path("function").path("name").asText(null);
+            if (name == null) continue;
+            JsonNode args = tc.path("function").path("arguments");
+            calls.add(new ToolCall(tc.path("id").asText("call_" + calls.size()), name, argsNode(args)));
+        }
+        if (content.isEmpty() && calls.isEmpty()) return null;
+        return new Reply(content, List.copyOf(calls));
+    }
+
+    /** Parses the plan-mode JSON (tolerates code fences and a bare message). Package-private for tests. */
+    static Reply parsePlan(String content, ObjectMapper mapper) {
+        String c = content.trim();
+        if (c.startsWith("```")) c = c.replaceFirst("^```(?:json)?\\s*", "").replaceFirst("\\s*```$", "");
+        try {
+            JsonNode j = mapper.readTree(c);
+            List<ToolCall> calls = new ArrayList<>();
+            for (JsonNode tc : j.path("tool_calls")) {
+                String name = tc.path("name").asText(null);
+                if (name != null) calls.add(new ToolCall("plan_" + calls.size(), name, argsNode(tc.path("arguments"))));
+            }
+            String msg = j.path("message").asText("");
+            if (calls.isEmpty() && msg.isBlank()) return new Reply(c, List.of());
+            return new Reply(msg, List.copyOf(calls));
+        } catch (Exception e) {
+            return new Reply(c, List.of());   // not JSON: treat as the final answer
+        }
+    }
+
+    private static JsonNode argsNode(JsonNode args) {
+        ObjectMapper m = new ObjectMapper();
+        if (args == null || args.isMissingNode() || args.isNull()) return m.createObjectNode();
+        if (args.isObject()) return args;
+        try { JsonNode parsed = m.readTree(args.asText()); return parsed != null && parsed.isObject() ? parsed : m.createObjectNode(); }
+        catch (Exception e) { return m.createObjectNode(); }
+    }
+
+    private Optional<Reply> fail(Exception e) {
+        String why = e instanceof org.springframework.web.client.RestClientResponseException r
+                ? "HTTP " + r.getStatusCode().value() + " from provider (model " + model + "): " + (r.getResponseBodyAsString().length() > 300 ? r.getResponseBodyAsString().substring(0, 300) : r.getResponseBodyAsString())
+                : e.getClass().getSimpleName() + ": " + e.getMessage();
+        log.warn("exi tool round failed: {}", why);
+        note(why);
+        return Optional.empty();
     }
 
     @Override

@@ -22,6 +22,7 @@ public final class TransferRepositories {
         @Query("select s.id from TransferSession s where s.senderId = :userId or s.recipientUserId = :userId")
         List<UUID> idsInvolving(UUID userId);
         long countBySenderIdAndStateIn(UUID senderId, List<String> states);
+        List<TransferSession> findByStatusIdIn(List<UUID> statusIds);
     }
 
     public interface Blobs extends JpaRepository<TransferBlob, UUID> {}

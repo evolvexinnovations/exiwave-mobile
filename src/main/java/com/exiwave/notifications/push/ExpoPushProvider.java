@@ -91,7 +91,8 @@ public class ExpoPushProvider implements PushProvider {
             case "group.event" -> "Group update";
             case "status.new" -> "New status";
             case "circle.event" -> "Circle update";
-            case "reminder.due" -> "Reminder";
+            case "reminder.due" -> data.getOrDefault("title", "").isBlank() ? "Reminder" : data.get("title");
+            case "reminder.alarm" -> data.getOrDefault("title", "").isBlank() ? "Alarm" : "Alarm: " + data.get("title");
             case "security.event" -> "Security alert";
             case "game.challenge" -> "Game challenge";
             case "game.accepted" -> "Challenge accepted";
@@ -107,6 +108,7 @@ public class ExpoPushProvider implements PushProvider {
             case "call.group" -> "A group call has started. Tap to join.";
             case "call.missed" -> "You missed a call.";
             case "reminder.due" -> "A reminder is due.";
+            case "reminder.alarm" -> "Your alarm is ringing.";
             case "security.event" -> "There was a change to your account security.";
             case "game.challenge" -> "A friend challenged you to a game. Tap to play.";
             case "game.accepted" -> "Your challenge was accepted. It's game on!";

@@ -7,14 +7,11 @@ import org.springframework.context.annotation.Configuration;
 
 @Configuration
 public class AssistantConfig {
+    /** Deterministic parser: trivial commands (shopping list, media handoff) and the fallback when no provider is reachable. */
     @Bean
-    public IntentParser intentParser(ExiWaveProperties props, ObjectMapper mapper) {
-        IntentParser rules = new RuleBasedIntentParser();
-        if (openAiConfigured(props)) return new OpenAiCompatibleIntentParser(props, mapper, rules);
-        return rules;
-    }
+    public IntentParser intentParser() { return new RuleBasedIntentParser(); }
 
-    /** General question-answering for @Exi — real LLM when configured, otherwise a no-op that returns empty. */
+    /** Exi's model: tool orchestration + answers when a provider is configured, otherwise a no-op that returns empty. */
     @Bean
     public AssistantAnswerer assistantAnswerer(ExiWaveProperties props, ObjectMapper mapper) {
         if (openAiConfigured(props)) return new OpenAiCompatibleAnswerer(props, mapper);

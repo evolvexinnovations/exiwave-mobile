@@ -5,27 +5,25 @@ import com.exiwave.calls.dto.CallDtos;
 import com.exiwave.common.audit.AuditService;
 import com.exiwave.common.config.ExiWaveProperties;
 import com.exiwave.common.error.ApiException;
-import com.exiwave.common.error.ErrorCode;
 import com.exiwave.common.lifecycle.AccountDataEraser;
 import com.exiwave.common.ratelimit.RateLimiter;
 import com.exiwave.common.security.AuthenticatedUser;
-import com.exiwave.contacts.Contact;
-import com.exiwave.contacts.ContactRepository;
-import com.exiwave.identity.UserService;
-import com.exiwave.identity.dto.UserDtos;
 import com.exiwave.lists.ListDtos;
 import com.exiwave.lists.ReminderService;
 import com.exiwave.lists.ShoppingList;
 import com.exiwave.lists.ShoppingListService;
+import com.exiwave.memory.ConversationHistoryService;
 import com.exiwave.memory.MemoryService;
 import com.exiwave.privacy.Channel;
 import com.exiwave.privacy.CommunicationAuthorizationService;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.exiwave.assistant.AssistantTools.Action;
 import io.micrometer.core.instrument.MeterRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -35,19 +33,24 @@ import java.time.*;
 import java.util.*;
 
 /**
- * @exi orchestration: intent recognition → authorization → planning → confirmation (for actions with
- * external consequences) → execution through the ordinary application services → result reporting.
- * The assistant has no privileges of its own: every action calls the same services a button would,
- * with the same policy checks. No conversation history is stored server-side.
+ * Exi orchestration. With an AI provider configured the model plans with tools (see {@link AssistantTools});
+ * the service runs them server-side (max {@value AssistantTools#MAX_ROUNDS} rounds), feeds the results back
+ * and returns the final message plus {@code actions[]} describing what really happened. Without a provider
+ * (or when it is unreachable) the deterministic rule parser handles the approved command set. The assistant
+ * has no privileges of its own: every action calls the same services a button would, with the same policy
+ * checks. Consequential external actions (calls) always go through an explicit confirmation.
  */
 @Service
 public class AssistantService implements AccountDataEraser {
-    private static final Duration CONFIRM_TTL = Duration.ofMinutes(2);
+    private static final Logger log = LoggerFactory.getLogger(AssistantService.class);
+    static final Duration CONFIRM_TTL = Duration.ofMinutes(2);
+    static final String UNREACHABLE = "I couldn't reach my brain just now. Please try again in a moment.";
 
     private final IntentParser parser;
     private final AssistantAnswerer answerer;
-    private final ContactRepository contacts;
-    private final UserService users;
+    private final AssistantTools tools;
+    private final ConversationHistoryService conversations;
+    private final CapabilityRegistry capabilities;
     private final CommunicationAuthorizationService authz;
     private final CallService calls;
     private final ShoppingListService lists;
@@ -61,14 +64,16 @@ public class AssistantService implements AccountDataEraser {
     private final Clock clock;
     private final MeterRegistry metrics;
 
-    public AssistantService(IntentParser parser, AssistantAnswerer answerer, ContactRepository contacts, UserService users, CommunicationAuthorizationService authz,
+    public AssistantService(IntentParser parser, AssistantAnswerer answerer, AssistantTools tools, ConversationHistoryService conversations,
+                            CapabilityRegistry capabilities, CommunicationAuthorizationService authz,
                             CallService calls, ShoppingListService lists, ReminderService reminders, MemoryService memory,
                             AssistantConfirmationRepository confirmations, RateLimiter rateLimiter, AuditService audit, ObjectMapper mapper,
                             ExiWaveProperties props, Clock clock, MeterRegistry metrics) {
         this.parser = parser;
         this.answerer = answerer;
-        this.contacts = contacts;
-        this.users = users;
+        this.tools = tools;
+        this.conversations = conversations;
+        this.capabilities = capabilities;
         this.authz = authz;
         this.calls = calls;
         this.lists = lists;
@@ -93,7 +98,7 @@ public class AssistantService implements AccountDataEraser {
         public Request(String text, String timezone) { this(text, timezone, null, null, null); }
         public Request(String text, String timezone, String language, List<Turn> history) { this(text, timezone, language, history, null); }
     }
-    public enum Status { DONE, NEEDS_CONFIRMATION, NEEDS_CLARIFICATION, UNSUPPORTED, FAILED }
+    public enum Status { DONE, NEEDS_CONFIRMATION, NEEDS_CLARIFICATION, NEEDS_CAPABILITY, UNSUPPORTED, FAILED }
 
     /** Live-caption translation during calls: short utterances, target = the listener's app language. */
     public record TranslateRequest(@NotBlank @Size(max = 600) String text, @NotBlank @Size(max = 8) String to, @Size(max = 8) String from) {}
@@ -112,18 +117,117 @@ public class AssistantService implements AccountDataEraser {
         String out = answerer.answer(new AssistantAnswerer.AnswerContext(prompt, null, List.of(), List.of())).orElse(req.text());
         return new TranslateResult(out.trim(), req.to());
     }
-    public record Result(Status status, String action, String message, Map<String, Object> data, UUID confirmationId) {
+    /**
+     * @param actions    what really happened server-side this turn, in order (empty for plain answers)
+     * @param capability for NEEDS_CAPABILITY: which capability must be enabled first (see {@link CapabilityRegistry})
+     */
+    public record Result(Status status, String action, String message, Map<String, Object> data, UUID confirmationId, List<Action> actions, String capability) {
+        public Result(Status status, String action, String message, Map<String, Object> data, UUID confirmationId) { this(status, action, message, data, confirmationId, List.of(), null); }
         static Result of(Status s, String action, String message, Map<String, Object> data) { return new Result(s, action, message, data, null); }
+        Result withActions(List<Action> a) { return new Result(status, action, message, data, confirmationId, List.copyOf(a), capability); }
     }
 
-    public AssistantAnswerer.Status status() { return answerer.status(); }
+    /** Settings → Exi: on/off and health. Model/provider details sit under {@code diagnostics} and must never be shown as Exi's identity. */
+    public record StatusView(boolean enabled, Instant lastOkAt, Instant lastErrorAt, Map<String, String> diagnostics) {}
+
+    public StatusView status() {
+        AssistantAnswerer.Status s = answerer.status();
+        Map<String, String> diag = new LinkedHashMap<>();
+        if (s.model() != null) diag.put("model", s.model());
+        if (s.lastError() != null) diag.put("lastError", s.lastError());
+        return new StatusView(s.enabled(), s.lastOkAt(), s.lastErrorAt(), diag);
+    }
+
+    public List<CapabilityRegistry.Capability> capabilities(AuthenticatedUser me) { return capabilities.list(me.userId()); }
 
     @Transactional
     public Result handle(AuthenticatedUser me, Request req) {
         rateLimiter.check("exi:" + me.userId(), 60, Duration.ofMinutes(1));
         rateLimiter.check("exi:day:" + me.userId(), props.assistant().dailyQuotaPerUser(), Duration.ofDays(1));
         ZoneId zone = zone(req.timezone());
-        Intent intent = parser.parse(req.text(), memory.recall(me.userId(), 20));
+        Result result = route(me, req, zone);
+        if (result.status() != Status.NEEDS_CAPABILITY) {   // remembered only while Memory is on (ConversationHistoryService checks)
+            conversations.record(me.userId(), "user", req.text());
+            conversations.record(me.userId(), "assistant", result.message());
+        }
+        return result;
+    }
+
+    private Result route(AuthenticatedUser me, Request req, ZoneId zone) {
+        Intent intent = parser.parse(req.text(), List.of());
+        boolean trivial = intent.type() == Intent.Type.ADD_SHOPPING_ITEM || intent.type() == Intent.Type.SEARCH_YOUTUBE || intent.type() == Intent.Type.SEARCH_SPOTIFY;
+        if (answerer.enabled() && !trivial) {
+            Optional<Result> planned = orchestrate(me, req, zone);
+            if (planned.isPresent()) return planned.get();
+            // Provider unreachable: the deterministic parser still covers the basic commands.
+        }
+        return rules(me, req, zone, intent);
+    }
+
+    // ------------------------------------------------------------------ tool orchestration
+
+    private Optional<Result> orchestrate(AuthenticatedUser me, Request req, ZoneId zone) {
+        List<AssistantAnswerer.Turn> history = req.history() != null && !req.history().isEmpty()
+                ? req.history().stream().map(t -> new AssistantAnswerer.Turn(t.role(), t.content())).toList()
+                : conversations.recent(me.userId(), 10).stream().map(t -> new AssistantAnswerer.Turn(t.role(), t.content())).toList();
+        boolean memoryOn = memory.isEnabled(me.userId());
+        List<Map<String, Object>> messages = ExiPrompt.messages(req.text(), req.language(), zone, clock.instant().atZone(zone), memoryOn,
+                memoryOn ? memory.recall(me.userId(), 20) : List.of(), history, req.chats());
+        AssistantTools.Ctx ctx = new AssistantTools.Ctx(me, req, zone);
+        List<Action> actions = new ArrayList<>();
+        for (int round = 0; round < AssistantTools.MAX_ROUNDS; round++) {
+            Optional<AssistantAnswerer.Reply> reply = answerer.complete(messages, AssistantTools.SPECS);
+            if (reply.isEmpty()) {
+                // Provider died. Before anything ran → let the caller fall back; after → report honestly what did happen.
+                return actions.isEmpty() ? Optional.empty() : Optional.of(summarise(actions, UNREACHABLE));
+            }
+            metrics.counter("exiwave.assistant.round").increment();
+            AssistantAnswerer.Reply r = reply.get();
+            if (r.toolCalls().isEmpty()) {
+                return Optional.of(r.content() == null || r.content().isBlank()
+                        ? Result.of(Status.FAILED, "exi.tools", "Exi couldn't complete that. Please try again.", Map.of()).withActions(actions)
+                        : Result.of(Status.DONE, actions.isEmpty() ? "chat.answer" : "exi.tools", r.content(), Map.of()).withActions(actions));
+            }
+            messages.add(assistantMessage(r));
+            for (AssistantAnswerer.ToolCall call : r.toolCalls()) {
+                metrics.counter("exiwave.assistant.tool", "tool", call.name()).increment();
+                AssistantTools.Step step = tools.execute(ctx, call);
+                if (step instanceof AssistantTools.Finish f) return Optional.of(f.result().withActions(actions));
+                AssistantTools.Done d = (AssistantTools.Done) step;
+                actions.add(d.action());
+                if (!d.action().ok()) metrics.counter("exiwave.assistant.tool.failed", "tool", call.name()).increment();
+                messages.add(Map.of("role", "tool", "tool_call_id", call.id(), "name", call.name(), "content", tools.json(d.toolResult())));
+            }
+        }
+        // Round budget spent: one last turn without tools to phrase the outcome, else a deterministic summary.
+        messages.add(Map.of("role", "user", "content", "Tool budget exhausted. Tell the user what was done and what was not, briefly."));
+        String msg = answerer.complete(messages, List.of()).map(AssistantAnswerer.Reply::content).filter(c -> c != null && !c.isBlank()).orElse(null);
+        return Optional.of(msg == null ? summarise(actions, null) : Result.of(Status.DONE, "exi.tools", msg, Map.of()).withActions(actions));
+    }
+
+    private Map<String, Object> assistantMessage(AssistantAnswerer.Reply r) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("role", "assistant");
+        m.put("content", r.content() == null ? "" : r.content());
+        m.put("tool_calls", r.toolCalls().stream().map(c -> Map.of("id", c.id(), "type", "function",
+                "function", Map.of("name", c.name(), "arguments", tools.json(c.arguments())))).toList());
+        return m;
+    }
+
+    /** Deterministic outcome report built from the persisted actions only. */
+    static Result summarise(List<Action> actions, String prefix) {
+        StringBuilder sb = new StringBuilder(prefix == null ? "" : prefix + " Here's what did happen: ");
+        List<String> done = actions.stream().filter(Action::ok).map(Action::summary).toList();
+        List<String> failed = actions.stream().filter(a -> !a.ok()).map(a -> a.tool().replace('_', ' ') + " failed: " + a.error()).toList();
+        if (!done.isEmpty()) sb.append(String.join("; ", done)).append('.');
+        if (!failed.isEmpty()) sb.append(done.isEmpty() ? "" : " But ").append(String.join("; ", failed));
+        boolean anyOk = !done.isEmpty();
+        return Result.of(anyOk ? Status.DONE : Status.FAILED, "exi.tools", sb.toString().trim(), Map.of()).withActions(actions);
+    }
+
+    // ------------------------------------------------------------------ deterministic fallback
+
+    private Result rules(AuthenticatedUser me, Request req, ZoneId zone, Intent intent) {
         metrics.counter("exiwave.assistant.intent", "type", intent.type().name(), "parser", parser.name()).increment();
         try {
             return switch (intent.type()) {
@@ -139,17 +243,13 @@ public class AssistantService implements AccountDataEraser {
                         "uri", "spotify:search:" + enc(intent.slot("query")),
                         "url", "https://open.spotify.com/search/" + enc(intent.slot("query")),
                         "note", "Opens the official Spotify app; playback is controlled there."));
-                case REMEMBER -> remember(me, intent);
-                case UNSUPPORTED -> answerer.answer(new AssistantAnswerer.AnswerContext(req.text(), req.language(), memory.recall(me.userId(), 20),
-                                req.history() == null ? List.of() : req.history().stream().map(t -> new AssistantAnswerer.Turn(t.role(), t.content())).toList(),
-                                req.chats()))
-                        .map(ans -> Result.of(Status.DONE, "chat.answer", ans, Map.of()))
-                        .orElseGet(() -> Result.of(Status.UNSUPPORTED, null, answerer.enabled()
-                                // Provider configured but the call failed (key/model/quota/network) — say so instead of pretending.
-                                ? "I couldn't reach my brain just now. Please try again in a moment — if it keeps happening, the server's AI settings need a look."
+                case REMEMBER -> remember(me, intent, req);
+                case UNSUPPORTED -> Result.of(Status.UNSUPPORTED, null, answerer.enabled()
+                                // Provider configured but unreachable (key/model/quota/network) — say so instead of pretending.
+                                ? UNREACHABLE
                                 // No provider configured on this server at all.
                                 : "My AI answers are switched off on this server. I can still call a contact, add items to your shopping list, set reminders, or search YouTube and Spotify.",
-                                Map.of("aiEnabled", String.valueOf(answerer.enabled()))));
+                                Map.of("aiEnabled", String.valueOf(answerer.enabled())));
             };
         } catch (ApiException e) {
             metrics.counter("exiwave.assistant.failed", "code", e.code().name()).increment();
@@ -162,20 +262,7 @@ public class AssistantService implements AccountDataEraser {
     private Result planCall(AuthenticatedUser me, Intent intent) {
         String who = intent.slot("who");
         if (who == null || who.isBlank()) return Result.of(Status.NEEDS_CLARIFICATION, "call", "Who would you like to call?", Map.of());
-        List<Contact> mine = contacts.findByOwnerIdOrderByCreatedAtDesc(me.userId(), PageRequest.of(0, 5000)).getContent();
-        Map<UUID, UserDtos.PublicProfile> profiles = users.publicProfiles(mine.stream().map(Contact::getContactUserId).toList());
-        String needle = who.toLowerCase(Locale.ROOT).trim();
-        List<Map<String, Object>> matches = new ArrayList<>();
-        for (Contact c : mine) {
-            UserDtos.PublicProfile p = profiles.get(c.getContactUserId());
-            String alias = c.getAlias() == null ? "" : c.getAlias().toLowerCase(Locale.ROOT);
-            String name = p == null ? "" : p.displayName().toLowerCase(Locale.ROOT);
-            boolean exact = alias.equals(needle) || name.equals(needle);
-            boolean partial = !exact && (alias.contains(needle) || name.contains(needle));
-            if (exact || partial) matches.add(Map.of("userId", c.getContactUserId(), "name", c.getAlias() != null ? c.getAlias() : (p == null ? "" : p.displayName()), "exact", exact));
-        }
-        List<Map<String, Object>> exact = matches.stream().filter(m -> Boolean.TRUE.equals(m.get("exact"))).toList();
-        List<Map<String, Object>> candidates = exact.size() == 1 ? exact : matches;
+        List<Map<String, Object>> candidates = tools.resolveContacts(me, who);
         if (candidates.isEmpty()) return Result.of(Status.NEEDS_CLARIFICATION, "call", "I couldn't find \"" + who + "\" in your contacts.", Map.of());
         if (candidates.size() > 1) return Result.of(Status.NEEDS_CLARIFICATION, "call", "Which " + who + " do you mean?", Map.of("candidates", candidates));
         UUID target = (UUID) candidates.get(0).get("userId");
@@ -228,13 +315,16 @@ public class AssistantService implements AccountDataEraser {
         if (due.isEmpty()) return Result.of(Status.NEEDS_CLARIFICATION, "reminder.create", "When should I remind you? For example \"at 6 pm\" or \"tomorrow at 9\".", Map.of());
         String label = intent.slot("task") == null || intent.slot("task").isBlank() ? "Reminder" : intent.slot("task");
         var r = reminders.createInternal(me.userId(), new ListDtos.CreateReminder(null, label, due.get(), zone.getId()));
+        var view = ReminderService.view(r);
         return Result.of(Status.DONE, "reminder.create", "I'll remind you at " + due.get().atZone(zone).toLocalTime().withSecond(0).withNano(0) + " (" + zone.getId() + ").",
-                Map.of("reminderId", r.getId(), "dueAt", r.getDueAt(), "timezone", zone.getId(), "label", r.getLabel()));
+                Map.of("reminderId", r.getId(), "dueAt", r.getDueAt(), "timezone", zone.getId(), "label", r.getLabel()))
+                .withActions(List.of(Action.ok("create_reminder", "Reminder \"" + view.label() + "\" set for " + view.at(), view)));
     }
 
-    private Result remember(AuthenticatedUser me, Intent intent) {
+    private Result remember(AuthenticatedUser me, Intent intent, Request req) {
         if (!memory.isEnabled(me.userId())) {
-            return Result.of(Status.FAILED, "memory.save", "Personal memory is off. Turn it on in settings if you'd like me to remember things.", Map.of("errorCode", ErrorCode.BUSINESS_RULE_VIOLATION.name()));
+            return new Result(Status.NEEDS_CAPABILITY, "memory.save", "I can remember that once personal memory is on. Turn it on and ask me again.",
+                    Map.of("request", AssistantTools.request(req)), null, List.of(), "memory");
         }
         var e = memory.add(me, intent.slot("fact"), "ASSISTANT", "exi:remember");
         return Result.of(Status.DONE, "memory.save", "Noted.", Map.of("entryId", e.id()));

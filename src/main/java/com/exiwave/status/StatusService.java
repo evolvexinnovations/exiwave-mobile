@@ -11,6 +11,7 @@ import com.exiwave.common.security.AuthenticatedUser;
 import com.exiwave.contacts.ContactRepository;
 import com.exiwave.contacts.RelationshipQuery;
 import com.exiwave.identity.DeviceRepository;
+import com.exiwave.transfer.TransferService;
 import jakarta.validation.constraints.*;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
@@ -27,6 +28,11 @@ import java.util.*;
  * contacts minus a list (CONTACTS_EXCEPT); blocked users in either direction are never an audience.
  * Content is opaque ciphertext (the client encrypts for the audience with its own protocol) and is
  * deleted at expiry. The server stores who viewed a status for the author only.
+ * <p>
+ * Media: a photo/video status references one relay transfer (created with purpose "status", bytes
+ * client-encrypted; the key travels inside the status ciphertext). On create the transfer is pinned to
+ * the status so it lives exactly as long as the status and is downloadable only by the status audience;
+ * it is freed when the status is deleted or expires.
  */
 @Service
 public class StatusService implements AccountDataEraser {
@@ -41,10 +47,15 @@ public class StatusService implements AccountDataEraser {
     private final ApplicationEventPublisher events;
     private final ExiWaveProperties props;
     private final Clock clock;
+    private final StatusVisibility visibility;
+    private final TransferService transfers;
 
     public StatusService(StatusRepositories.Posts posts, StatusRepositories.Audiences audiences, StatusRepositories.Views views,
                          ContactRepository contacts, RelationshipQuery relationships, DeviceRepository devices, RateLimiter rateLimiter,
-                         AuditService audit, ApplicationEventPublisher events, ExiWaveProperties props, Clock clock) {
+                         AuditService audit, ApplicationEventPublisher events, ExiWaveProperties props, Clock clock,
+                         StatusVisibility visibility, TransferService transfers) {
+        this.visibility = visibility;
+        this.transfers = transfers;
         this.posts = posts;
         this.audiences = audiences;
         this.views = views;
@@ -60,9 +71,15 @@ public class StatusService implements AccountDataEraser {
 
     public record CreateStatus(@NotBlank @Size(max = 32) @Pattern(regexp = "[a-z0-9-]+") String contentType, @NotBlank String ciphertext,
                                @NotNull @Pattern(regexp = "CONTACTS|SELECTED|CONTACTS_EXCEPT") String audience,
-                               @Size(max = 500) List<UUID> audienceUserIds, @Min(60) @Max(86400) Integer ttlSeconds) {}
-    public record StatusItem(UUID id, UUID authorId, String contentType, String ciphertext, Instant createdAt, Instant expiresAt, boolean viewed) {}
-    public record OwnStatus(UUID id, String contentType, String audience, Instant createdAt, Instant expiresAt, int viewCount, List<UUID> viewers) {}
+                               @Size(max = 500) List<UUID> audienceUserIds, @Min(60) @Max(86400) Integer ttlSeconds, UUID mediaTransferId) {
+        /** Text-only status (the original shape). */
+        public CreateStatus(String contentType, String ciphertext, String audience, List<UUID> audienceUserIds, Integer ttlSeconds) {
+            this(contentType, ciphertext, audience, audienceUserIds, ttlSeconds, null);
+        }
+    }
+    public record StatusItem(UUID id, UUID authorId, String contentType, String ciphertext, Instant createdAt, Instant expiresAt, boolean viewed, UUID mediaTransferId) {}
+    /** The author's view: includes the ciphertext so the author's own devices can render their status (it is their own content). */
+    public record OwnStatus(UUID id, String contentType, String ciphertext, String audience, Instant createdAt, Instant expiresAt, int viewCount, List<UUID> viewers, UUID mediaTransferId) {}
 
     @Transactional
     public OwnStatus create(AuthenticatedUser me, CreateStatus req) {
@@ -73,7 +90,13 @@ public class StatusService implements AccountDataEraser {
         Instant now = clock.instant();
         Duration ttl = req.ttlSeconds() == null ? props.status().ttl() : Duration.ofSeconds(req.ttlSeconds());
         if (ttl.compareTo(props.status().ttl()) > 0) ttl = props.status().ttl();
-        StatusPost p = posts.save(new StatusPost(me.userId(), req.contentType(), body, req.audience(), now, now.plus(ttl)));
+        StatusPost draft = new StatusPost(me.userId(), req.contentType(), body, req.audience(), now, now.plus(ttl));
+        if (req.mediaTransferId() != null) {
+            // Validates ownership/state and aligns the relay blob's lifetime with this status (rolls back the post if it fails).
+            transfers.pinToStatus(me.userId(), req.mediaTransferId(), draft.getId(), draft.getExpiresAt());
+            draft.attachMedia(req.mediaTransferId());
+        }
+        StatusPost p = posts.save(draft);
         List<UUID> list = req.audienceUserIds() == null ? List.of() : req.audienceUserIds();
         if (!"CONTACTS".equals(req.audience())) {
             if (list.isEmpty() && "SELECTED".equals(req.audience())) throw ApiException.badRequest("Select at least one person.");
@@ -102,16 +125,7 @@ public class StatusService implements AccountDataEraser {
         return base.stream().filter(u -> !blocked.contains(u)).toList();
     }
 
-    boolean canView(StatusPost p, UUID viewer) {
-        if (p.getAuthorId().equals(viewer)) return true;
-        if (!relationships.isContact(p.getAuthorId(), viewer)) return false;
-        if (relationships.isBlockedEitherDirection(p.getAuthorId(), viewer)) return false;
-        return switch (p.getAudience()) {
-            case "SELECTED" -> audiences.existsByStatusIdAndUserId(p.getId(), viewer);
-            case "CONTACTS_EXCEPT" -> !audiences.existsByStatusIdAndUserId(p.getId(), viewer);
-            default -> true;
-        };
-    }
+    boolean canView(StatusPost p, UUID viewer) { return visibility.canView(p, viewer); }
 
     @Transactional(readOnly = true)
     public List<OwnStatus> mine(AuthenticatedUser me) {
@@ -129,7 +143,7 @@ public class StatusService implements AccountDataEraser {
         for (StatusPost p : posts.activeByAuthors(myContacts, now, PageRequest.of(0, Math.min(Math.max(limit, 1), 200) * 2))) {
             if (!canView(p, me.userId())) continue;
             out.add(new StatusItem(p.getId(), p.getAuthorId(), p.getContentType(), Base64.getEncoder().encodeToString(p.getCiphertext()),
-                    p.getCreatedAt(), p.getExpiresAt(), views.existsById(new StatusView.Key(p.getId(), me.userId()))));
+                    p.getCreatedAt(), p.getExpiresAt(), views.existsById(new StatusView.Key(p.getId(), me.userId())), p.getMediaTransferId()));
             if (out.size() >= limit) break;
         }
         return out;
@@ -143,7 +157,7 @@ public class StatusService implements AccountDataEraser {
             views.save(new StatusView(statusId, me.userId(), clock.instant()));
         }
         return new StatusItem(p.getId(), p.getAuthorId(), p.getContentType(), Base64.getEncoder().encodeToString(p.getCiphertext()),
-                p.getCreatedAt(), p.getExpiresAt(), true);
+                p.getCreatedAt(), p.getExpiresAt(), true, p.getMediaTransferId());
     }
 
     @Transactional
@@ -152,18 +166,22 @@ public class StatusService implements AccountDataEraser {
         if (!p.getAuthorId().equals(me.userId())) throw ApiException.notFound("Status");
         p.delete(clock.instant());
         posts.save(p);
+        if (p.getMediaTransferId() != null) transfers.releaseStatusMedia(List.of(p.getId()));   // free the photo/video right away
+        audit.success(me.userId(), me.deviceId(), "STATUS_DELETED", "status", p.getId().toString());
     }
 
     @Transactional
     public int expire(int batch) {
         List<UUID> ids = posts.expiredIds(clock.instant(), PageRequest.of(0, batch));
-        return ids.isEmpty() ? 0 : posts.deleteByIds(ids);
+        if (ids.isEmpty()) return 0;
+        transfers.releaseStatusMedia(ids);   // the transfer job would catch these too (same expiry); be explicit so blobs never outlive posts
+        return posts.deleteByIds(ids);
     }
 
     private OwnStatus own(StatusPost p) {
         List<StatusView> v = views.findByStatusId(p.getId());
-        return new OwnStatus(p.getId(), p.getContentType(), p.getAudience(), p.getCreatedAt(), p.getExpiresAt(), v.size(),
-                v.stream().map(StatusView::getViewerId).toList());
+        return new OwnStatus(p.getId(), p.getContentType(), Base64.getEncoder().encodeToString(p.getCiphertext()), p.getAudience(), p.getCreatedAt(), p.getExpiresAt(), v.size(),
+                v.stream().map(StatusView::getViewerId).toList(), p.getMediaTransferId());
     }
 
     @Override
@@ -172,7 +190,7 @@ public class StatusService implements AccountDataEraser {
     @Override
     public void eraseUserData(UUID userId) {
         List<UUID> ids = posts.idsByAuthor(userId);
-        if (!ids.isEmpty()) posts.deleteByIds(ids);
+        if (!ids.isEmpty()) { transfers.releaseStatusMedia(ids); posts.deleteByIds(ids); }
         views.deleteByViewer(userId);
     }
 }

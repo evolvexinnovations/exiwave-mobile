@@ -33,12 +33,14 @@ public class MemoryService implements AccountDataEraser, AccountDataExporter {
 
     private final MemoryRepositories.Settings settings;
     private final MemoryRepositories.Entries entries;
+    private final MemoryRepositories.Turns turns;
     private final AuditService audit;
     private final Clock clock;
 
-    public MemoryService(MemoryRepositories.Settings settings, MemoryRepositories.Entries entries, AuditService audit, Clock clock) {
+    public MemoryService(MemoryRepositories.Settings settings, MemoryRepositories.Entries entries, MemoryRepositories.Turns turns, AuditService audit, Clock clock) {
         this.settings = settings;
         this.entries = entries;
+        this.turns = turns;
         this.audit = audit;
         this.clock = clock;
     }
@@ -59,7 +61,7 @@ public class MemoryService implements AccountDataEraser, AccountDataExporter {
         MemoryEntities.Setting s = settings.findById(me.userId()).orElseGet(() -> new MemoryEntities.Setting(me.userId(), now));
         s.set(enabled, now);
         settings.save(s);
-        if (!enabled) entries.deleteByUserId(me.userId());
+        if (!enabled) { entries.deleteByUserId(me.userId()); turns.deleteByUserId(me.userId()); }   // off = forget, including conversation history
         audit.success(me.userId(), me.deviceId(), enabled ? "MEMORY_ENABLED" : "MEMORY_DISABLED", "memory", me.userId().toString());
         return setting(me);
     }
@@ -106,8 +108,19 @@ public class MemoryService implements AccountDataEraser, AccountDataExporter {
     @Override
     public String domain() { return "memory"; }
 
+    /** For Exi's search_memory tool: entries whose text contains any of the query words (blank query = everything, newest first). */
+    @Transactional(readOnly = true)
+    public List<EntryView> search(UUID userId, String query, int limit) {
+        if (!isEnabled(userId)) return List.of();
+        List<String> words = query == null ? List.of() : java.util.Arrays.stream(query.toLowerCase(java.util.Locale.ROOT).split("\\W+")).filter(w -> w.length() > 2).toList();
+        return entries.findByUserIdOrderByCreatedAtDesc(userId).stream()
+                .filter(e -> words.isEmpty() || words.stream().anyMatch(w -> e.getContent().toLowerCase(java.util.Locale.ROOT).contains(w)))
+                .limit(Math.min(limit, 50)).map(MemoryService::view).toList();
+    }
+
     @Override
     public void eraseUserData(UUID userId) {
+        turns.deleteByUserId(userId);
         entries.deleteByUserId(userId);
         settings.deleteById(userId);
     }

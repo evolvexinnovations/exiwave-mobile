@@ -1,0 +1,268 @@
+package com.exiwave.status;
+
+import com.exiwave.common.audit.AuditService;
+import com.exiwave.common.config.ExiWaveProperties;
+import com.exiwave.common.error.ApiException;
+import com.exiwave.common.ratelimit.RateLimiter;
+import com.exiwave.common.security.AuthenticatedUser;
+import com.exiwave.contacts.Contact;
+import com.exiwave.contacts.ContactRepository;
+import com.exiwave.contacts.RelationshipQuery;
+import com.exiwave.identity.DeviceRepository;
+import com.exiwave.transfer.TransferService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.domain.PageImpl;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.Base64;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.*;
+
+/**
+ * Unit coverage for status rules, in particular the media additions: a status may pin one uploaded
+ * STATUS transfer whose lifetime then follows the status (24 h) and which is freed on delete / expiry;
+ * visibility (audience, contacts, blocks) is decided in one place and reused by the relay.
+ */
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+class StatusServiceTest {
+    @Mock StatusRepositories.Posts posts;
+    @Mock StatusRepositories.Audiences audiences;
+    @Mock StatusRepositories.Views views;
+    @Mock ContactRepository contacts;
+    @Mock RelationshipQuery relationships;
+    @Mock DeviceRepository devices;
+    @Mock RateLimiter rateLimiter;
+    @Mock AuditService audit;
+    @Mock ApplicationEventPublisher events;
+    @Mock ExiWaveProperties props;
+    @Mock TransferService transfers;
+
+    private final Clock clock = Clock.fixed(Instant.parse("2026-10-25T09:00:00Z"), ZoneOffset.UTC);
+    private final UUID me = UUID.randomUUID();
+    private final UUID friend = UUID.randomUUID();
+    private final UUID stranger = UUID.randomUUID();
+    private final AuthenticatedUser principal = new AuthenticatedUser(me, UUID.randomUUID(), UUID.randomUUID());
+    private StatusService service;
+    private StatusVisibility visibility;
+
+    private static final String CT = Base64.getEncoder().encodeToString("{\"text\":\"hi\"}".getBytes());
+
+    @BeforeEach
+    void setUp() {
+        when(props.status()).thenReturn(new ExiWaveProperties.Status(Duration.ofHours(24), 1024 * 1024));
+        when(posts.save(any(StatusPost.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(contacts.findByOwnerIdOrderByCreatedAtDesc(eq(me), any())).thenReturn(new PageImpl<>(List.of(new Contact(me, friend, null, clock.instant()))));
+        when(relationships.blockedEitherDirectionAmong(any(), anyList())).thenReturn(Set.of());
+        when(relationships.isContact(me, friend)).thenReturn(true);
+        when(devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(any())).thenReturn(List.of());
+        when(views.findByStatusId(any())).thenReturn(List.of());
+        visibility = new StatusVisibility(posts, audiences, relationships, clock);
+        service = new StatusService(posts, audiences, views, contacts, relationships, devices, rateLimiter, audit, events, props, clock, visibility, transfers);
+    }
+
+    private StatusService.CreateStatus textReq() {
+        return new StatusService.CreateStatus("text", CT, "CONTACTS", null, null);
+    }
+
+    private StatusService.CreateStatus mediaReq(UUID transferId) {
+        return new StatusService.CreateStatus("image", CT, "CONTACTS", null, null, transferId);
+    }
+
+    // ---- create ----
+
+    @Test
+    void create_text_doesNotTouchTransfers_expiresIn24h() {
+        var own = service.create(principal, textReq());
+        assertThat(own.mediaTransferId()).isNull();
+        assertThat(own.expiresAt()).isEqualTo(clock.instant().plus(Duration.ofHours(24)));
+        assertThat(own.ciphertext()).isEqualTo(CT);
+        verifyNoInteractions(transfers);
+    }
+
+    @Test
+    void create_withMedia_pinsTransferToStatusExpiry_andStoresReference() {
+        UUID transferId = UUID.randomUUID();
+        var own = service.create(principal, mediaReq(transferId));
+        assertThat(own.mediaTransferId()).isEqualTo(transferId);
+        ArgumentCaptor<Instant> exp = ArgumentCaptor.forClass(Instant.class);
+        verify(transfers).pinToStatus(eq(me), eq(transferId), eq(own.id()), exp.capture());
+        assertThat(exp.getValue()).isEqualTo(own.expiresAt());
+        ArgumentCaptor<StatusPost> saved = ArgumentCaptor.forClass(StatusPost.class);
+        verify(posts).save(saved.capture());
+        assertThat(saved.getValue().getMediaTransferId()).isEqualTo(transferId);
+    }
+
+    @Test
+    void create_withMedia_capsTtlAtConfiguredMax_andPinsToThatExpiry() {
+        UUID transferId = UUID.randomUUID();
+        var req = new StatusService.CreateStatus("video", CT, "CONTACTS", null, 86400, transferId); // asks for the max; cannot exceed 24 h
+        var own = service.create(principal, req);
+        assertThat(own.expiresAt()).isEqualTo(clock.instant().plus(Duration.ofHours(24)));
+        verify(transfers).pinToStatus(eq(me), eq(transferId), any(), eq(own.expiresAt()));
+    }
+
+    @Test
+    void create_withMedia_whenPinRejected_doesNotSavePost() {
+        UUID transferId = UUID.randomUUID();
+        doThrow(ApiException.badRequest("Media upload not found.")).when(transfers).pinToStatus(any(), any(), any(), any());
+        assertThatThrownBy(() -> service.create(principal, mediaReq(transferId))).isInstanceOf(ApiException.class);
+        verify(posts, never()).save(any());
+    }
+
+    @Test
+    void create_rejectsNonBase64_andOversizePayload() {
+        assertThatThrownBy(() -> service.create(principal, new StatusService.CreateStatus("text", "***not base64***", "CONTACTS", null, null)))
+                .isInstanceOf(ApiException.class);
+        String big = Base64.getEncoder().encodeToString(new byte[1024 * 1024 + 1]);
+        assertThatThrownBy(() -> service.create(principal, new StatusService.CreateStatus("text", big, "CONTACTS", null, null)))
+                .isInstanceOf(ApiException.class);
+        verifyNoInteractions(transfers);
+    }
+
+    @Test
+    void create_selectedAudience_requiresAtLeastOnePerson() {
+        assertThatThrownBy(() -> service.create(principal, new StatusService.CreateStatus("text", CT, "SELECTED", List.of(), null)))
+                .isInstanceOf(ApiException.class);
+    }
+
+    // ---- delete / expire free the media ----
+
+    @Test
+    void delete_ownMediaStatus_releasesTransferImmediately() {
+        StatusPost p = new StatusPost(me, "image", new byte[]{1}, "CONTACTS", clock.instant(), clock.instant().plus(Duration.ofHours(24)));
+        p.attachMedia(UUID.randomUUID());
+        when(posts.findById(p.getId())).thenReturn(Optional.of(p));
+        service.delete(principal, p.getId());
+        assertThat(p.isVisible(clock.instant())).isFalse();
+        verify(transfers).releaseStatusMedia(List.of(p.getId()));
+    }
+
+    @Test
+    void delete_textStatus_doesNotCallTransfers() {
+        StatusPost p = new StatusPost(me, "text", new byte[]{1}, "CONTACTS", clock.instant(), clock.instant().plus(Duration.ofHours(24)));
+        when(posts.findById(p.getId())).thenReturn(Optional.of(p));
+        service.delete(principal, p.getId());
+        verify(transfers, never()).releaseStatusMedia(any());
+    }
+
+    @Test
+    void delete_someoneElsesStatus_isNotFound_andKeepsMedia() {
+        StatusPost p = new StatusPost(friend, "image", new byte[]{1}, "CONTACTS", clock.instant(), clock.instant().plus(Duration.ofHours(24)));
+        p.attachMedia(UUID.randomUUID());
+        when(posts.findById(p.getId())).thenReturn(Optional.of(p));
+        assertThatThrownBy(() -> service.delete(principal, p.getId())).isInstanceOf(ApiException.class);
+        verify(transfers, never()).releaseStatusMedia(any());
+    }
+
+    @Test
+    void expire_releasesMediaBeforeDeletingPosts() {
+        List<UUID> ids = List.of(UUID.randomUUID(), UUID.randomUUID());
+        when(posts.expiredIds(eq(clock.instant()), any())).thenReturn(ids);
+        when(posts.deleteByIds(ids)).thenReturn(2);
+        assertThat(service.expire(100)).isEqualTo(2);
+        var order = inOrder(transfers, posts);
+        order.verify(transfers).releaseStatusMedia(ids);
+        order.verify(posts).deleteByIds(ids);
+    }
+
+    @Test
+    void expire_nothingToDo_skipsTransfers() {
+        when(posts.expiredIds(any(), any())).thenReturn(List.of());
+        assertThat(service.expire(100)).isZero();
+        verifyNoInteractions(transfers);
+    }
+
+    // ---- visibility (shared with the relay for media downloads) ----
+
+    @Test
+    void visibility_authorAlways_contactsByRule_strangersNever() {
+        StatusPost p = new StatusPost(me, "image", new byte[]{1}, "CONTACTS", clock.instant(), clock.instant().plus(Duration.ofHours(24)));
+        when(posts.findById(p.getId())).thenReturn(Optional.of(p));
+        assertThat(visibility.canViewStatus(p.getId(), me)).isTrue();
+        assertThat(visibility.canViewStatus(p.getId(), friend)).isTrue();
+        assertThat(visibility.canViewStatus(p.getId(), stranger)).isFalse();
+    }
+
+    @Test
+    void visibility_blockedContact_cannotSeeOrDownload() {
+        StatusPost p = new StatusPost(me, "image", new byte[]{1}, "CONTACTS", clock.instant(), clock.instant().plus(Duration.ofHours(24)));
+        when(posts.findById(p.getId())).thenReturn(Optional.of(p));
+        when(relationships.isBlockedEitherDirection(me, friend)).thenReturn(true);
+        assertThat(visibility.canViewStatus(p.getId(), friend)).isFalse();
+    }
+
+    @Test
+    void visibility_selectedAndExceptListsAreHonoured() {
+        StatusPost sel = new StatusPost(me, "image", new byte[]{1}, "SELECTED", clock.instant(), clock.instant().plus(Duration.ofHours(24)));
+        StatusPost exc = new StatusPost(me, "image", new byte[]{1}, "CONTACTS_EXCEPT", clock.instant(), clock.instant().plus(Duration.ofHours(24)));
+        when(posts.findById(sel.getId())).thenReturn(Optional.of(sel));
+        when(posts.findById(exc.getId())).thenReturn(Optional.of(exc));
+        when(audiences.existsByStatusIdAndUserId(sel.getId(), friend)).thenReturn(false);
+        when(audiences.existsByStatusIdAndUserId(exc.getId(), friend)).thenReturn(true);
+        assertThat(visibility.canViewStatus(sel.getId(), friend)).isFalse();
+        assertThat(visibility.canViewStatus(exc.getId(), friend)).isFalse();
+        when(audiences.existsByStatusIdAndUserId(sel.getId(), friend)).thenReturn(true);
+        when(audiences.existsByStatusIdAndUserId(exc.getId(), friend)).thenReturn(false);
+        assertThat(visibility.canViewStatus(sel.getId(), friend)).isTrue();
+        assertThat(visibility.canViewStatus(exc.getId(), friend)).isTrue();
+    }
+
+    @Test
+    void visibility_deletedOrExpiredStatus_blocksMediaDownloadEvenForAuthor() {
+        StatusPost expired = new StatusPost(me, "image", new byte[]{1}, "CONTACTS", clock.instant().minus(Duration.ofDays(2)), clock.instant().minus(Duration.ofHours(1)));
+        StatusPost deleted = new StatusPost(me, "image", new byte[]{1}, "CONTACTS", clock.instant(), clock.instant().plus(Duration.ofHours(24)));
+        deleted.delete(clock.instant());
+        when(posts.findById(expired.getId())).thenReturn(Optional.of(expired));
+        when(posts.findById(deleted.getId())).thenReturn(Optional.of(deleted));
+        assertThat(visibility.canViewStatus(expired.getId(), me)).isFalse();
+        assertThat(visibility.canViewStatus(deleted.getId(), friend)).isFalse();
+        assertThat(visibility.canViewStatus(UUID.randomUUID(), me)).isFalse();
+    }
+
+    // ---- feed / view carry the media reference ----
+
+    @Test
+    void feed_includesMediaTransferId_andSkipsInvisible() {
+        StatusPost visible = new StatusPost(friend, "image", new byte[]{1}, "CONTACTS", clock.instant(), clock.instant().plus(Duration.ofHours(24)));
+        visible.attachMedia(UUID.randomUUID());
+        StatusPost hidden = new StatusPost(friend, "text", new byte[]{1}, "SELECTED", clock.instant(), clock.instant().plus(Duration.ofHours(24)));
+        when(relationships.isContact(friend, me)).thenReturn(true);
+        when(audiences.existsByStatusIdAndUserId(hidden.getId(), me)).thenReturn(false);
+        when(posts.activeByAuthors(anyList(), any(), any())).thenReturn(List.of(visible, hidden));
+        var feed = service.feed(principal, 50);
+        assertThat(feed).hasSize(1);
+        assertThat(feed.get(0).mediaTransferId()).isEqualTo(visible.getMediaTransferId());
+        assertThat(feed.get(0).viewed()).isFalse();
+    }
+
+    @Test
+    void view_recordsViewOnce_forNonAuthors() {
+        StatusPost p = new StatusPost(friend, "image", new byte[]{1}, "CONTACTS", clock.instant(), clock.instant().plus(Duration.ofHours(24)));
+        when(relationships.isContact(friend, me)).thenReturn(true);
+        when(posts.findById(p.getId())).thenReturn(Optional.of(p));
+        when(views.existsById(any())).thenReturn(false);
+        service.view(principal, p.getId());
+        verify(views).save(any(StatusView.class));
+    }
+}
