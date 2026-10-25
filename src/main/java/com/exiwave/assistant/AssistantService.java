@@ -142,8 +142,12 @@ public class AssistantService implements AccountDataEraser {
                                 req.history() == null ? List.of() : req.history().stream().map(t -> new AssistantAnswerer.Turn(t.role(), t.content())).toList(),
                                 req.chats()))
                         .map(ans -> Result.of(Status.DONE, "chat.answer", ans, Map.of()))
-                        .orElseGet(() -> Result.of(Status.UNSUPPORTED, null,
-                                "I can call a contact, add items to your shopping list, set reminders, or search YouTube and Spotify.", Map.of()));
+                        .orElseGet(() -> Result.of(Status.UNSUPPORTED, null, answerer.enabled()
+                                // Provider configured but the call failed (key/model/quota/network) — say so instead of pretending.
+                                ? "I couldn't reach my brain just now. Please try again in a moment — if it keeps happening, the server's AI settings need a look."
+                                // No provider configured on this server at all.
+                                : "My AI answers are switched off on this server. I can still call a contact, add items to your shopping list, set reminders, or search YouTube and Spotify.",
+                                Map.of("aiEnabled", String.valueOf(answerer.enabled()))));
             };
         } catch (ApiException e) {
             metrics.counter("exiwave.assistant.failed", "code", e.code().name()).increment();

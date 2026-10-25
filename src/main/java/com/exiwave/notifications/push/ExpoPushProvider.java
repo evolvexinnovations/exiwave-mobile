@@ -119,7 +119,7 @@ public class ExpoPushProvider implements PushProvider {
     static final String CH_PERSONAL = "messages-v2";
     static final String CH_GROUP = "groups-v2";
     static final String CH_COMMUNITY = "communities-v2";
-    static final String CH_CALLS = "calls";
+    static final String CH_CALLS = "calls-v2";
     static final String CH_DEFAULT = "default";
 
     static String channel(String type, Map<String, String> data) {

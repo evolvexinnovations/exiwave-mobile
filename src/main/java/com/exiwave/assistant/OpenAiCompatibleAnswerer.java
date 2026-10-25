@@ -98,8 +98,14 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
             String content = res == null ? null : res.path("choices").path(0).path("message").path("content").asText(null);
             if (content == null || content.isBlank()) return Optional.empty();
             return Optional.of(content.trim());
+        } catch (org.springframework.web.client.RestClientResponseException e) {
+            // 401 = bad/missing key, 404 = wrong model name or base URL, 429 = quota. Body is the provider's explanation.
+            String body = e.getResponseBodyAsString();
+            log.warn("exi answer failed: HTTP {} model={} body={}", e.getStatusCode().value(), model,
+                    body.length() > 300 ? body.substring(0, 300) : body);
+            return Optional.empty();
         } catch (Exception e) {
-            log.warn("exi answer failed ({}); returning no answer", e.getClass().getSimpleName());
+            log.warn("exi answer failed ({}: {}); returning no answer", e.getClass().getSimpleName(), e.getMessage());
             return Optional.empty();
         }
     }

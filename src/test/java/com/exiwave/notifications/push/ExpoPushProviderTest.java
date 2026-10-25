@@ -15,7 +15,7 @@ class ExpoPushProviderTest {
         assertThat(ExpoPushProvider.channel("message.new", group)).isEqualTo("groups-v2");
         assertThat(ExpoPushProvider.channel("group.invite", Map.of())).isEqualTo("groups-v2");
         assertThat(ExpoPushProvider.channel("circle.invite", Map.of())).isEqualTo("communities-v2");
-        assertThat(ExpoPushProvider.channel("call.incoming", Map.of())).isEqualTo("calls");
+        assertThat(ExpoPushProvider.channel("call.incoming", Map.of())).isEqualTo("calls-v2");
         assertThat(ExpoPushProvider.sound("message.new", direct)).isEqualTo("personal.wav");
         assertThat(ExpoPushProvider.sound("message.new", group)).isEqualTo("group.wav");
         assertThat(ExpoPushProvider.sound("circle.invite", Map.of())).isEqualTo("community.wav");
