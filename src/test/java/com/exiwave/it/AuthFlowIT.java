@@ -53,7 +53,7 @@ class AuthFlowIT extends AbstractIT {
     @Test
     void logoutRevokesSession_andRevokedDeviceCannotAct() throws Exception {
         Session s = signUp();
-        Session second = signIn(s.phone(), null);           // second device, same account
+        Session second = signIn(s.phone(), null, "WEB");    // second device (linked web), same account — a 2nd phone would replace the 1st
         assertThat(second.userId()).isEqualTo(s.userId());
         assertThat(second.deviceId()).isNotEqualTo(s.deviceId());
         JsonNode devices = data(getAs("/api/v1/devices", s).andExpect(status(200)).andReturn());

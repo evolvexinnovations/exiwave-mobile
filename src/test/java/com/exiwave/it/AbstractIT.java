@@ -77,13 +77,16 @@ public abstract class AbstractIT {
         return signIn(phone, null);
     }
 
-    protected Session signIn(String phone, UUID deviceId) throws Exception {
+    protected Session signIn(String phone, UUID deviceId) throws Exception { return signIn(phone, deviceId, "ANDROID"); }
+
+    /** Strict single-device: one phone + one WEB device per account, so a "second device" in tests must be WEB. */
+    protected Session signIn(String phone, UUID deviceId, String platform) throws Exception {
         // Each sign-in comes from its own client address so the per-IP OTP limits (shared Redis) don't collide across tests.
         String ip = "10." + (PHONE.get() % 200 + 1) + "." + ((PHONE.get() / 200) % 250 + 1) + "." + (int) (Math.random() * 250 + 1);
         mvc.perform(post("/api/v1/auth/otp/request").with(r -> { r.setRemoteAddr(ip); return r; })
                 .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(Map.of("phoneNumber", phone)))).andExpect(status(200));
         Map<String, Object> body = new java.util.HashMap<>(Map.of("phoneNumber", phone, "code", "123456",
-                "device", Map.of("name", "Pixel", "platform", "ANDROID", "appVersion", "1.0.0")));
+                "device", Map.of("name", "WEB".equals(platform) ? "Chrome" : "Pixel", "platform", platform, "appVersion", "1.0.0")));
         if (deviceId != null) body.put("deviceId", deviceId.toString());
         JsonNode d = data(mvc.perform(post("/api/v1/auth/otp/verify").with(r -> { r.setRemoteAddr(ip); return r; })
                 .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(body))).andExpect(status(200)).andReturn());
