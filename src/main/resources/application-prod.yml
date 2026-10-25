@@ -10,6 +10,10 @@ management:
   endpoint:
     health:
       show-details: never
+  # No OpenTelemetry collector runs beside the task; exporting to localhost:4318 only fills the logs
+  # with connection errors. Set OTEL_EXPORTER_OTLP_TRACES_ENDPOINT + EXIWAVE_TRACING=true to enable.
+  tracing:
+    enabled: ${EXIWAVE_TRACING:false}
 logging:
   structured:
     format:

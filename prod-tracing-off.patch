@@ -1,0 +1,30 @@
+From 11a8eb28cf5a715da4f5f2eab84cc3c01ac3416f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 25 Oct 2026 13:18:18 +0000
+Subject: [PATCH] prod: tracing export off by default (no collector beside the
+ task)
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Npmty7SzxAM4HoujHtVNyS
+---
+ src/main/resources/application-prod.yml | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/src/main/resources/application-prod.yml b/src/main/resources/application-prod.yml
+index 94192b1..a2000c6 100644
+--- a/src/main/resources/application-prod.yml
++++ b/src/main/resources/application-prod.yml
+@@ -10,6 +10,10 @@ management:
+   endpoint:
+     health:
+       show-details: never
++  # No OpenTelemetry collector runs beside the task; exporting to localhost:4318 only fills the logs
++  # with connection errors. Set OTEL_EXPORTER_OTLP_TRACES_ENDPOINT + EXIWAVE_TRACING=true to enable.
++  tracing:
++    enabled: ${EXIWAVE_TRACING:false}
+ logging:
+   structured:
+     format:
+-- 
+2.43.0
+
