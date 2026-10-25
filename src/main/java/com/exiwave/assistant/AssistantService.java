@@ -116,6 +116,8 @@ public class AssistantService implements AccountDataEraser {
         static Result of(Status s, String action, String message, Map<String, Object> data) { return new Result(s, action, message, data, null); }
     }
 
+    public AssistantAnswerer.Status status() { return answerer.status(); }
+
     @Transactional
     public Result handle(AuthenticatedUser me, Request req) {
         rateLimiter.check("exi:" + me.userId(), 60, Duration.ofMinutes(1));

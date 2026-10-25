@@ -77,6 +77,10 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
 
     private final RestClient client;
     private final String model;
+    private volatile java.time.Instant lastOkAt, lastErrorAt;
+    private volatile String lastError;
+
+    @Override public Status status() { return new Status(true, model, lastOkAt, lastErrorAt, lastError); }
 
     public OpenAiCompatibleAnswerer(ExiWaveProperties props, ObjectMapper mapper) {
         var f = new org.springframework.http.client.SimpleClientHttpRequestFactory();
@@ -96,17 +100,23 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
             JsonNode res = client.post().uri("/chat/completions").contentType(MediaType.APPLICATION_JSON).body(body)
                     .retrieve().body(JsonNode.class);
             String content = res == null ? null : res.path("choices").path(0).path("message").path("content").asText(null);
-            if (content == null || content.isBlank()) return Optional.empty();
+            if (content == null || content.isBlank()) { note("empty answer from provider"); return Optional.empty(); }
+            lastOkAt = java.time.Instant.now();
             return Optional.of(content.trim());
         } catch (org.springframework.web.client.RestClientResponseException e) {
             // 401 = bad/missing key, 404 = wrong model name or base URL, 429 = quota. Body is the provider's explanation.
             String body = e.getResponseBodyAsString();
-            log.warn("exi answer failed: HTTP {} model={} body={}", e.getStatusCode().value(), model,
-                    body.length() > 300 ? body.substring(0, 300) : body);
+            String why = "HTTP " + e.getStatusCode().value() + " from provider (model " + model + "): " + (body.length() > 300 ? body.substring(0, 300) : body);
+            log.warn("exi answer failed: {}", why);
+            note(why);
             return Optional.empty();
         } catch (Exception e) {
-            log.warn("exi answer failed ({}: {}); returning no answer", e.getClass().getSimpleName(), e.getMessage());
+            String why = e.getClass().getSimpleName() + ": " + e.getMessage();
+            log.warn("exi answer failed ({}); returning no answer", why);
+            note(why);
             return Optional.empty();
         }
     }
+
+    private void note(String why) { lastError = why; lastErrorAt = java.time.Instant.now(); }
 }

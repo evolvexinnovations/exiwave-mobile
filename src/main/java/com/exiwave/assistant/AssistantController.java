@@ -29,6 +29,12 @@ public class AssistantController {
         return ApiResponse.ok(assistant.translate(me, req));
     }
 
+    /** Exi diagnostics (any signed-in user; no secrets): provider on/off, model, last success / last error. */
+    @org.springframework.web.bind.annotation.GetMapping("/status")
+    public ApiResponse<com.exiwave.assistant.AssistantAnswerer.Status> status() {
+        return ApiResponse.ok(assistant.status());
+    }
+
     @PostMapping("/confirm/{confirmationId}")
     public ApiResponse<AssistantService.Result> confirm(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID confirmationId) {
         return ApiResponse.ok(assistant.confirm(me, confirmationId));

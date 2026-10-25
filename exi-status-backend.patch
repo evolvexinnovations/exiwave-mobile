@@ -1,0 +1,104 @@
+From d904e411b6b5c3f06d6115ea5ae98804f14c7e31 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 25 Oct 2026 16:39:11 +0000
+Subject: [PATCH] Exi: GET /assistant/status diagnostics (provider, model, last
+ error)
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Npmty7SzxAM4HoujHtVNyS
+---
+ .../exiwave/assistant/AssistantAnswerer.java   |  4 ++++
+ .../exiwave/assistant/AssistantController.java |  6 ++++++
+ .../exiwave/assistant/AssistantService.java    |  2 ++
+ .../assistant/OpenAiCompatibleAnswerer.java    | 18 ++++++++++++++----
+ 4 files changed, 26 insertions(+), 4 deletions(-)
+
+diff --git a/src/main/java/com/exiwave/assistant/AssistantAnswerer.java b/src/main/java/com/exiwave/assistant/AssistantAnswerer.java
+index 831478a..91d3bd3 100644
+--- a/src/main/java/com/exiwave/assistant/AssistantAnswerer.java
++++ b/src/main/java/com/exiwave/assistant/AssistantAnswerer.java
+@@ -35,4 +35,8 @@ public interface AssistantAnswerer {
+ 
+     /** Whether a real AI provider is wired (so the UI/telemetry can tell Q&A from the rules fallback). */
+     default boolean enabled() { return true; }
++
++    /** Diagnostics for Settings → Exi: is a provider configured, which model, what went wrong last time. */
++    record Status(boolean enabled, String model, java.time.Instant lastOkAt, java.time.Instant lastErrorAt, String lastError) {}
++    default Status status() { return new Status(enabled(), null, null, null, null); }
+ }
+diff --git a/src/main/java/com/exiwave/assistant/AssistantController.java b/src/main/java/com/exiwave/assistant/AssistantController.java
+index f34ed0d..2f65291 100644
+--- a/src/main/java/com/exiwave/assistant/AssistantController.java
++++ b/src/main/java/com/exiwave/assistant/AssistantController.java
+@@ -29,6 +29,12 @@ public class AssistantController {
+         return ApiResponse.ok(assistant.translate(me, req));
+     }
+ 
++    /** Exi diagnostics (any signed-in user; no secrets): provider on/off, model, last success / last error. */
++    @org.springframework.web.bind.annotation.GetMapping("/status")
++    public ApiResponse<com.exiwave.assistant.AssistantAnswerer.Status> status() {
++        return ApiResponse.ok(assistant.status());
++    }
++
+     @PostMapping("/confirm/{confirmationId}")
+     public ApiResponse<AssistantService.Result> confirm(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID confirmationId) {
+         return ApiResponse.ok(assistant.confirm(me, confirmationId));
+diff --git a/src/main/java/com/exiwave/assistant/AssistantService.java b/src/main/java/com/exiwave/assistant/AssistantService.java
+index 51402fb..66a47f4 100644
+--- a/src/main/java/com/exiwave/assistant/AssistantService.java
++++ b/src/main/java/com/exiwave/assistant/AssistantService.java
+@@ -116,6 +116,8 @@ public class AssistantService implements AccountDataEraser {
+         static Result of(Status s, String action, String message, Map<String, Object> data) { return new Result(s, action, message, data, null); }
+     }
+ 
++    public AssistantAnswerer.Status status() { return answerer.status(); }
++
+     @Transactional
+     public Result handle(AuthenticatedUser me, Request req) {
+         rateLimiter.check("exi:" + me.userId(), 60, Duration.ofMinutes(1));
+diff --git a/src/main/java/com/exiwave/assistant/OpenAiCompatibleAnswerer.java b/src/main/java/com/exiwave/assistant/OpenAiCompatibleAnswerer.java
+index fe62866..fa8d526 100644
+--- a/src/main/java/com/exiwave/assistant/OpenAiCompatibleAnswerer.java
++++ b/src/main/java/com/exiwave/assistant/OpenAiCompatibleAnswerer.java
+@@ -77,6 +77,10 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
+ 
+     private final RestClient client;
+     private final String model;
++    private volatile java.time.Instant lastOkAt, lastErrorAt;
++    private volatile String lastError;
++
++    @Override public Status status() { return new Status(true, model, lastOkAt, lastErrorAt, lastError); }
+ 
+     public OpenAiCompatibleAnswerer(ExiWaveProperties props, ObjectMapper mapper) {
+         var f = new org.springframework.http.client.SimpleClientHttpRequestFactory();
+@@ -96,17 +100,23 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
+             JsonNode res = client.post().uri("/chat/completions").contentType(MediaType.APPLICATION_JSON).body(body)
+                     .retrieve().body(JsonNode.class);
+             String content = res == null ? null : res.path("choices").path(0).path("message").path("content").asText(null);
+-            if (content == null || content.isBlank()) return Optional.empty();
++            if (content == null || content.isBlank()) { note("empty answer from provider"); return Optional.empty(); }
++            lastOkAt = java.time.Instant.now();
+             return Optional.of(content.trim());
+         } catch (org.springframework.web.client.RestClientResponseException e) {
+             // 401 = bad/missing key, 404 = wrong model name or base URL, 429 = quota. Body is the provider's explanation.
+             String body = e.getResponseBodyAsString();
+-            log.warn("exi answer failed: HTTP {} model={} body={}", e.getStatusCode().value(), model,
+-                    body.length() > 300 ? body.substring(0, 300) : body);
++            String why = "HTTP " + e.getStatusCode().value() + " from provider (model " + model + "): " + (body.length() > 300 ? body.substring(0, 300) : body);
++            log.warn("exi answer failed: {}", why);
++            note(why);
+             return Optional.empty();
+         } catch (Exception e) {
+-            log.warn("exi answer failed ({}: {}); returning no answer", e.getClass().getSimpleName(), e.getMessage());
++            String why = e.getClass().getSimpleName() + ": " + e.getMessage();
++            log.warn("exi answer failed ({}); returning no answer", why);
++            note(why);
+             return Optional.empty();
+         }
+     }
++
++    private void note(String why) { lastError = why; lastErrorAt = java.time.Instant.now(); }
+ }
+-- 
+2.43.0
+

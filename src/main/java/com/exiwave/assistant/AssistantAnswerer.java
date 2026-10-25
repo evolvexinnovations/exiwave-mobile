@@ -35,4 +35,8 @@ public interface AssistantAnswerer {
 
     /** Whether a real AI provider is wired (so the UI/telemetry can tell Q&A from the rules fallback). */
     default boolean enabled() { return true; }
+
+    /** Diagnostics for Settings → Exi: is a provider configured, which model, what went wrong last time. */
+    record Status(boolean enabled, String model, java.time.Instant lastOkAt, java.time.Instant lastErrorAt, String lastError) {}
+    default Status status() { return new Status(enabled(), null, null, null, null); }
 }
