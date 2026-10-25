@@ -223,6 +223,13 @@ class GameServiceTest {
     }
 
     @Test
+    void roomGamesCannotBeIssuedAsChallenges() {
+        assertThatThrownBy(() -> service.create(aliceAuth, new CreateChallenge(bob, "LUDO", 1))).isInstanceOf(ApiException.class).hasMessageContaining("played in a room");
+        assertThatThrownBy(() -> service.create(aliceAuth, new CreateChallenge(bob, "BLITZ", 1))).hasMessageContaining("played in a room");
+        verify(challenges, never()).save(any());
+    }
+
+    @Test
     void challengeLevelIsTheHigherOfTheTwoPlayers() {
         GameRating strong = new GameRating(bob, GameType.RPS, t0);
         for (int i = 0; i < 12; i++) strong.apply(1.0, 1000, t0);
@@ -253,7 +260,8 @@ class GameServiceTest {
     @Test
     void ratingsOfReturnsDefaultsForUnplayedGames() {
         List<RatingView> mine = service.ratingsOf(alice);
-        assertThat(mine).hasSize(3);
+        assertThat(mine).hasSize(5);
+        assertThat(mine).allSatisfy(r -> assertThat(r.tier()).isEqualTo("Bronze"));
         assertThat(mine).allSatisfy(r -> { assertThat(r.rating()).isEqualTo(1000); assertThat(r.level()).isEqualTo(1); });
     }
 }

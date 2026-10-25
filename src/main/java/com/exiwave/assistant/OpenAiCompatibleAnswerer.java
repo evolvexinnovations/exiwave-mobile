@@ -16,9 +16,10 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * Answers general questions through any OpenAI-compatible chat-completions endpoint. Only the user's
- * typed question (truncated) is sent — no chat history, contacts, or files — so it stays within the
- * privacy posture documented for @Exi. Credentials come from server config; failures degrade to empty.
+ * Answers general questions through any OpenAI-compatible chat-completions endpoint. Sent: the question,
+ * the user's own Exi turns, their Memory facts, and — only when the app includes one — a chat snapshot
+ * the phone built for this question (see {@link AssistantAnswerer}). Credentials come from server
+ * config; failures degrade to empty.
  */
 public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
     private static final Logger log = LoggerFactory.getLogger(OpenAiCompatibleAnswerer.class);
@@ -26,13 +27,17 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
             You are @Exi, the helpful AI assistant built into the ExiWave messaging app (made in India).
             Answer clearly, accurately and concisely — a few sentences unless more is genuinely needed.
             You remember this conversation (the previous turns are provided) and the facts the user asked you to remember.
-            You cannot see the user's private chats with other people, their contacts, media or files, and you must never claim or pretend to.
+            Chats on ExiWave are end-to-end encrypted. When the app shares a CHAT SNAPSHOT below, it was decrypted on the user's own
+            phone for this question: use it to summarise, find, recall, translate or answer about their chats and group chats
+            (who said what, when, what's unread, what was decided, what someone asked for). Quote names and times from it accurately.
+            Without a snapshot you cannot see their chats, contacts, media or files — say so briefly and never invent messages.
             If the user is trying to DO something in the app (call or message a contact, set a reminder, add to a shopping list,
             play a song or video), tell them briefly to phrase it as a direct command and @Exi will do it.
             Do not give unsafe, illegal, or medical/legal/financial instructions you are not qualified to give.""";
 
     static final int MAX_HISTORY = 10;
     static final int MAX_MEMORY = 20;
+    static final int MAX_CHATS = 12_000;
 
     /** Language rule: follow the user's text; the app language is the default when the text is ambiguous (numbers, names). */
     static String languageRule(String language) {
@@ -51,6 +56,10 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
         if (!memory.isEmpty()) {
             system.append("\n\nThings the user asked you to remember (use them when relevant, never invent more):");
             memory.stream().limit(MAX_MEMORY).forEach(m -> system.append("\n- ").append(m.length() > 300 ? m.substring(0, 300) : m));
+        }
+        if (ctx.chats() != null && !ctx.chats().isBlank()) {
+            String c = ctx.chats().length() > MAX_CHATS ? ctx.chats().substring(0, MAX_CHATS) : ctx.chats();
+            system.append("\n\nCHAT SNAPSHOT (from the user's phone, most recent last; [me] = the user):\n").append(c);
         }
         messages.add(Map.of("role", "system", "content", system.toString()));
         List<Turn> history = ctx.history() == null ? List.of() : ctx.history();
@@ -83,7 +92,7 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
         if (ctx == null || ctx.question() == null || ctx.question().isBlank()) return Optional.empty();
         try {
             List<Map<String, String>> messages = buildMessages(ctx);
-            Map<String, Object> body = Map.of("model", model, "messages", messages, "temperature", 0.4, "max_tokens", 600);
+            Map<String, Object> body = Map.of("model", model, "messages", messages, "temperature", 0.4, "max_tokens", 900);
             JsonNode res = client.post().uri("/chat/completions").contentType(MediaType.APPLICATION_JSON).body(body)
                     .retrieve().body(JsonNode.class);
             String content = res == null ? null : res.path("choices").path(0).path("message").path("content").asText(null);

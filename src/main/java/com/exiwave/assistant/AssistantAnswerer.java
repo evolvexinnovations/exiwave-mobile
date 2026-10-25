@@ -9,8 +9,10 @@ import java.util.Optional;
  *
  * Privacy posture: the model is given ONLY (a) the question, (b) the user's own @Exi conversation
  * turns that the app sends along, (c) the facts the user explicitly asked @Exi to remember (the
- * Memory feature, which they can switch off and edit), and (d) the app language. Never their chats
- * with other people, contacts, media or files.
+ * Memory feature, which they can switch off and edit), (d) the app language, and (e) an optional
+ * chat snapshot the APP builds on the phone (chats are end-to-end encrypted, so the server never has
+ * them; the app decrypts locally and sends only the excerpt relevant to this question, when the user
+ * has "Exi can read my chats" on). The snapshot is never stored server-side.
  */
 public interface AssistantAnswerer {
     record Turn(String role, String content) {}
@@ -20,9 +22,11 @@ public interface AssistantAnswerer {
      * @param language  BCP-47-ish app language ("en", "te", "ta", "hi"); null = follow the user's text
      * @param memory    facts the user asked @Exi to remember (may be empty)
      * @param history   previous @Exi turns, oldest first (may be empty)
+     * @param chats     chat snapshot built on the phone for this question (null/blank = none shared)
      */
-    record AnswerContext(String question, String language, List<String> memory, List<Turn> history) {
-        public static AnswerContext of(String question) { return new AnswerContext(question, null, List.of(), List.of()); }
+    record AnswerContext(String question, String language, List<String> memory, List<Turn> history, String chats) {
+        public AnswerContext(String question, String language, List<String> memory, List<Turn> history) { this(question, language, memory, history, null); }
+        public static AnswerContext of(String question) { return new AnswerContext(question, null, List.of(), List.of(), null); }
     }
 
     Optional<String> answer(AnswerContext ctx);

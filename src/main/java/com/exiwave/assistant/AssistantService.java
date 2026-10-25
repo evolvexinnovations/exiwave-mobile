@@ -86,9 +86,12 @@ public class AssistantService implements AccountDataEraser {
     /** One earlier @Exi turn the app sends back so Exi can follow the conversation (user's own Exi chat only). */
     public record Turn(@Size(max = 16) String role, @Size(max = 1000) String content) {}
     public record Request(@NotBlank @Size(max = 500) String text, @Size(max = 64) String timezone,
-                          @Size(max = 8) String language, @Size(max = 10) List<Turn> history) {
+                          @Size(max = 8) String language, @Size(max = 10) List<Turn> history,
+                          /** Chat snapshot the phone built for this question (E2E: only the app can read chats). Never stored. */
+                          @Size(max = 12_000) String chats) {
         /** Backwards-compatible constructor for callers/tests that only pass text + timezone. */
-        public Request(String text, String timezone) { this(text, timezone, null, null); }
+        public Request(String text, String timezone) { this(text, timezone, null, null, null); }
+        public Request(String text, String timezone, String language, List<Turn> history) { this(text, timezone, language, history, null); }
     }
     public enum Status { DONE, NEEDS_CONFIRMATION, NEEDS_CLARIFICATION, UNSUPPORTED, FAILED }
 
@@ -136,7 +139,8 @@ public class AssistantService implements AccountDataEraser {
                         "note", "Opens the official Spotify app; playback is controlled there."));
                 case REMEMBER -> remember(me, intent);
                 case UNSUPPORTED -> answerer.answer(new AssistantAnswerer.AnswerContext(req.text(), req.language(), memory.recall(me.userId(), 20),
-                                req.history() == null ? List.of() : req.history().stream().map(t -> new AssistantAnswerer.Turn(t.role(), t.content())).toList()))
+                                req.history() == null ? List.of() : req.history().stream().map(t -> new AssistantAnswerer.Turn(t.role(), t.content())).toList(),
+                                req.chats()))
                         .map(ans -> Result.of(Status.DONE, "chat.answer", ans, Map.of()))
                         .orElseGet(() -> Result.of(Status.UNSUPPORTED, null,
                                 "I can call a contact, add items to your shopping list, set reminders, or search YouTube and Spotify.", Map.of()));

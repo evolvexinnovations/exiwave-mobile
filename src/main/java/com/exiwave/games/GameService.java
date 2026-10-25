@@ -68,6 +68,7 @@ public class GameService implements AccountDataEraser {
         UUID opponent = req.opponentId();
         if (opponent.equals(me.userId())) throw ApiException.badRequest("You can't challenge yourself.");
         GameType game = GameType.parse(req.game());
+        if (game.isRoomGame()) throw ApiException.badRequest(game.name() + " is played in a room (POST /games/rooms), not as a 1v1 challenge.");
         int bestOf = req.bestOf() == null ? 1 : req.bestOf();
         if (bestOf != 1 && bestOf != 3 && bestOf != 5) throw ApiException.badRequest("bestOf must be 1, 3 or 5.");
         if (!users.existsActive(opponent)) throw ApiException.notFound("User");
@@ -203,13 +204,13 @@ public class GameService implements AccountDataEraser {
             if (p == null) continue;
             rank++;
             LeaderboardEntry e = new LeaderboardEntry(rank, r.getUserId(), p.displayName(), p.avatarUpdatedAt(), r.getRating(), r.getWins(), r.getLosses(),
-                    r.getStreak(), r.getLevel(), r.getUserId().equals(me.userId()));
+                    r.getStreak(), r.getLevel(), Tier.of(r.getRating()).label(), r.getUserId().equals(me.userId()));
             entries.add(e);
             if (e.me()) mine = e;
         }
         if (mine == null) {
             GameRating r = ratings.findById(new GameRating.Key(me.userId(), game)).orElseGet(() -> new GameRating(me.userId(), game, clock.instant()));
-            mine = new LeaderboardEntry(0, me.userId(), "", null, r.getRating(), r.getWins(), r.getLosses(), r.getStreak(), r.getLevel(), true);
+            mine = new LeaderboardEntry(0, me.userId(), "", null, r.getRating(), r.getWins(), r.getLosses(), r.getStreak(), r.getLevel(), Tier.of(r.getRating()).label(), true);
         }
         return new Leaderboard(game.name(), entries, mine);
     }
@@ -282,7 +283,8 @@ public class GameService implements AccountDataEraser {
                 c.getRatingDeltaChallenger(), c.getRatingDeltaOpponent(), state, myTurn, mine);
     }
 
-    static RatingView ratingView(GameRating r) {
-        return new RatingView(r.getUserId(), r.getGame().name(), r.getRating(), r.getWins(), r.getLosses(), r.getDraws(), r.getStreak(), r.getBestStreak(), r.getLevel());
+    public static RatingView ratingView(GameRating r) {
+        return new RatingView(r.getUserId(), r.getGame().name(), r.getRating(), r.getWins(), r.getLosses(), r.getDraws(), r.getStreak(), r.getBestStreak(), r.getLevel(),
+                Tier.of(r.getRating()).label());
     }
 }

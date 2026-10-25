@@ -43,7 +43,11 @@ public class GameRating {
 
     /** Applies one result. {@code outcome} is 1 (win), 0 (loss) or 0.5 (draw); returns the rating delta. */
     public int apply(double outcome, int opponentRating, Instant now) {
-        int delta = Elo.delta(rating, opponentRating, outcome);
+        return record(Elo.delta(rating, opponentRating, outcome), outcome, now);
+    }
+
+    /** Applies a pre-computed rating {@code delta} (multiplayer rooms) and books the result like {@link #apply}. */
+    public int record(int delta, double outcome, Instant now) {
         rating += delta;
         if (outcome > 0.75) { wins++; streak = Math.max(streak, 0) + 1; bestStreak = Math.max(bestStreak, streak); }
         else if (outcome < 0.25) { losses++; streak = 0; }

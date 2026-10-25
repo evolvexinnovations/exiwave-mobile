@@ -36,4 +36,23 @@ class OpenAiCompatibleAnswererTest {
         assertThat(msgs).hasSize(2);
         assertThat(msgs.get(0).get("content")).doesNotContain("Things the user asked you to remember");
     }
+
+    @Test
+    void chatSnapshotIsAppendedToSystemAndTruncated() {
+        String snap = "## Priya (chat, 2 unread)\n[Priya 10:02] are we meeting at 6?\n[me 10:05] yes";
+        var ctx = new AssistantAnswerer.AnswerContext("what did Priya ask?", "en", List.of(), List.of(), snap);
+        List<Map<String, String>> msgs = OpenAiCompatibleAnswerer.buildMessages(ctx);
+        assertThat(msgs).hasSize(2);
+        assertThat(msgs.get(0).get("content")).contains("CHAT SNAPSHOT (from").contains("are we meeting at 6?");
+
+        String huge = "x".repeat(OpenAiCompatibleAnswerer.MAX_CHATS + 5000);
+        var big = OpenAiCompatibleAnswerer.buildMessages(new AssistantAnswerer.AnswerContext("q", null, List.of(), List.of(), huge));
+        assertThat(big.get(0).get("content").length()).isLessThan(OpenAiCompatibleAnswerer.MAX_CHATS + 3000);
+    }
+
+    @Test
+    void noSnapshotMeansNoSnapshotSection() {
+        List<Map<String, String>> msgs = OpenAiCompatibleAnswerer.buildMessages(AssistantAnswerer.AnswerContext.of("hello"));
+        assertThat(msgs.get(0).get("content")).doesNotContain("CHAT SNAPSHOT (from");
+    }
 }

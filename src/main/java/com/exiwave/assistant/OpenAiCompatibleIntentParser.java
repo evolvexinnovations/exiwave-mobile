@@ -24,7 +24,9 @@ public class OpenAiCompatibleIntentParser implements IntentParser {
             {"type": one of CALL_CONTACT|ADD_SHOPPING_ITEM|CREATE_REMINDER|SEARCH_YOUTUBE|SEARCH_SPOTIFY|REMEMBER|UNSUPPORTED,
              "slots": {object of strings}, "confidence": 0..1}
             Slots: CALL_CONTACT{who,media(AUDIO|VIDEO)}, ADD_SHOPPING_ITEM{item,list?}, CREATE_REMINDER{task,when},
-            SEARCH_YOUTUBE{query}, SEARCH_SPOTIFY{query}, REMEMBER{fact}. Never invent other types.""";
+            SEARCH_YOUTUBE{query}, SEARCH_SPOTIFY{query}, REMEMBER{fact}. Never invent other types.
+            Questions, chit-chat, and anything about the user's chats, groups, unread messages, summaries or
+            translations of conversations are UNSUPPORTED (they are answered by a different component).""";
 
     private final RestClient client;
     private final String model;

@@ -1,0 +1,3456 @@
+From 4f80b50c8b8fc9aa4f7205a2ab420e26b061aab7 Mon Sep 17 00:00:00 2001
+From: Balaji Vankadaru <vankadarubalaji@gmail.com>
+Date: Sun, 25 Oct 2026 14:21:37 +0000
+Subject: [PATCH] Games platform: rooms, Ludo, Blitz
+
+Multiplayer game rooms under /api/v1/games (contract: games-platform-contract.md).
+
+- V14__game_rooms.sql: game_room, game_room_player (seat/team/ready/result/rating
+  delta/last_nonce), game_room_invite.
+- GameType gains LUDO and BLITZ; 1v1 challenges reject them with a clear message.
+  RatingView/LeaderboardEntry carry `tier` (Bronze..Master).
+- room/engine: RoomEngine interface, LudoEngine (CLASSIC/QUICK/TEAM, seeded
+  SplittableRandom dice, exact home, captures, safe squares, three sixes, 30s
+  turn timeout with auto-play, leavers skipped) and BlitzEngine (5 server-timed
+  rounds of Lightning Tap / Memory Rush / Brain Blitz / Color Clash + doubled
+  Final Showdown, one answer per round, latency-clamped reaction time, rank
+  points 5/3/2/1/1/1, tie-break by correct count then speed; answers never
+  leave the server).
+- RoomService: create/invite/join/decline/leave/ready/start/action (nonce
+  idempotency)/rematch/get/list/queue/dequeue/rivalry/profile; settlement once
+  per room with multiplayer ELO (K=24 Ludo, K=32 Blitz) against the average of
+  the other players; `game.room` frames with per-user views; pushes
+  game.room.invite and game.room.finished; 10-minute lobby TTL; abandoned when
+  everyone leaves; Redis-list matchmaking.
+- RoomTicker: 1s engine tick for PLAYING rooms (refilled from DB at startup),
+  lobby expiry, 2s matchmaking.
+- Tests: LudoEngineTest (14), BlitzEngineTest (9), RoomServiceTest (12),
+  MultiplayerEloTest (5); GameServiceTest updated. Unit suite: 248 tests green.
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Npmty7SzxAM4HoujHtVNyS
+---
+ .../java/com/exiwave/games/GameRating.java    |   6 +-
+ .../java/com/exiwave/games/GameService.java   |  10 +-
+ src/main/java/com/exiwave/games/GameType.java |  10 +-
+ src/main/java/com/exiwave/games/Tier.java     |  17 +
+ .../java/com/exiwave/games/dto/GameDtos.java  |   6 +-
+ .../java/com/exiwave/games/engine/Json.java   |  12 +-
+ .../java/com/exiwave/games/room/GameRoom.java |  73 ++
+ .../exiwave/games/room/GameRoomInvite.java    |  25 +
+ .../exiwave/games/room/GameRoomPlayer.java    |  55 ++
+ .../com/exiwave/games/room/InviteState.java   |   3 +
+ .../exiwave/games/room/MultiplayerElo.java    |  44 ++
+ .../exiwave/games/room/RoomController.java    |  39 ++
+ .../java/com/exiwave/games/room/RoomMode.java |  20 +
+ .../exiwave/games/room/RoomRepositories.java  |  50 ++
+ .../com/exiwave/games/room/RoomService.java   | 661 ++++++++++++++++++
+ .../com/exiwave/games/room/RoomState.java     |   7 +
+ .../com/exiwave/games/room/RoomTicker.java    |  59 ++
+ .../com/exiwave/games/room/RoomUserId.java    |  24 +
+ .../exiwave/games/room/RoomVisibility.java    |  12 +
+ .../com/exiwave/games/room/dto/RoomDtos.java  |  45 ++
+ .../games/room/engine/BlitzEngine.java        | 361 ++++++++++
+ .../exiwave/games/room/engine/LudoEngine.java | 358 ++++++++++
+ .../exiwave/games/room/engine/RoomEngine.java |  50 ++
+ .../db/migration/V14__game_rooms.sql          |  51 ++
+ .../com/exiwave/games/GameServiceTest.java    |  10 +-
+ .../games/room/MultiplayerEloTest.java        |  59 ++
+ .../exiwave/games/room/RoomServiceTest.java   | 484 +++++++++++++
+ .../games/room/engine/BlitzEngineTest.java    | 270 +++++++
+ .../games/room/engine/LudoEngineTest.java     | 293 ++++++++
+ 29 files changed, 3097 insertions(+), 17 deletions(-)
+ create mode 100644 src/main/java/com/exiwave/games/Tier.java
+ create mode 100644 src/main/java/com/exiwave/games/room/GameRoom.java
+ create mode 100644 src/main/java/com/exiwave/games/room/GameRoomInvite.java
+ create mode 100644 src/main/java/com/exiwave/games/room/GameRoomPlayer.java
+ create mode 100644 src/main/java/com/exiwave/games/room/InviteState.java
+ create mode 100644 src/main/java/com/exiwave/games/room/MultiplayerElo.java
+ create mode 100644 src/main/java/com/exiwave/games/room/RoomController.java
+ create mode 100644 src/main/java/com/exiwave/games/room/RoomMode.java
+ create mode 100644 src/main/java/com/exiwave/games/room/RoomRepositories.java
+ create mode 100644 src/main/java/com/exiwave/games/room/RoomService.java
+ create mode 100644 src/main/java/com/exiwave/games/room/RoomState.java
+ create mode 100644 src/main/java/com/exiwave/games/room/RoomTicker.java
+ create mode 100644 src/main/java/com/exiwave/games/room/RoomUserId.java
+ create mode 100644 src/main/java/com/exiwave/games/room/RoomVisibility.java
+ create mode 100644 src/main/java/com/exiwave/games/room/dto/RoomDtos.java
+ create mode 100644 src/main/java/com/exiwave/games/room/engine/BlitzEngine.java
+ create mode 100644 src/main/java/com/exiwave/games/room/engine/LudoEngine.java
+ create mode 100644 src/main/java/com/exiwave/games/room/engine/RoomEngine.java
+ create mode 100644 src/main/resources/db/migration/V14__game_rooms.sql
+ create mode 100644 src/test/java/com/exiwave/games/room/MultiplayerEloTest.java
+ create mode 100644 src/test/java/com/exiwave/games/room/RoomServiceTest.java
+ create mode 100644 src/test/java/com/exiwave/games/room/engine/BlitzEngineTest.java
+ create mode 100644 src/test/java/com/exiwave/games/room/engine/LudoEngineTest.java
+
+diff --git a/src/main/java/com/exiwave/games/GameRating.java b/src/main/java/com/exiwave/games/GameRating.java
+index 798dc81..c347355 100644
+--- a/src/main/java/com/exiwave/games/GameRating.java
++++ b/src/main/java/com/exiwave/games/GameRating.java
+@@ -43,7 +43,11 @@ public class GameRating {
+ 
+     /** Applies one result. {@code outcome} is 1 (win), 0 (loss) or 0.5 (draw); returns the rating delta. */
+     public int apply(double outcome, int opponentRating, Instant now) {
+-        int delta = Elo.delta(rating, opponentRating, outcome);
++        return record(Elo.delta(rating, opponentRating, outcome), outcome, now);
++    }
++
++    /** Applies a pre-computed rating {@code delta} (multiplayer rooms) and books the result like {@link #apply}. */
++    public int record(int delta, double outcome, Instant now) {
+         rating += delta;
+         if (outcome > 0.75) { wins++; streak = Math.max(streak, 0) + 1; bestStreak = Math.max(bestStreak, streak); }
+         else if (outcome < 0.25) { losses++; streak = 0; }
+diff --git a/src/main/java/com/exiwave/games/GameService.java b/src/main/java/com/exiwave/games/GameService.java
+index 5e21025..f68ae96 100644
+--- a/src/main/java/com/exiwave/games/GameService.java
++++ b/src/main/java/com/exiwave/games/GameService.java
+@@ -68,6 +68,7 @@ public class GameService implements AccountDataEraser {
+         UUID opponent = req.opponentId();
+         if (opponent.equals(me.userId())) throw ApiException.badRequest("You can't challenge yourself.");
+         GameType game = GameType.parse(req.game());
++        if (game.isRoomGame()) throw ApiException.badRequest(game.name() + " is played in a room (POST /games/rooms), not as a 1v1 challenge.");
+         int bestOf = req.bestOf() == null ? 1 : req.bestOf();
+         if (bestOf != 1 && bestOf != 3 && bestOf != 5) throw ApiException.badRequest("bestOf must be 1, 3 or 5.");
+         if (!users.existsActive(opponent)) throw ApiException.notFound("User");
+@@ -203,13 +204,13 @@ public class GameService implements AccountDataEraser {
+             if (p == null) continue;
+             rank++;
+             LeaderboardEntry e = new LeaderboardEntry(rank, r.getUserId(), p.displayName(), p.avatarUpdatedAt(), r.getRating(), r.getWins(), r.getLosses(),
+-                    r.getStreak(), r.getLevel(), r.getUserId().equals(me.userId()));
++                    r.getStreak(), r.getLevel(), Tier.of(r.getRating()).label(), r.getUserId().equals(me.userId()));
+             entries.add(e);
+             if (e.me()) mine = e;
+         }
+         if (mine == null) {
+             GameRating r = ratings.findById(new GameRating.Key(me.userId(), game)).orElseGet(() -> new GameRating(me.userId(), game, clock.instant()));
+-            mine = new LeaderboardEntry(0, me.userId(), "", null, r.getRating(), r.getWins(), r.getLosses(), r.getStreak(), r.getLevel(), true);
++            mine = new LeaderboardEntry(0, me.userId(), "", null, r.getRating(), r.getWins(), r.getLosses(), r.getStreak(), r.getLevel(), Tier.of(r.getRating()).label(), true);
+         }
+         return new Leaderboard(game.name(), entries, mine);
+     }
+@@ -282,7 +283,8 @@ public class GameService implements AccountDataEraser {
+                 c.getRatingDeltaChallenger(), c.getRatingDeltaOpponent(), state, myTurn, mine);
+     }
+ 
+-    static RatingView ratingView(GameRating r) {
+-        return new RatingView(r.getUserId(), r.getGame().name(), r.getRating(), r.getWins(), r.getLosses(), r.getDraws(), r.getStreak(), r.getBestStreak(), r.getLevel());
++    public static RatingView ratingView(GameRating r) {
++        return new RatingView(r.getUserId(), r.getGame().name(), r.getRating(), r.getWins(), r.getLosses(), r.getDraws(), r.getStreak(), r.getBestStreak(), r.getLevel(),
++                Tier.of(r.getRating()).label());
+     }
+ }
+diff --git a/src/main/java/com/exiwave/games/GameType.java b/src/main/java/com/exiwave/games/GameType.java
+index b8a3c8e..1b26b41 100644
+--- a/src/main/java/com/exiwave/games/GameType.java
++++ b/src/main/java/com/exiwave/games/GameType.java
+@@ -1,8 +1,14 @@
+ package com.exiwave.games;
+ 
+-/** The games a challenge can be issued for. Stored as its name in {@code game_challenge.game} / {@code game_rating.game}. */
++/**
++ * Every game with a rating. Stored as its name in {@code game_challenge.game}, {@code game_room.game}
++ * and {@code game_rating.game}. TICTACTOE/RPS/QUIZ are 1v1 challenges; LUDO/BLITZ are played in rooms.
++ */
+ public enum GameType {
+-    TICTACTOE, RPS, QUIZ;
++    TICTACTOE, RPS, QUIZ, LUDO, BLITZ;
++
++    /** Played in a multiplayer room (see {@code com.exiwave.games.room}) rather than as a 1v1 challenge. */
++    public boolean isRoomGame() { return this == LUDO || this == BLITZ; }
+ 
+     public static GameType parse(String s) {
+         try { return valueOf(s.trim().toUpperCase()); }
+diff --git a/src/main/java/com/exiwave/games/Tier.java b/src/main/java/com/exiwave/games/Tier.java
+new file mode 100644
+index 0000000..2701df1
+--- /dev/null
++++ b/src/main/java/com/exiwave/games/Tier.java
+@@ -0,0 +1,17 @@
++package com.exiwave.games;
++
++/** Rating bands shown next to a rating: Bronze &lt;1100, Silver &lt;1250, Gold &lt;1400, Platinum &lt;1600, Diamond &lt;1800, Master otherwise. */
++public enum Tier {
++    BRONZE(1100), SILVER(1250), GOLD(1400), PLATINUM(1600), DIAMOND(1800), MASTER(Integer.MAX_VALUE);
++
++    private final int below;
++    Tier(int below) { this.below = below; }
++
++    public static Tier of(int rating) {
++        for (Tier t : values()) if (rating < t.below) return t;
++        return MASTER;
++    }
++
++    /** Capitalised label as the clients display it ("Bronze", "Master"). */
++    public String label() { return name().charAt(0) + name().substring(1).toLowerCase(); }
++}
+diff --git a/src/main/java/com/exiwave/games/dto/GameDtos.java b/src/main/java/com/exiwave/games/dto/GameDtos.java
+index 1f12d1f..4b5f775 100644
+--- a/src/main/java/com/exiwave/games/dto/GameDtos.java
++++ b/src/main/java/com/exiwave/games/dto/GameDtos.java
+@@ -9,12 +9,12 @@ import java.util.UUID;
+ public final class GameDtos {
+     private GameDtos() {}
+ 
+-    public record CreateChallenge(@NotNull UUID opponentId, @NotBlank @Pattern(regexp = "TICTACTOE|RPS|QUIZ") String game, @Min(1) @Max(5) Integer bestOf) {}
++    public record CreateChallenge(@NotNull UUID opponentId, @NotBlank @Pattern(regexp = "TICTACTOE|RPS|QUIZ|LUDO|BLITZ") String game, @Min(1) @Max(5) Integer bestOf) {}
+ 
+     /** Engine-specific move, as a JSON object string (e.g. {"cell":4}, {"hand":"rock"}, {"question":0,"pick":2,"ms":1800}). */
+     public record MoveRequest(@NotBlank @Size(max = 2000) String payload) {}
+ 
+-    public record RatingView(UUID userId, String game, int rating, int wins, int losses, int draws, int streak, int bestStreak, int level) {}
++    public record RatingView(UUID userId, String game, int rating, int wins, int losses, int draws, int streak, int bestStreak, int level, String tier) {}
+ 
+     public record ChallengeView(UUID id, String game, UUID challengerId, UUID opponentId, String state, int bestOf, int level,
+                                 Instant createdAt, Instant expiresAt, Instant finishedAt, UUID winnerId,
+@@ -26,7 +26,7 @@ public final class GameDtos {
+                                 /** The caller's rating for this game after the match (FINISHED only). */
+                                 RatingView myRating) {}
+ 
+-    public record LeaderboardEntry(int rank, UUID userId, String displayName, Instant avatarUpdatedAt, int rating, int wins, int losses, int streak, int level, boolean me) {}
++    public record LeaderboardEntry(int rank, UUID userId, String displayName, Instant avatarUpdatedAt, int rating, int wins, int losses, int streak, int level, String tier, boolean me) {}
+ 
+     public record Leaderboard(String game, List<LeaderboardEntry> entries, LeaderboardEntry mine) {}
+ }
+diff --git a/src/main/java/com/exiwave/games/engine/Json.java b/src/main/java/com/exiwave/games/engine/Json.java
+index b0fed90..3b6f280 100644
+--- a/src/main/java/com/exiwave/games/engine/Json.java
++++ b/src/main/java/com/exiwave/games/engine/Json.java
+@@ -5,12 +5,12 @@ import com.fasterxml.jackson.databind.JsonNode;
+ import com.fasterxml.jackson.databind.ObjectMapper;
+ import com.fasterxml.jackson.databind.node.ObjectNode;
+ 
+-/** Jackson helpers shared by the engines. */
+-final class Json {
+-    static final ObjectMapper MAPPER = new ObjectMapper();
++/** Jackson helpers shared by the engines (challenge and room). */
++public final class Json {
++    public static final ObjectMapper MAPPER = new ObjectMapper();
+     private Json() {}
+ 
+-    static ObjectNode read(String json) {
++    public static ObjectNode read(String json) {
+         try {
+             JsonNode n = MAPPER.readTree(json == null || json.isBlank() ? "{}" : json);
+             if (!n.isObject()) throw ApiException.badRequest("Move must be a JSON object.");
+@@ -22,12 +22,12 @@ final class Json {
+         }
+     }
+ 
+-    static String write(JsonNode n) {
++    public static String write(JsonNode n) {
+         try { return MAPPER.writeValueAsString(n); }
+         catch (Exception e) { throw new IllegalStateException(e); }
+     }
+ 
+-    static int requireInt(ObjectNode o, String field, int min, int max) {
++    public static int requireInt(ObjectNode o, String field, int min, int max) {
+         JsonNode v = o.get(field);
+         if (v == null || !v.canConvertToInt()) throw ApiException.badRequest("Missing '" + field + "'.");
+         int i = v.asInt();
+diff --git a/src/main/java/com/exiwave/games/room/GameRoom.java b/src/main/java/com/exiwave/games/room/GameRoom.java
+new file mode 100644
+index 0000000..f4c802a
+--- /dev/null
++++ b/src/main/java/com/exiwave/games/room/GameRoom.java
+@@ -0,0 +1,73 @@
++package com.exiwave.games.room;
++
++import com.exiwave.games.GameType;
++import jakarta.persistence.*;
++
++import java.time.Instant;
++import java.util.UUID;
++
++/** A multiplayer match: lobby → playing → finished (or abandoned). The engine state is server-only. */
++@Entity
++@Table(name = "game_room")
++public class GameRoom {
++    @Id private UUID id;
++    @Enumerated(EnumType.STRING) @Column(nullable = false, length = 16) private GameType game;
++    @Enumerated(EnumType.STRING) @Column(nullable = false, length = 16) private RoomMode mode;
++    @Enumerated(EnumType.STRING) @Column(nullable = false, length = 16) private RoomVisibility visibility;
++    @Column(name = "host_id", nullable = false) private UUID hostId;
++    @Column(name = "max_players", nullable = false) private int maxPlayers;
++    @Column(name = "min_players", nullable = false) private int minPlayers;
++    @Enumerated(EnumType.STRING) @Column(nullable = false, length = 16) private RoomState state;
++    @Column(name = "state_json", columnDefinition = "text") private String stateJson;
++    @Column(name = "rematch_of") private UUID rematchOf;
++    @Column(name = "created_at", nullable = false) private Instant createdAt;
++    @Column(name = "started_at") private Instant startedAt;
++    @Column(name = "finished_at") private Instant finishedAt;
++    @Column(name = "expires_at") private Instant expiresAt;
++    @Version private long version;
++
++    protected GameRoom() {}
++
++    public GameRoom(GameType game, RoomMode mode, RoomVisibility visibility, UUID hostId, int minPlayers, int maxPlayers, UUID rematchOf, Instant now, Instant expiresAt) {
++        this.id = UUID.randomUUID();
++        this.game = game;
++        this.mode = mode;
++        this.visibility = visibility;
++        this.hostId = hostId;
++        this.minPlayers = minPlayers;
++        this.maxPlayers = maxPlayers;
++        this.rematchOf = rematchOf;
++        this.state = RoomState.LOBBY;
++        this.createdAt = now;
++        this.expiresAt = expiresAt;
++    }
++
++    public UUID getId() { return id; }
++    public GameType getGame() { return game; }
++    public RoomMode getMode() { return mode; }
++    public RoomVisibility getVisibility() { return visibility; }
++    public UUID getHostId() { return hostId; }
++    public int getMaxPlayers() { return maxPlayers; }
++    public int getMinPlayers() { return minPlayers; }
++    public RoomState getState() { return state; }
++    public String getStateJson() { return stateJson; }
++    public UUID getRematchOf() { return rematchOf; }
++    public Instant getCreatedAt() { return createdAt; }
++    public Instant getStartedAt() { return startedAt; }
++    public Instant getFinishedAt() { return finishedAt; }
++    public Instant getExpiresAt() { return expiresAt; }
++    public long getVersion() { return version; }
++
++    public boolean isHost(UUID userId) { return hostId.equals(userId); }
++    public boolean isLobbyExpired(Instant now) { return state == RoomState.LOBBY && expiresAt != null && !now.isBefore(expiresAt); }
++
++    public void touch(Instant expiresAt) { this.expiresAt = expiresAt; }
++    public void transferHost(UUID userId) { this.hostId = userId; }
++    public void start(String stateJson, Instant now) { this.state = RoomState.PLAYING; this.stateJson = stateJson; this.startedAt = now; this.expiresAt = null; }
++    public void updateState(String stateJson) { this.stateJson = stateJson; }
++    public void finish(Instant now) {
++        if (state != RoomState.PLAYING) throw com.exiwave.common.error.ApiException.invalidState("The match is not in progress.");
++        this.state = RoomState.FINISHED; this.finishedAt = now;
++    }
++    public void abandon(Instant now) { this.state = RoomState.ABANDONED; this.finishedAt = now; }
++}
+diff --git a/src/main/java/com/exiwave/games/room/GameRoomInvite.java b/src/main/java/com/exiwave/games/room/GameRoomInvite.java
+new file mode 100644
+index 0000000..02bf28b
+--- /dev/null
++++ b/src/main/java/com/exiwave/games/room/GameRoomInvite.java
+@@ -0,0 +1,25 @@
++package com.exiwave.games.room;
++
++import jakarta.persistence.*;
++
++import java.time.Instant;
++import java.util.UUID;
++
++@Entity
++@Table(name = "game_room_invite")
++public class GameRoomInvite {
++    @EmbeddedId private RoomUserId id;
++    @Enumerated(EnumType.STRING) @Column(nullable = false, length = 16) private InviteState state;
++    @Column(name = "created_at", nullable = false) private Instant createdAt;
++
++    protected GameRoomInvite() {}
++    public GameRoomInvite(UUID roomId, UUID userId, Instant now) { this.id = new RoomUserId(roomId, userId); this.state = InviteState.PENDING; this.createdAt = now; }
++
++    public RoomUserId getId() { return id; }
++    public UUID getRoomId() { return id.getRoomId(); }
++    public UUID getUserId() { return id.getUserId(); }
++    public InviteState getState() { return state; }
++    public Instant getCreatedAt() { return createdAt; }
++    public boolean isPending() { return state == InviteState.PENDING; }
++    public void setState(InviteState state) { this.state = state; }
++}
+diff --git a/src/main/java/com/exiwave/games/room/GameRoomPlayer.java b/src/main/java/com/exiwave/games/room/GameRoomPlayer.java
+new file mode 100644
+index 0000000..b49ed6c
+--- /dev/null
++++ b/src/main/java/com/exiwave/games/room/GameRoomPlayer.java
+@@ -0,0 +1,55 @@
++package com.exiwave.games.room;
++
++import jakarta.persistence.*;
++
++import java.time.Instant;
++import java.util.UUID;
++
++/** A seat in a room. {@code leftAt} set = the player walked out (lobby rows are deleted instead, so the seat frees up). */
++@Entity
++@Table(name = "game_room_player")
++public class GameRoomPlayer {
++    @EmbeddedId private RoomUserId id;
++    @Column(nullable = false) private int seat;
++    private Integer team;
++    @Column(nullable = false) private boolean ready;
++    @Column(nullable = false) private boolean connected = true;
++    @Column(name = "result_rank") private Integer resultRank;
++    private Integer score;
++    @Column(name = "rating_delta") private Integer ratingDelta;
++    @Column(name = "last_nonce", length = 64) private String lastNonce;
++    @Column(name = "joined_at", nullable = false) private Instant joinedAt;
++    @Column(name = "left_at") private Instant leftAt;
++
++    protected GameRoomPlayer() {}
++
++    public GameRoomPlayer(UUID roomId, UUID userId, int seat, Integer team, boolean ready, Instant now) {
++        this.id = new RoomUserId(roomId, userId);
++        this.seat = seat;
++        this.team = team;
++        this.ready = ready;
++        this.joinedAt = now;
++    }
++
++    public RoomUserId getId() { return id; }
++    public UUID getRoomId() { return id.getRoomId(); }
++    public UUID getUserId() { return id.getUserId(); }
++    public int getSeat() { return seat; }
++    public Integer getTeam() { return team; }
++    public boolean isReady() { return ready; }
++    public boolean isConnected() { return connected; }
++    public Integer getResultRank() { return resultRank; }
++    public Integer getScore() { return score; }
++    public Integer getRatingDelta() { return ratingDelta; }
++    public String getLastNonce() { return lastNonce; }
++    public Instant getJoinedAt() { return joinedAt; }
++    public Instant getLeftAt() { return leftAt; }
++    public boolean hasLeft() { return leftAt != null; }
++
++    public void setReady(boolean ready) { this.ready = ready; }
++    public void setConnected(boolean connected) { this.connected = connected; }
++    public void leave(Instant now) { this.leftAt = now; this.connected = false; this.ready = false; }
++    public void rejoin(int seat, Integer team, Instant now) { this.seat = seat; this.team = team; this.leftAt = null; this.connected = true; this.ready = false; this.joinedAt = now; }
++    public void setLastNonce(String nonce) { this.lastNonce = nonce; }
++    public void result(int rank, int score, int ratingDelta) { this.resultRank = rank; this.score = score; this.ratingDelta = ratingDelta; }
++}
+diff --git a/src/main/java/com/exiwave/games/room/InviteState.java b/src/main/java/com/exiwave/games/room/InviteState.java
+new file mode 100644
+index 0000000..79c9c7d
+--- /dev/null
++++ b/src/main/java/com/exiwave/games/room/InviteState.java
+@@ -0,0 +1,3 @@
++package com.exiwave.games.room;
++
++public enum InviteState { PENDING, ACCEPTED, DECLINED, EXPIRED }
+diff --git a/src/main/java/com/exiwave/games/room/MultiplayerElo.java b/src/main/java/com/exiwave/games/room/MultiplayerElo.java
+new file mode 100644
+index 0000000..baade79
+--- /dev/null
++++ b/src/main/java/com/exiwave/games/room/MultiplayerElo.java
+@@ -0,0 +1,44 @@
++package com.exiwave.games.room;
++
++import com.exiwave.games.Elo;
++import com.exiwave.games.GameType;
++
++import java.util.LinkedHashMap;
++import java.util.Map;
++
++/**
++ * ELO for tables of 2–6: each player is scored against the average rating of the others. The
++ * outcome is linear in finishing place over the distinct places (1st = 1.0, last = 0.0; team-mates share one), so a
++ * mid-table finish moves a rating little. K = 24 for Ludo (dice luck), 32 for Blitz.
++ */
++public final class MultiplayerElo {
++    public static final int K_LUDO = 24;
++    public static final int K_BLITZ = 32;
++    private MultiplayerElo() {}
++
++    public static int kFor(GameType game) { return game == GameType.LUDO ? K_LUDO : K_BLITZ; }
++
++    /** 1.0 for first place, 0.0 for last, linear in between over the number of distinct {@code places}; a lone place scores 1.0. */
++    public static double outcome(int rank, int places) {
++        if (places <= 1) return 1.0;
++        return Math.max(0.0, Math.min(1.0, (places - rank) / (double) (places - 1)));
++    }
++
++    public static int delta(int k, int rating, int averageOthers, double outcome) {
++        return (int) Math.round(k * (outcome - Elo.expected(rating, averageOthers)));
++    }
++
++    /** Rating deltas per seat for the given seat→rating and seat→rank maps. */
++    public static Map<Integer, Integer> deltas(int k, Map<Integer, Integer> ratings, Map<Integer, Integer> ranks) {
++        Map<Integer, Integer> out = new LinkedHashMap<>();
++        int n = ratings.size();
++        int places = (int) ranks.values().stream().distinct().count();
++        for (var e : ratings.entrySet()) {
++            int sum = 0;
++            for (var o : ratings.entrySet()) if (!o.getKey().equals(e.getKey())) sum += o.getValue();
++            int avg = n > 1 ? Math.round(sum / (float) (n - 1)) : e.getValue();
++            out.put(e.getKey(), delta(k, e.getValue(), avg, outcome(ranks.getOrDefault(e.getKey(), places), places)));
++        }
++        return out;
++    }
++}
+diff --git a/src/main/java/com/exiwave/games/room/RoomController.java b/src/main/java/com/exiwave/games/room/RoomController.java
+new file mode 100644
+index 0000000..9d7f742
+--- /dev/null
++++ b/src/main/java/com/exiwave/games/room/RoomController.java
+@@ -0,0 +1,39 @@
++package com.exiwave.games.room;
++
++import com.exiwave.common.api.ApiResponse;
++import com.exiwave.common.security.AuthenticatedUser;
++import com.exiwave.games.room.dto.RoomDtos.*;
++import io.swagger.v3.oas.annotations.tags.Tag;
++import jakarta.validation.Valid;
++import org.springframework.security.core.annotation.AuthenticationPrincipal;
++import org.springframework.web.bind.annotation.*;
++
++import java.util.List;
++import java.util.UUID;
++
++@RestController
++@RequestMapping("/api/v1/games")
++@Tag(name = "Games")
++public class RoomController {
++    private final RoomService rooms;
++
++    public RoomController(RoomService rooms) { this.rooms = rooms; }
++
++    @PostMapping("/rooms") public ApiResponse<RoomView> create(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody CreateRoom req) { return ApiResponse.ok(rooms.create(me, req)); }
++    @GetMapping("/rooms") public ApiResponse<List<RoomSummary>> list(@AuthenticationPrincipal AuthenticatedUser me, @RequestParam(defaultValue = "active") String state, @RequestParam(defaultValue = "0") int page) { return ApiResponse.ok(rooms.list(me, state, page)); }
++    @GetMapping("/rooms/{id}") public ApiResponse<RoomView> get(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) { return ApiResponse.ok(rooms.get(me, id)); }
++    @PostMapping("/rooms/{id}/invite") public ApiResponse<RoomView> invite(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id, @Valid @RequestBody InviteRequest req) { return ApiResponse.ok(rooms.invite(me, id, req)); }
++    @PostMapping("/rooms/{id}/join") public ApiResponse<RoomView> join(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) { return ApiResponse.ok(rooms.join(me, id)); }
++    @PostMapping("/rooms/{id}/decline") public ApiResponse<RoomView> decline(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) { return ApiResponse.ok(rooms.decline(me, id)); }
++    @PostMapping("/rooms/{id}/leave") public ApiResponse<RoomView> leave(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) { return ApiResponse.ok(rooms.leave(me, id)); }
++    @PostMapping("/rooms/{id}/ready") public ApiResponse<RoomView> ready(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id, @Valid @RequestBody ReadyRequest req) { return ApiResponse.ok(rooms.ready(me, id, req.ready())); }
++    @PostMapping("/rooms/{id}/start") public ApiResponse<RoomView> start(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) { return ApiResponse.ok(rooms.start(me, id)); }
++    @PostMapping("/rooms/{id}/action") public ApiResponse<RoomView> action(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id, @Valid @RequestBody ActionRequest req) { return ApiResponse.ok(rooms.action(me, id, req)); }
++    @PostMapping("/rooms/{id}/rematch") public ApiResponse<RoomView> rematch(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) { return ApiResponse.ok(rooms.rematch(me, id)); }
++
++    @PostMapping("/queue") public ApiResponse<QueueStatus> queue(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody QueueRequest req) { return ApiResponse.ok(rooms.queue(me, req)); }
++    @DeleteMapping("/queue") public ApiResponse<QueueStatus> dequeue(@AuthenticationPrincipal AuthenticatedUser me) { return ApiResponse.ok(rooms.dequeue(me)); }
++
++    @GetMapping("/rivalry/{userId}") public ApiResponse<RivalryView> rivalry(@PathVariable UUID userId) { return ApiResponse.ok(rooms.rivalry(userId)); }
++    @GetMapping("/profile/{userId}") public ApiResponse<ProfileView> profile(@PathVariable UUID userId) { return ApiResponse.ok(rooms.profile(userId)); }
++}
+diff --git a/src/main/java/com/exiwave/games/room/RoomMode.java b/src/main/java/com/exiwave/games/room/RoomMode.java
+new file mode 100644
+index 0000000..37fb9b4
+--- /dev/null
++++ b/src/main/java/com/exiwave/games/room/RoomMode.java
+@@ -0,0 +1,20 @@
++package com.exiwave.games.room;
++
++import com.exiwave.common.error.ApiException;
++import com.exiwave.games.GameType;
++
++/** Ludo variants: CLASSIC (4 tokens, 6 to leave base), QUICK (2 tokens, leave base on any roll), TEAM (4 players, seats 0+2 vs 1+3). Blitz is CLASSIC only. */
++public enum RoomMode {
++    CLASSIC, QUICK, TEAM;
++
++    public static RoomMode parse(GameType game, String s) {
++        RoomMode m;
++        if (s == null || s.isBlank()) m = CLASSIC;
++        else {
++            try { m = valueOf(s.trim().toUpperCase()); }
++            catch (Exception e) { throw ApiException.badRequest("mode must be CLASSIC, QUICK or TEAM."); }
++        }
++        if (game == GameType.BLITZ && m != CLASSIC) throw ApiException.badRequest("Blitz has no " + m + " mode.");
++        return m;
++    }
++}
+diff --git a/src/main/java/com/exiwave/games/room/RoomRepositories.java b/src/main/java/com/exiwave/games/room/RoomRepositories.java
+new file mode 100644
+index 0000000..55e2bc2
+--- /dev/null
++++ b/src/main/java/com/exiwave/games/room/RoomRepositories.java
+@@ -0,0 +1,50 @@
++package com.exiwave.games.room;
++
++import org.springframework.data.domain.Pageable;
++import org.springframework.data.jpa.repository.JpaRepository;
++import org.springframework.data.jpa.repository.Modifying;
++import org.springframework.data.jpa.repository.Query;
++
++import java.time.Instant;
++import java.util.Collection;
++import java.util.List;
++import java.util.Optional;
++import java.util.UUID;
++
++public final class RoomRepositories {
++    private RoomRepositories() {}
++
++    public interface Rooms extends JpaRepository<GameRoom, UUID> {
++        @Query("select r.id from GameRoom r where r.state = :state")
++        List<UUID> findIdsByState(RoomState state);
++
++        @Query("select r from GameRoom r where r.state = 'LOBBY' and r.expiresAt <= :now")
++        List<GameRoom> findExpiredLobbies(Instant now, Pageable pageable);
++
++        long countByHostIdAndStateIn(UUID hostId, Collection<RoomState> states);
++
++        Optional<GameRoom> findFirstByRematchOfOrderByCreatedAtAsc(UUID rematchOf);
++
++        @Query("select r from GameRoom r join GameRoomPlayer p on p.id.roomId = r.id where p.id.userId = :userId and r.state in :states order by r.createdAt desc")
++        List<GameRoom> findMineInStates(UUID userId, Collection<RoomState> states, Pageable pageable);
++
++        @Query("select r from GameRoom r join GameRoomPlayer p on p.id.roomId = r.id where p.id.userId = :userId and r.state = 'FINISHED' order by r.finishedAt desc")
++        List<GameRoom> findFinishedOf(UUID userId, Pageable pageable);
++
++        @Modifying @Query("delete from GameRoom r where r.hostId = :userId")
++        int deleteHostedBy(UUID userId);
++    }
++
++    public interface Players extends JpaRepository<GameRoomPlayer, RoomUserId> {
++        List<GameRoomPlayer> findByIdRoomIdOrderBySeatAsc(UUID roomId);
++        List<GameRoomPlayer> findByIdRoomIdIn(Collection<UUID> roomIds);
++        @Modifying @Query("delete from GameRoomPlayer p where p.id.userId = :userId")
++        int deleteByUser(UUID userId);
++    }
++
++    public interface Invites extends JpaRepository<GameRoomInvite, RoomUserId> {
++        List<GameRoomInvite> findByIdRoomId(UUID roomId);
++        @Modifying @Query("delete from GameRoomInvite i where i.id.userId = :userId")
++        int deleteByUser(UUID userId);
++    }
++}
+diff --git a/src/main/java/com/exiwave/games/room/RoomService.java b/src/main/java/com/exiwave/games/room/RoomService.java
+new file mode 100644
+index 0000000..2a02029
+--- /dev/null
++++ b/src/main/java/com/exiwave/games/room/RoomService.java
+@@ -0,0 +1,661 @@
++package com.exiwave.games.room;
++
++import com.exiwave.common.error.ApiException;
++import com.exiwave.common.error.ErrorCode;
++import com.exiwave.common.events.DomainEvents;
++import com.exiwave.common.lifecycle.AccountDataEraser;
++import com.exiwave.common.ratelimit.RateLimiter;
++import com.exiwave.common.security.AuthenticatedUser;
++import com.exiwave.games.*;
++import com.exiwave.games.dto.GameDtos.RatingView;
++import com.exiwave.games.engine.Json;
++import com.exiwave.games.room.dto.RoomDtos.*;
++import com.exiwave.games.room.engine.RoomEngine;
++import com.exiwave.games.room.engine.RoomEngine.Result;
++import com.exiwave.games.room.engine.RoomEngine.Seat;
++import com.exiwave.identity.DeviceRepository;
++import com.exiwave.identity.UserService;
++import com.exiwave.identity.dto.UserDtos.PublicProfile;
++import com.exiwave.privacy.Channel;
++import com.exiwave.privacy.CommunicationAuthorizationService;
++import com.fasterxml.jackson.databind.JsonNode;
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
++import org.springframework.context.ApplicationEventPublisher;
++import org.springframework.data.domain.PageRequest;
++import org.springframework.data.redis.core.StringRedisTemplate;
++import org.springframework.stereotype.Service;
++import org.springframework.transaction.annotation.Transactional;
++
++import java.security.SecureRandom;
++import java.time.Clock;
++import java.time.Duration;
++import java.time.Instant;
++import java.util.*;
++import java.util.concurrent.ConcurrentHashMap;
++import java.util.function.Function;
++import java.util.stream.Collectors;
++
++/**
++ * Multiplayer rooms for Ludo (2–4) and Blitz (2–6). A host opens a room and invites contacts (or makes
++ * it PUBLIC); players take seats, say they're ready, the host starts; from then on the engine owns the
++ * match and this service only relays actions, timers and the final standings. Every change goes out as
++ * a {@code game.room} realtime frame carrying each player's own (masked) {@link RoomView}.
++ * <p>Rules enforced here: invitees must be reachable per the MESSAGE policy; at most {@value #MAX_OPEN_ROOMS_PER_HOST}
++ * open rooms per host and {@value #MAX_INVITEES} invitees per room; a lobby idle for {@link #LOBBY_TTL} is abandoned;
++ * a running room everyone left is abandoned; a match is settled exactly once (state check + optimistic
++ * version on {@code game_room}), rating each player against the average of the others.
++ */
++@Service
++public class RoomService implements AccountDataEraser {
++    private static final Logger log = LoggerFactory.getLogger(RoomService.class);
++    public static final String FRAME_TYPE = "game.room";
++    static final Duration LOBBY_TTL = Duration.ofMinutes(10);
++    static final Duration QUEUE_TTL = Duration.ofMinutes(10);
++    static final int MAX_OPEN_ROOMS_PER_HOST = 3;
++    static final int MAX_INVITEES = 6;
++    static final int PAGE_SIZE = 20;
++    static final int RECENT = 10;
++    static final String QUEUE_KEY = "games:queue:";
++    private static final List<RoomState> OPEN = List.of(RoomState.LOBBY, RoomState.PLAYING);
++    private static final SecureRandom SEEDS = new SecureRandom();
++
++    /** A room plus its seats and invites, loaded once per request. */
++    record Ctx(GameRoom room, List<GameRoomPlayer> players, List<GameRoomInvite> invites) {
++        Optional<GameRoomPlayer> player(UUID userId) { return players.stream().filter(p -> p.getUserId().equals(userId)).findFirst(); }
++        Optional<GameRoomInvite> invite(UUID userId) { return invites.stream().filter(i -> i.getUserId().equals(userId)).findFirst(); }
++        List<GameRoomPlayer> seated() { return players.stream().filter(p -> !p.hasLeft()).toList(); }
++        List<UUID> playerIds() { return players.stream().map(GameRoomPlayer::getUserId).toList(); }
++        List<UUID> pendingInviteeIds() { return invites.stream().filter(GameRoomInvite::isPending).map(GameRoomInvite::getUserId).toList(); }
++    }
++
++    private final RoomRepositories.Rooms rooms;
++    private final RoomRepositories.Players players;
++    private final RoomRepositories.Invites invites;
++    private final GameRepositories.Ratings ratings;
++    private final GameRepositories.Challenges challenges;
++    private final Map<GameType, RoomEngine> engines = new EnumMap<>(GameType.class);
++    private final UserService users;
++    private final DeviceRepository devices;
++    private final CommunicationAuthorizationService authz;
++    private final RateLimiter rateLimiter;
++    private final ApplicationEventPublisher events;
++    private final StringRedisTemplate redis;
++    private final Clock clock;
++    /** Rooms in PLAYING on this instance's watch; the ticker drives their timers. */
++    private final Set<UUID> active = ConcurrentHashMap.newKeySet();
++
++    public RoomService(RoomRepositories.Rooms rooms, RoomRepositories.Players players, RoomRepositories.Invites invites,
++                       GameRepositories.Ratings ratings, GameRepositories.Challenges challenges, List<RoomEngine> engines,
++                       UserService users, DeviceRepository devices, CommunicationAuthorizationService authz, RateLimiter rateLimiter,
++                       ApplicationEventPublisher events, StringRedisTemplate redis, Clock clock) {
++        this.rooms = rooms; this.players = players; this.invites = invites; this.ratings = ratings; this.challenges = challenges;
++        engines.forEach(e -> this.engines.put(e.type(), e));
++        this.users = users; this.devices = devices; this.authz = authz; this.rateLimiter = rateLimiter;
++        this.events = events; this.redis = redis; this.clock = clock;
++    }
++
++    // ------------------------------------------------------------------ lobby
++
++    @Transactional
++    public RoomView create(AuthenticatedUser me, CreateRoom req) {
++        GameType game = roomGame(req.game());
++        RoomMode mode = RoomMode.parse(game, req.mode());
++        RoomVisibility visibility = RoomVisibility.parse(req.visibility());
++        int limit = maxFor(game);
++        int max = req.maxPlayers() == null ? limit : req.maxPlayers();
++        if (max < 2 || max > limit) throw ApiException.badRequest(game.name() + " rooms take 2 to " + limit + " players.");
++        int min = 2;
++        if (mode == RoomMode.TEAM) { max = 4; min = 4; }
++        List<UUID> invitees = distinctOthers(req.invitees(), me.userId());
++        if (invitees.size() > MAX_INVITEES) throw ApiException.badRequest("You can invite at most " + MAX_INVITEES + " people.");
++        if (invitees.size() > max - 1) throw ApiException.badRequest("More invitees than free seats.");
++        if (rooms.countByHostIdAndStateIn(me.userId(), OPEN) >= MAX_OPEN_ROOMS_PER_HOST) throw ApiException.badRequest("You already have " + MAX_OPEN_ROOMS_PER_HOST + " open rooms.");
++        checkInvitees(me.userId(), invitees);
++        Instant now = clock.instant();
++        GameRoom room = rooms.save(new GameRoom(game, mode, visibility, me.userId(), min, max, null, now, now.plus(LOBBY_TTL)));
++        Ctx ctx = new Ctx(room, new ArrayList<>(), new ArrayList<>());
++        ctx.players.add(players.save(new GameRoomPlayer(room.getId(), me.userId(), 0, teamFor(mode, 0), false, now)));
++        addInvites(ctx, invitees, now, "invited");
++        return view(ctx, me.userId());
++    }
++
++    /** Host adds invitees to an open lobby. */
++    @Transactional
++    public RoomView invite(AuthenticatedUser me, UUID roomId, InviteRequest req) {
++        Ctx ctx = openLobby(roomId);
++        if (!ctx.room.isHost(me.userId())) throw ApiException.forbidden("Only the host can invite.");
++        List<UUID> invitees = distinctOthers(req.userIds(), me.userId()).stream()
++                .filter(u -> ctx.player(u).map(GameRoomPlayer::hasLeft).orElse(true))
++                .filter(u -> ctx.invite(u).map(i -> !i.isPending()).orElse(true)).toList();
++        long pending = ctx.invites.stream().filter(GameRoomInvite::isPending).count();
++        if (pending + invitees.size() > MAX_INVITEES) throw ApiException.badRequest("You can invite at most " + MAX_INVITEES + " people.");
++        checkInvitees(me.userId(), invitees);
++        Instant now = clock.instant();
++        ctx.room.touch(now.plus(LOBBY_TTL));
++        rooms.save(ctx.room);
++        addInvites(ctx, invitees, now, "invited");
++        return view(ctx, me.userId());
++    }
++
++    @Transactional
++    public RoomView join(AuthenticatedUser me, UUID roomId) {
++        Ctx ctx = openLobby(roomId);
++        GameRoom room = ctx.room;
++        Optional<GameRoomPlayer> existing = ctx.player(me.userId());
++        if (existing.isPresent() && !existing.get().hasLeft()) return view(ctx, me.userId());
++        Optional<GameRoomInvite> invite = ctx.invite(me.userId());
++        boolean invited = invite.map(GameRoomInvite::isPending).orElse(false);
++        if (!invited && room.getVisibility() != RoomVisibility.PUBLIC) throw ApiException.forbidden("You weren't invited to this room.");
++        if (invited && !authz.authorize(me.userId(), room.getHostId(), Channel.MESSAGE).authorized()) throw ApiException.forbidden("You can't play with this person right now.");
++        if (ctx.seated().size() >= room.getMaxPlayers()) throw ApiException.invalidState("This room is full.");
++        Instant now = clock.instant();
++        int seat = freeSeat(ctx);
++        GameRoomPlayer p = existing.orElseGet(() -> new GameRoomPlayer(room.getId(), me.userId(), seat, teamFor(room.getMode(), seat), false, now));
++        if (existing.isPresent()) p.rejoin(seat, teamFor(room.getMode(), seat), now); else ctx.players.add(p);
++        players.save(p);
++        invite.ifPresent(i -> { i.setState(InviteState.ACCEPTED); invites.save(i); });
++        room.touch(now.plus(LOBBY_TTL));
++        rooms.save(room);
++        frame(ctx, "joined", ctx.playerIds());
++        return view(ctx, me.userId());
++    }
++
++    @Transactional
++    public RoomView decline(AuthenticatedUser me, UUID roomId) {
++        Ctx ctx = load(roomId);
++        GameRoomInvite i = ctx.invite(me.userId()).filter(GameRoomInvite::isPending).orElseThrow(() -> ApiException.invalidState("No open invite for this room."));
++        i.setState(InviteState.DECLINED);
++        invites.save(i);
++        frame(ctx, "left", ctx.playerIds());
++        return view(ctx, me.userId());
++    }
++
++    @Transactional
++    public RoomView ready(AuthenticatedUser me, UUID roomId, boolean ready) {
++        Ctx ctx = openLobby(roomId);
++        GameRoomPlayer p = seatedPlayer(ctx, me.userId());
++        p.setReady(ready);
++        players.save(p);
++        ctx.room.touch(clock.instant().plus(LOBBY_TTL));
++        rooms.save(ctx.room);
++        frame(ctx, "ready", ctx.playerIds());
++        return view(ctx, me.userId());
++    }
++
++    @Transactional
++    public RoomView start(AuthenticatedUser me, UUID roomId) {
++        Ctx ctx = openLobby(roomId);
++        if (!ctx.room.isHost(me.userId())) throw ApiException.forbidden("Only the host can start the match.");
++        String blocker = startBlocker(ctx);
++        if (blocker != null) throw ApiException.invalidState(blocker);
++        startNow(ctx, clock.instant());
++        return view(ctx, me.userId());
++    }
++
++    private void startNow(Ctx ctx, Instant now) {
++        GameRoom room = ctx.room;
++        List<Seat> seats = ctx.seated().stream().sorted(Comparator.comparingInt(GameRoomPlayer::getSeat))
++                .map(p -> new Seat(p.getSeat(), p.getUserId(), p.getTeam())).toList();
++        String state = engine(room).init(seats, room.getMode().name(), SEEDS.nextLong(), now);
++        room.start(state, now);
++        rooms.save(room);
++        active.add(room.getId());
++        frame(ctx, "started", ctx.playerIds());
++    }
++
++    /** Why the host can't start yet, or null when they can (enough seats taken and every guest ready). */
++    String startBlocker(Ctx ctx) {
++        List<GameRoomPlayer> seated = ctx.seated();
++        if (seated.size() < ctx.room.getMinPlayers()) return "Waiting for at least " + ctx.room.getMinPlayers() + " players.";
++        if (seated.stream().anyMatch(p -> !p.isReady() && !p.getUserId().equals(ctx.room.getHostId()))) return "Not everyone is ready.";
++        return null;
++    }
++
++    @Transactional
++    public RoomView leave(AuthenticatedUser me, UUID roomId) {
++        Ctx ctx = load(roomId);
++        GameRoom room = ctx.room;
++        GameRoomPlayer p = ctx.player(me.userId()).orElseThrow(() -> ApiException.forbidden("You're not in this room."));
++        Instant now = clock.instant();
++        switch (room.getState()) {
++            case LOBBY -> {
++                if (p.hasLeft()) return view(ctx, me.userId());
++                players.delete(p);
++                ctx.players.remove(p);
++                if (ctx.seated().isEmpty()) {
++                    abandon(ctx, now);
++                } else {
++                    if (room.isHost(me.userId())) room.transferHost(ctx.seated().get(0).getUserId());
++                    room.touch(now.plus(LOBBY_TTL));
++                    rooms.save(room);
++                    List<UUID> to = new ArrayList<>(ctx.playerIds());
++                    to.add(me.userId());
++                    frame(ctx, "left", to);
++                }
++            }
++            case PLAYING -> {
++                if (p.hasLeft()) return view(ctx, me.userId());
++                p.leave(now);
++                players.save(p);
++                String next = engine(room).leave(room.getStateJson(), p.getSeat(), now);
++                room.updateState(next);
++                if (ctx.seated().isEmpty()) {
++                    abandon(ctx, now);
++                } else if (!settleIfFinished(ctx, now)) {
++                    rooms.save(room);
++                    frame(ctx, "left", ctx.playerIds());
++                }
++            }
++            default -> { }
++        }
++        return view(ctx, me.userId());
++    }
++
++    // ------------------------------------------------------------------ play
++
++    @Transactional
++    public RoomView action(AuthenticatedUser me, UUID roomId, ActionRequest req) {
++        Ctx ctx = load(roomId);
++        GameRoom room = ctx.room;
++        if (room.getState() != RoomState.PLAYING) throw ApiException.invalidState("The match isn't in progress.");
++        GameRoomPlayer p = seatedPlayer(ctx, me.userId());
++        JsonNode nonceNode = Json.read(req.payload()).get("nonce");
++        String nonce = nonceNode == null || nonceNode.isNull() ? null : nonceNode.asText();
++        if (nonce != null && nonce.length() > 64) throw ApiException.badRequest("nonce too long.");
++        if (nonce != null && nonce.equals(p.getLastNonce())) return view(ctx, me.userId());   // retried request: already applied
++        Instant now = clock.instant();
++        String before = room.getStateJson();
++        String next = engine(room).apply(before, p.getSeat(), req.payload(), now);
++        if (nonce != null) { p.setLastNonce(nonce); players.save(p); }
++        if (!next.equals(before)) {
++            room.updateState(next);
++            if (!settleIfFinished(ctx, now)) {
++                rooms.save(room);
++                frame(ctx, "state", ctx.playerIds());
++            }
++        }
++        return view(ctx, me.userId());
++    }
++
++    /** One timer step for a PLAYING room; returns whether it is still playing (the ticker drops it otherwise). */
++    @Transactional
++    public boolean tick(UUID roomId, Instant now) {
++        Optional<GameRoom> found = rooms.findById(roomId);
++        if (found.isEmpty() || found.get().getState() != RoomState.PLAYING) return false;
++        GameRoom room = found.get();
++        String before = room.getStateJson();
++        String next = engine(room).tick(before, now);
++        if (next.equals(before)) return true;
++        room.updateState(next);
++        Ctx ctx = new Ctx(room, new ArrayList<>(players.findByIdRoomIdOrderBySeatAsc(roomId)), new ArrayList<>(invites.findByIdRoomId(roomId)));
++        if (!settleIfFinished(ctx, now)) {
++            rooms.save(room);
++            frame(ctx, "state", ctx.playerIds());
++            return true;
++        }
++        return false;
++    }
++
++    /**
++     * Settles the match if the engine reports a result: ranks, scores and rating deltas per player,
++     * ELO against the average of the others (K per game), exactly once ({@link GameRoom#finish} refuses
++     * a second settlement and the optimistic version rejects a concurrent one).
++     */
++    boolean settleIfFinished(Ctx ctx, Instant now) {
++        GameRoom room = ctx.room;
++        Optional<Result> result = engine(room).result(room.getStateJson());
++        if (result.isEmpty()) return false;
++        room.finish(now);
++        Result r = result.get();
++        Map<Integer, GameRoomPlayer> bySeat = ctx.players.stream().collect(Collectors.toMap(GameRoomPlayer::getSeat, Function.identity(), (a, b) -> a));
++        Map<Integer, GameRating> rating = new LinkedHashMap<>();
++        Map<Integer, Integer> before = new LinkedHashMap<>();
++        for (GameRoomPlayer p : ctx.players) {
++            GameRating g = ratings.findById(new GameRating.Key(p.getUserId(), room.getGame())).orElseGet(() -> new GameRating(p.getUserId(), room.getGame(), now));
++            rating.put(p.getSeat(), g);
++            before.put(p.getSeat(), g.getRating());
++        }
++        int n = ctx.players.size();
++        Map<Integer, Integer> ranks = new LinkedHashMap<>();
++        for (int seat : bySeat.keySet()) ranks.put(seat, r.ranks().getOrDefault(seat, n));
++        Map<Integer, Integer> deltas = MultiplayerElo.deltas(MultiplayerElo.kFor(room.getGame()), before, ranks);
++        for (GameRoomPlayer p : ctx.players) {
++            int rank = ranks.get(p.getSeat());
++            int delta = deltas.get(p.getSeat());
++            GameRating g = rating.get(p.getSeat());
++            g.record(delta, rank == 1 ? 1.0 : 0.0, now);
++            ratings.save(g);
++            p.result(rank, r.scores().getOrDefault(p.getSeat(), 0), delta);
++            players.save(p);
++        }
++        rooms.save(room);
++        active.remove(room.getId());
++        frame(ctx, "finished", ctx.playerIds());
++        Map<String, String> data = Map.of("roomId", room.getId().toString(), "game", room.getGame().name(),
++                "winnerId", bySeat.get(r.winnerSeat()) == null ? "" : bySeat.get(r.winnerSeat()).getUserId().toString());
++        for (GameRoomPlayer p : ctx.players) {
++            events.publishEvent(new DomainEvents.PushRequested(p.getUserId(), null, "game.room.finished", "room:" + room.getId() + ":finished", data, false, false));
++        }
++        return true;
++    }
++
++    @Transactional
++    public RoomView rematch(AuthenticatedUser me, UUID roomId) {
++        Ctx src = load(roomId);
++        if (src.room.getState() != RoomState.FINISHED) throw ApiException.invalidState("Only a finished match can be replayed.");
++        if (src.player(me.userId()).isEmpty()) throw ApiException.forbidden("You're not in this room.");
++        Optional<GameRoom> existing = rooms.findFirstByRematchOfOrderByCreatedAtAsc(roomId);
++        if (existing.isPresent()) return view(load(existing.get().getId()), me.userId());
++        Instant now = clock.instant();
++        GameRoom s = src.room;
++        GameRoom room = rooms.save(new GameRoom(s.getGame(), s.getMode(), s.getVisibility(), me.userId(), s.getMinPlayers(), s.getMaxPlayers(), roomId, now, now.plus(LOBBY_TTL)));
++        Ctx ctx = new Ctx(room, new ArrayList<>(), new ArrayList<>());
++        ctx.players.add(players.save(new GameRoomPlayer(room.getId(), me.userId(), 0, teamFor(room.getMode(), 0), false, now)));
++        List<UUID> others = src.playerIds().stream().filter(u -> !u.equals(me.userId()))
++                .filter(users::existsActive)
++                .filter(u -> authz.authorize(me.userId(), u, Channel.MESSAGE).authorized()).toList();
++        addInvites(ctx, others, now, "rematch");
++        return view(ctx, me.userId());
++    }
++
++    // ------------------------------------------------------------------ reads
++
++    @Transactional
++    public RoomView get(AuthenticatedUser me, UUID roomId) {
++        Ctx ctx = load(roomId);
++        boolean member = ctx.player(me.userId()).isPresent() || ctx.invite(me.userId()).isPresent();
++        boolean publicLobby = ctx.room.getVisibility() == RoomVisibility.PUBLIC && ctx.room.getState() == RoomState.LOBBY;
++        if (!member && !publicLobby) throw ApiException.forbidden("You're not in this room.");
++        return view(ctx, me.userId());
++    }
++
++    @Transactional(readOnly = true)
++    public List<RoomSummary> list(AuthenticatedUser me, String state, int page) {
++        boolean finished = "finished".equalsIgnoreCase(state);
++        PageRequest pr = PageRequest.of(Math.max(0, page), PAGE_SIZE);
++        List<GameRoom> found = finished ? rooms.findFinishedOf(me.userId(), pr) : rooms.findMineInStates(me.userId(), OPEN, pr);
++        if (found.isEmpty()) return List.of();
++        Map<UUID, List<GameRoomPlayer>> byRoom = players.findByIdRoomIdIn(found.stream().map(GameRoom::getId).toList()).stream()
++                .collect(Collectors.groupingBy(GameRoomPlayer::getRoomId));
++        List<RoomSummary> out = new ArrayList<>();
++        for (GameRoom r : found) {
++            List<GameRoomPlayer> ps = byRoom.getOrDefault(r.getId(), List.of()).stream().sorted(Comparator.comparingInt(GameRoomPlayer::getSeat)).toList();
++            GameRoomPlayer mine = ps.stream().filter(p -> p.getUserId().equals(me.userId())).findFirst().orElse(null);
++            out.add(new RoomSummary(r.getId(), r.getGame().name(), r.getMode().name(), r.getVisibility().name(), r.getHostId(), r.getState().name(),
++                    (int) ps.stream().filter(p -> !p.hasLeft()).count(), r.getMaxPlayers(), r.getCreatedAt(), r.getStartedAt(), r.getFinishedAt(),
++                    ps.stream().map(GameRoomPlayer::getUserId).toList(),
++                    mine == null ? null : mine.getResultRank(), mine == null ? null : mine.getScore(), mine == null ? null : mine.getRatingDelta()));
++        }
++        return out;
++    }
++
++    @Transactional(readOnly = true)
++    public RivalryView rivalry(UUID userId) {
++        List<RecentResult> all = history(userId);
++        int wins = 0, losses = 0, draws = 0;
++        Map<String, Integer> perGame = new HashMap<>();
++        for (RecentResult r : all) {
++            switch (r.outcome()) { case "won" -> wins++; case "lost" -> losses++; default -> draws++; }
++            perGame.merge(r.game(), 1, Integer::sum);
++        }
++        String most = perGame.entrySet().stream().max(Map.Entry.<String, Integer>comparingByValue().thenComparing(Map.Entry.comparingByKey(Comparator.reverseOrder())))
++                .map(Map.Entry::getKey).orElse(null);
++        return new RivalryView(userId, wins, losses, draws, most, all.stream().limit(RECENT).toList());
++    }
++
++    @Transactional(readOnly = true)
++    public ProfileView profile(UUID userId) {
++        PublicProfile p = users.publicProfiles(List.of(userId)).get(userId);
++        if (p == null) throw ApiException.notFound("User");
++        Instant now = clock.instant();
++        Map<GameType, GameRating> have = new EnumMap<>(GameType.class);
++        ratings.findByUserIdOrderByGameAsc(userId).forEach(r -> have.put(r.getGame(), r));
++        List<RatingView> views = new ArrayList<>();
++        int played = 0, wins = 0, losses = 0, best = GameRating.START_RATING;
++        for (GameType g : GameType.values()) {
++            GameRating r = have.getOrDefault(g, new GameRating(userId, g, now));
++            views.add(GameService.ratingView(r));
++            played += r.getGames(); wins += r.getWins(); losses += r.getLosses(); best = Math.max(best, r.getRating());
++        }
++        double winRate = played == 0 ? 0.0 : Math.round(1000.0 * wins / played) / 1000.0;
++        return new ProfileView(userId, p.displayName(), p.avatarUpdatedAt(), played, wins, losses, winRate, Tier.of(best).label(), views,
++                history(userId).stream().limit(RECENT).toList());
++    }
++
++    /** Finished rooms and challenges of a user, newest first. */
++    private List<RecentResult> history(UUID userId) {
++        List<RecentResult> out = new ArrayList<>();
++        List<GameRoom> finished = rooms.findFinishedOf(userId, PageRequest.of(0, 50));
++        if (!finished.isEmpty()) {
++            Map<UUID, GameRoomPlayer> mine = players.findByIdRoomIdIn(finished.stream().map(GameRoom::getId).toList()).stream()
++                    .filter(p -> p.getUserId().equals(userId)).collect(Collectors.toMap(GameRoomPlayer::getRoomId, Function.identity(), (a, b) -> a));
++            for (GameRoom r : finished) {
++                GameRoomPlayer p = mine.get(r.getId());
++                String outcome = p == null || p.getResultRank() == null ? "lost" : p.getResultRank() == 1 ? "won" : "lost";
++                out.add(new RecentResult(r.getId(), null, r.getGame().name(), outcome, r.getFinishedAt()));
++            }
++        }
++        for (GameChallenge c : challenges.findMineInStates(userId, List.of(ChallengeState.FINISHED), PageRequest.of(0, 50))) {
++            String outcome = c.getWinnerId() == null ? "draw" : c.getWinnerId().equals(userId) ? "won" : "lost";
++            out.add(new RecentResult(null, c.getId(), c.getGame().name(), outcome, c.getFinishedAt()));
++        }
++        out.sort(Comparator.comparing(RecentResult::finishedAt, Comparator.nullsLast(Comparator.reverseOrder())));
++        return out;
++    }
++
++    // ------------------------------------------------------------------ matchmaking
++
++    /** Joins the public queue for a game; if enough players are already waiting the room starts at once. */
++    @Transactional
++    public QueueStatus queue(AuthenticatedUser me, QueueRequest req) {
++        GameType game = roomGame(req.game());
++        String key = QUEUE_KEY + game.name();
++        try {
++            redis.opsForList().remove(key, 0, me.userId().toString());
++            redis.opsForList().rightPush(key, me.userId().toString());
++            redis.expire(key, QUEUE_TTL);
++        } catch (RuntimeException e) {
++            log.warn("matchmaking queue unavailable: {}", e.getClass().getSimpleName());
++            throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE, "Matchmaking is unavailable right now.");
++        }
++        Optional<Ctx> made = matchmake(game);
++        UUID roomId = made.filter(c -> c.player(me.userId()).isPresent()).map(c -> c.room.getId()).orElse(null);
++        return new QueueStatus(true, roomId);
++    }
++
++    @Transactional
++    public QueueStatus dequeue(AuthenticatedUser me) {
++        try {
++            for (GameType g : GameType.values()) if (g.isRoomGame()) redis.opsForList().remove(QUEUE_KEY + g.name(), 0, me.userId().toString());
++        } catch (RuntimeException e) {
++            log.warn("matchmaking queue unavailable: {}", e.getClass().getSimpleName());
++        }
++        return new QueueStatus(false, null);
++    }
++
++    /**
++     * Pairs waiting players: with at least two in the queue, up to a full table is taken, a PUBLIC room
++     * is created with everyone auto-ready and started immediately (min players is 2 for both games).
++     */
++    @Transactional
++    public Optional<Ctx> matchmake(GameType game) {
++        String key = QUEUE_KEY + game.name();
++        List<UUID> picked = new ArrayList<>();
++        try {
++            Long size = redis.opsForList().size(key);
++            if (size == null || size < 2) return Optional.empty();
++            int max = maxFor(game);
++            while (picked.size() < max) {
++                String v = redis.opsForList().leftPop(key);
++                if (v == null) break;
++                UUID u;
++                try { u = UUID.fromString(v); } catch (IllegalArgumentException e) { continue; }
++                if (!picked.contains(u) && users.existsActive(u)) picked.add(u);
++            }
++            if (picked.size() < 2) {
++                for (int i = picked.size() - 1; i >= 0; i--) redis.opsForList().leftPush(key, picked.get(i).toString());
++                return Optional.empty();
++            }
++        } catch (RuntimeException e) {
++            log.warn("matchmaking skipped: {}", e.getClass().getSimpleName());
++            return Optional.empty();
++        }
++        Instant now = clock.instant();
++        GameRoom room = rooms.save(new GameRoom(game, RoomMode.CLASSIC, RoomVisibility.PUBLIC, picked.get(0), 2, maxFor(game), null, now, now.plus(LOBBY_TTL)));
++        Ctx ctx = new Ctx(room, new ArrayList<>(), new ArrayList<>());
++        for (int i = 0; i < picked.size(); i++) ctx.players.add(players.save(new GameRoomPlayer(room.getId(), picked.get(i), i, null, true, now)));
++        startNow(ctx, now);
++        return Optional.of(ctx);
++    }
++
++    // ------------------------------------------------------------------ housekeeping
++
++    /** Ids of PLAYING rooms (startup refill for the ticker). */
++    @Transactional(readOnly = true)
++    public Set<UUID> loadActive() {
++        active.addAll(rooms.findIdsByState(RoomState.PLAYING));
++        return active;
++    }
++
++    public Set<UUID> activeRooms() { return active; }
++
++    /** Lobbies idle for {@link #LOBBY_TTL} are abandoned; players and pending invitees are told. */
++    @Transactional
++    public int expireLobbies() {
++        Instant now = clock.instant();
++        int n = 0;
++        for (GameRoom r : rooms.findExpiredLobbies(now, PageRequest.of(0, 100))) {
++            abandon(load(r.getId()), now);
++            n++;
++        }
++        return n;
++    }
++
++    private void abandon(Ctx ctx, Instant now) {
++        ctx.room.abandon(now);
++        rooms.save(ctx.room);
++        active.remove(ctx.room.getId());
++        List<UUID> to = new ArrayList<>(ctx.playerIds());
++        for (GameRoomInvite i : ctx.invites) {
++            if (i.isPending()) { i.setState(InviteState.EXPIRED); invites.save(i); }
++            to.add(i.getUserId());
++        }
++        frame(ctx, "abandoned", to);
++    }
++
++    @Override public String domain() { return "game-rooms"; }
++
++    @Override
++    @Transactional
++    public void eraseUserData(UUID userId) {
++        invites.deleteByUser(userId);
++        players.deleteByUser(userId);
++        rooms.deleteHostedBy(userId);
++    }
++
++    // ------------------------------------------------------------------ helpers
++
++    private Ctx load(UUID roomId) {
++        GameRoom room = rooms.findById(roomId).orElseThrow(() -> ApiException.notFound("Room"));
++        Ctx ctx = new Ctx(room, new ArrayList<>(players.findByIdRoomIdOrderBySeatAsc(roomId)), new ArrayList<>(invites.findByIdRoomId(roomId)));
++        if (room.isLobbyExpired(clock.instant())) abandon(ctx, clock.instant());
++        return ctx;
++    }
++
++    private Ctx openLobby(UUID roomId) {
++        Ctx ctx = load(roomId);
++        if (ctx.room.getState() != RoomState.LOBBY) throw ApiException.invalidState("This room is no longer open.");
++        return ctx;
++    }
++
++    private static GameRoomPlayer seatedPlayer(Ctx ctx, UUID userId) {
++        return ctx.player(userId).filter(p -> !p.hasLeft()).orElseThrow(() -> ApiException.forbidden("You're not in this room."));
++    }
++
++    private void checkInvitees(UUID inviter, List<UUID> invitees) {
++        if (invitees.isEmpty()) return;
++        for (UUID u : invitees) {
++            if (!users.existsActive(u)) throw ApiException.notFound("User");
++            if (!authz.authorize(inviter, u, Channel.MESSAGE).authorized()) throw ApiException.forbidden("You can't invite this person right now.");
++        }
++        rateLimiter.check("games:invite:" + inviter, 30, Duration.ofMinutes(10));
++    }
++
++    /** Creates PENDING invites, frames the invitees ({@code event}) and pushes {@code game.room.invite}. */
++    private void addInvites(Ctx ctx, List<UUID> invitees, Instant now, String event) {
++        if (invitees.isEmpty()) return;
++        for (UUID u : invitees) {
++            GameRoomInvite i = ctx.invite(u).orElse(null);
++            if (i == null) { i = new GameRoomInvite(ctx.room.getId(), u, now); ctx.invites.add(i); } else i.setState(InviteState.PENDING);
++            invites.save(i);
++        }
++        frame(ctx, event, invitees);
++        List<UUID> others = ctx.playerIds().stream().filter(u -> !invitees.contains(u)).toList();
++        frame(ctx, event, others);
++        Map<String, String> data = Map.of("roomId", ctx.room.getId().toString(), "game", ctx.room.getGame().name(), "hostId", ctx.room.getHostId().toString(),
++                "rematchOf", ctx.room.getRematchOf() == null ? "" : ctx.room.getRematchOf().toString());
++        for (UUID u : invitees) {
++            events.publishEvent(new DomainEvents.PushRequested(u, null, "game.room.invite", "room:" + ctx.room.getId() + ":invite:" + u, data, false, false));
++        }
++    }
++
++    private RoomEngine engine(GameRoom room) {
++        RoomEngine e = engines.get(room.getGame());
++        if (e == null) throw ApiException.badRequest("Unknown game.");
++        return e;
++    }
++
++    static GameType roomGame(String s) {
++        GameType g = GameType.parse(s);
++        if (!g.isRoomGame()) throw ApiException.badRequest(g.name() + " is a 1v1 challenge game, not a room game.");
++        return g;
++    }
++
++    static int maxFor(GameType game) { return game == GameType.LUDO ? 4 : 6; }
++    static Integer teamFor(RoomMode mode, int seat) { return mode == RoomMode.TEAM ? seat % 2 : null; }
++
++    private static List<UUID> distinctOthers(List<UUID> ids, UUID me) {
++        if (ids == null) return List.of();
++        return ids.stream().filter(Objects::nonNull).filter(u -> !u.equals(me)).distinct().toList();
++    }
++
++    private static int freeSeat(Ctx ctx) {
++        Set<Integer> taken = ctx.seated().stream().map(GameRoomPlayer::getSeat).collect(Collectors.toSet());
++        for (int s = 0; s < ctx.room.getMaxPlayers(); s++) if (!taken.contains(s)) return s;
++        throw ApiException.invalidState("This room is full.");
++    }
++
++    /** One frame per active device of each recipient, carrying that user's own view. */
++    private void frame(Ctx ctx, String event, Collection<UUID> recipients) {
++        for (UUID u : new LinkedHashSet<>(recipients)) {
++            RoomFrame f = new RoomFrame(ctx.room.getId(), event, view(ctx, u));
++            devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(u)
++                    .forEach(d -> events.publishEvent(new DomainEvents.RealtimeFrame(u, d.getId(), FRAME_TYPE, f)));
++        }
++    }
++
++    RoomView view(Ctx ctx, UUID viewer) {
++        GameRoom room = ctx.room;
++        List<GameRoomPlayer> ps = ctx.players.stream().sorted(Comparator.comparingInt(GameRoomPlayer::getSeat)).toList();
++        GameRoomPlayer me = ctx.player(viewer).orElse(null);
++        Integer mySeat = me == null ? null : me.getSeat();
++        boolean hasMatch = room.getStateJson() != null && (room.getState() == RoomState.PLAYING || room.getState() == RoomState.FINISHED);
++        Object match = hasMatch && mySeat != null ? engine(room).view(room.getStateJson(), mySeat) : null;
++        boolean myTurn = hasMatch && me != null && !me.hasLeft() && room.getState() == RoomState.PLAYING && engine(room).canAct(room.getStateJson(), mySeat);
++        boolean canStart = room.getState() == RoomState.LOBBY && room.isHost(viewer) && startBlocker(ctx) == null;
++        RoomResult result = null;
++        if (room.getState() == RoomState.FINISHED) {
++            List<GameRoomPlayer> ranked = ps.stream().filter(p -> p.getResultRank() != null)
++                    .sorted(Comparator.comparingInt(GameRoomPlayer::getResultRank).thenComparingInt(GameRoomPlayer::getSeat)).toList();
++            Map<UUID, Integer> scores = new LinkedHashMap<>(), deltas = new LinkedHashMap<>();
++            ranked.forEach(p -> { scores.put(p.getUserId(), p.getScore() == null ? 0 : p.getScore()); deltas.put(p.getUserId(), p.getRatingDelta() == null ? 0 : p.getRatingDelta()); });
++            result = new RoomResult(ranked.stream().map(GameRoomPlayer::getUserId).toList(), ranked.isEmpty() ? null : ranked.get(0).getUserId(), scores, deltas);
++        }
++        return new RoomView(room.getId(), room.getGame().name(), room.getMode().name(), room.getVisibility().name(), room.getHostId(), room.getState().name(),
++                room.getMaxPlayers(), room.getMinPlayers(), room.getCreatedAt(), room.getStartedAt(), room.getFinishedAt(), room.getRematchOf(),
++                ps.stream().map(p -> new RoomPlayerView(p.getUserId(), p.getSeat(), p.getTeam(), p.isReady(), p.isConnected(), p.getResultRank(), p.getScore(), p.getRatingDelta(), p.hasLeft())).toList(),
++                ctx.invites.stream().map(i -> new RoomInviteView(i.getUserId(), i.getState().name())).toList(),
++                mySeat, myTurn, canStart, match, result);
++    }
++}
+diff --git a/src/main/java/com/exiwave/games/room/RoomState.java b/src/main/java/com/exiwave/games/room/RoomState.java
+new file mode 100644
+index 0000000..aa632a9
+--- /dev/null
++++ b/src/main/java/com/exiwave/games/room/RoomState.java
+@@ -0,0 +1,7 @@
++package com.exiwave.games.room;
++
++public enum RoomState {
++    LOBBY, PLAYING, FINISHED, ABANDONED;
++
++    public boolean isActive() { return this == LOBBY || this == PLAYING; }
++}
+diff --git a/src/main/java/com/exiwave/games/room/RoomTicker.java b/src/main/java/com/exiwave/games/room/RoomTicker.java
+new file mode 100644
+index 0000000..58b1ab7
+--- /dev/null
++++ b/src/main/java/com/exiwave/games/room/RoomTicker.java
+@@ -0,0 +1,59 @@
++package com.exiwave.games.room;
++
++import com.exiwave.games.GameType;
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
++import org.springframework.boot.context.event.ApplicationReadyEvent;
++import org.springframework.context.event.EventListener;
++import org.springframework.scheduling.annotation.Scheduled;
++import org.springframework.stereotype.Component;
++
++import java.time.Clock;
++import java.util.List;
++import java.util.UUID;
++
++/**
++ * Drives the engines' clocks: every second each PLAYING room gets {@code engine.tick} (Ludo turn
++ * timeouts, Blitz round ends); the set of active rooms lives in {@link RoomService} and is refilled
++ * from the database on startup. Also expires idle lobbies and runs public matchmaking.
++ */
++@Component
++public class RoomTicker {
++    private static final Logger log = LoggerFactory.getLogger(RoomTicker.class);
++    private final RoomService rooms;
++    private final Clock clock;
++
++    public RoomTicker(RoomService rooms, Clock clock) { this.rooms = rooms; this.clock = clock; }
++
++    @EventListener(ApplicationReadyEvent.class)
++    public void refill() {
++        try { log.info("game rooms: {} playing room(s) resumed", rooms.loadActive().size()); }
++        catch (RuntimeException e) { log.warn("game rooms: could not load active rooms: {}", e.getClass().getSimpleName()); }
++    }
++
++    @Scheduled(fixedDelay = 1000, initialDelay = 5000)
++    public void tick() {
++        for (UUID id : List.copyOf(rooms.activeRooms())) {
++            try {
++                if (!rooms.tick(id, clock.instant())) rooms.activeRooms().remove(id);
++            } catch (RuntimeException e) {
++                log.warn("game room {} tick failed: {}", id, e.toString());
++            }
++        }
++    }
++
++    @Scheduled(fixedDelayString = "PT30S", initialDelayString = "PT20S")
++    public void expireLobbies() {
++        try { rooms.expireLobbies(); }
++        catch (RuntimeException e) { log.warn("game rooms: lobby expiry failed: {}", e.toString()); }
++    }
++
++    @Scheduled(fixedDelayString = "PT2S", initialDelayString = "PT10S")
++    public void matchmake() {
++        for (GameType g : GameType.values()) {
++            if (!g.isRoomGame()) continue;
++            try { for (int i = 0; i < 10 && rooms.matchmake(g).isPresent(); i++) { } }
++            catch (RuntimeException e) { log.warn("game rooms: matchmaking {} failed: {}", g, e.toString()); }
++        }
++    }
++}
+diff --git a/src/main/java/com/exiwave/games/room/RoomUserId.java b/src/main/java/com/exiwave/games/room/RoomUserId.java
+new file mode 100644
+index 0000000..1602000
+--- /dev/null
++++ b/src/main/java/com/exiwave/games/room/RoomUserId.java
+@@ -0,0 +1,24 @@
++package com.exiwave.games.room;
++
++import jakarta.persistence.Column;
++import jakarta.persistence.Embeddable;
++
++import java.io.Serializable;
++import java.util.Objects;
++import java.util.UUID;
++
++/** Composite key (room, user) shared by {@link GameRoomPlayer} and {@link GameRoomInvite}. */
++@Embeddable
++public class RoomUserId implements Serializable {
++    @Column(name = "room_id", nullable = false) private UUID roomId;
++    @Column(name = "user_id", nullable = false) private UUID userId;
++
++    protected RoomUserId() {}
++    public RoomUserId(UUID roomId, UUID userId) { this.roomId = roomId; this.userId = userId; }
++
++    public UUID getRoomId() { return roomId; }
++    public UUID getUserId() { return userId; }
++
++    @Override public boolean equals(Object o) { return o instanceof RoomUserId k && Objects.equals(roomId, k.roomId) && Objects.equals(userId, k.userId); }
++    @Override public int hashCode() { return Objects.hash(roomId, userId); }
++}
+diff --git a/src/main/java/com/exiwave/games/room/RoomVisibility.java b/src/main/java/com/exiwave/games/room/RoomVisibility.java
+new file mode 100644
+index 0000000..93c798c
+--- /dev/null
++++ b/src/main/java/com/exiwave/games/room/RoomVisibility.java
+@@ -0,0 +1,12 @@
++package com.exiwave.games.room;
++
++/** PRIVATE rooms are invite-only; PUBLIC lobbies can be joined by anyone with a free seat (matchmaking creates these). */
++public enum RoomVisibility {
++    PRIVATE, PUBLIC;
++
++    public static RoomVisibility parse(String s) {
++        if (s == null || s.isBlank()) return PRIVATE;
++        try { return valueOf(s.trim().toUpperCase()); }
++        catch (Exception e) { throw com.exiwave.common.error.ApiException.badRequest("visibility must be PRIVATE or PUBLIC."); }
++    }
++}
+diff --git a/src/main/java/com/exiwave/games/room/dto/RoomDtos.java b/src/main/java/com/exiwave/games/room/dto/RoomDtos.java
+new file mode 100644
+index 0000000..967a66e
+--- /dev/null
++++ b/src/main/java/com/exiwave/games/room/dto/RoomDtos.java
+@@ -0,0 +1,45 @@
++package com.exiwave.games.room.dto;
++
++import com.exiwave.games.dto.GameDtos.RatingView;
++import jakarta.validation.constraints.*;
++
++import java.time.Instant;
++import java.util.List;
++import java.util.Map;
++import java.util.UUID;
++
++public final class RoomDtos {
++    private RoomDtos() {}
++
++    public record CreateRoom(@NotBlank @Pattern(regexp = "(?i)LUDO|BLITZ") String game, String mode, String visibility,
++                             @Min(2) @Max(6) Integer maxPlayers, @Size(max = 6) List<UUID> invitees) {}
++    public record InviteRequest(@NotEmpty @Size(max = 6) List<UUID> userIds) {}
++    public record ReadyRequest(boolean ready) {}
++    /** Engine action as a JSON object string; may carry a "nonce" so a retried request is not applied twice. */
++    public record ActionRequest(@NotBlank @Size(max = 4000) String payload) {}
++    public record QueueRequest(@NotBlank @Pattern(regexp = "(?i)LUDO|BLITZ") String game) {}
++    public record QueueStatus(boolean queued, UUID roomId) {}
++
++    public record RoomPlayerView(UUID userId, int seat, Integer team, boolean ready, boolean connected, Integer resultRank, Integer score, Integer ratingDelta, boolean left) {}
++    public record RoomInviteView(UUID userId, String state) {}
++    public record RoomResult(List<UUID> ranking, UUID winnerId, Map<UUID, Integer> scores, Map<UUID, Integer> ratingDeltas) {}
++
++    public record RoomView(UUID id, String game, String mode, String visibility, UUID hostId, String state, int maxPlayers, int minPlayers,
++                           Instant createdAt, Instant startedAt, Instant finishedAt, UUID rematchOf,
++                           List<RoomPlayerView> players, List<RoomInviteView> invites,
++                           Integer mySeat, boolean myTurn, boolean canStart,
++                           /** Engine view for the caller's seat; null in LOBBY. */ Object match,
++                           RoomResult result) {}
++
++    /** Payload of every {@code game.room} realtime frame. */
++    public record RoomFrame(UUID roomId, String event, RoomView view) {}
++
++    public record RoomSummary(UUID id, String game, String mode, String visibility, UUID hostId, String state, int playerCount, int maxPlayers,
++                              Instant createdAt, Instant startedAt, Instant finishedAt, List<UUID> players,
++                              Integer myRank, Integer myScore, Integer myRatingDelta) {}
++
++    public record RecentResult(UUID roomId, UUID challengeId, String game, String outcome, Instant finishedAt) {}
++    public record RivalryView(UUID userId, int wins, int losses, int draws, String mostPlayedGame, List<RecentResult> recent) {}
++    public record ProfileView(UUID userId, String displayName, Instant avatarUpdatedAt, int played, int wins, int losses, double winRate, String tier,
++                              List<RatingView> ratings, List<RecentResult> recent) {}
++}
+diff --git a/src/main/java/com/exiwave/games/room/engine/BlitzEngine.java b/src/main/java/com/exiwave/games/room/engine/BlitzEngine.java
+new file mode 100644
+index 0000000..2dfb635
+--- /dev/null
++++ b/src/main/java/com/exiwave/games/room/engine/BlitzEngine.java
+@@ -0,0 +1,361 @@
++package com.exiwave.games.room.engine;
++
++import com.exiwave.common.error.ApiException;
++import com.exiwave.games.GameType;
++import com.exiwave.games.engine.Json;
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.node.ArrayNode;
++import com.fasterxml.jackson.databind.node.ObjectNode;
++import org.springframework.stereotype.Component;
++
++import java.time.Instant;
++import java.util.*;
++
++/**
++ * Blitz: 2–6 players, {@value #ROUNDS} server-timed rounds of {@value #ROUND_MS} ms with a
++ * {@value #INTERMISSION_MS} ms pause between them. Every player gets the same puzzle in a round:
++ * LIGHTNING_TAP (tap once the signal turns green after a random 1.5–4 s; early tap = wrong),
++ * MEMORY_RUSH (5 symbols shown 3 s, then recalled), BRAIN_BLITZ (arithmetic, 4 options),
++ * COLOR_CLASH (stroop: "tap the COLOR" or "tap the WORD"), and FINAL_SHOWDOWN (one of these, double points).
++ * <p>Payload: {@code {"round":n,"answer":...,"ms":clientReactionMs}}. One answer per player per round
++ * (later ones are ignored). Reaction time = max(client ms, server receive − round open − {@value #LATENCY_ALLOWANCE_MS}),
++ * so nobody can claim to be faster than physics allows. Points by rank among correct answers:
++ * 5/3/2/1/1/1 (×2 in the final). Ranking: points, then total correct, then fastest average reaction.
++ * Puzzles and answers are generated from the seed at init; views only ever carry the public half.
++ */
++@Component
++public class BlitzEngine implements RoomEngine {
++    public static final int ROUNDS = 5;
++    public static final int ROUND_MS = 12_000;
++    public static final int INTERMISSION_MS = 3_000;
++    public static final int COUNTDOWN_MS = 3_000;
++    public static final int MEMORY_SHOW_MS = 3_000;
++    public static final int LATENCY_ALLOWANCE_MS = 350;
++    public static final int[] POINTS = {5, 3, 2, 1, 1, 1};
++    static final String[] KINDS = {"LIGHTNING_TAP", "MEMORY_RUSH", "BRAIN_BLITZ", "COLOR_CLASH"};
++    static final String[] SYMBOLS = {"★", "●", "▲", "■", "♥", "◆", "☀", "☾"};
++    static final String[] COLORS = {"RED", "GREEN", "BLUE", "YELLOW"};
++
++    @Override public GameType type() { return GameType.BLITZ; }
++
++    @Override
++    public String init(List<Seat> seats, String mode, long seed, Instant now) {
++        if (seats.size() < 2 || seats.size() > 6) throw ApiException.badRequest("Blitz needs 2 to 6 players.");
++        SplittableRandom rng = new SplittableRandom(seed);
++        ObjectNode s = Json.MAPPER.createObjectNode();
++        s.put("seed", seed);
++        ArrayNode seatArr = s.putArray("seats");
++        ObjectNode scores = s.putObject("scores"), correct = s.putObject("correct"), totalMs = s.putObject("totalMs");
++        for (Seat seat : seats) {
++            seatArr.add(seat.seat());
++            scores.put(String.valueOf(seat.seat()), 0);
++            correct.put(String.valueOf(seat.seat()), 0);
++            totalMs.put(String.valueOf(seat.seat()), 0);
++        }
++        s.put("totalRounds", ROUNDS);
++        // Rounds 1-4 use each mini-game once in random order; the final doubles one of them.
++        List<String> order = new ArrayList<>(Arrays.asList(KINDS));
++        Collections.shuffle(order, new Random(rng.nextLong()));
++        ArrayNode puzzles = s.putArray("puzzles");
++        for (int r = 1; r <= ROUNDS; r++) {
++            boolean last = r == ROUNDS;
++            String sub = last ? KINDS[rng.nextInt(KINDS.length)] : order.get(r - 1);
++            ObjectNode p = puzzles.addObject();
++            p.put("round", r);
++            p.put("kind", last ? "FINAL_SHOWDOWN" : sub);
++            p.put("sub", sub);
++            p.put("multiplier", last ? 2 : 1);
++            generate(p, sub, rng);
++        }
++        s.put("round", 1);
++        s.put("phase", "COUNTDOWN");
++        long opens = now.toEpochMilli() + COUNTDOWN_MS;
++        s.put("roundOpensAt", opens);
++        s.put("roundEndsAt", opens + ROUND_MS);
++        s.putObject("answers");
++        s.putArray("roundResults");
++        s.putArray("left");
++        return Json.write(s);
++    }
++
++    private static void generate(ObjectNode p, String kind, SplittableRandom rng) {
++        switch (kind) {
++            case "LIGHTNING_TAP" -> p.put("greenDelayMs", 1_500 + rng.nextInt(2_501));
++            case "MEMORY_RUSH" -> {
++                List<String> pool = new ArrayList<>(Arrays.asList(SYMBOLS));
++                Collections.shuffle(pool, new Random(rng.nextLong()));
++                ArrayNode seq = p.putArray("sequence");
++                StringBuilder answer = new StringBuilder();
++                for (int i = 0; i < 5; i++) { seq.add(pool.get(i)); answer.append(pool.get(i)); }
++                p.put("answer", answer.toString());
++            }
++            case "BRAIN_BLITZ" -> {
++                int a, b, result; String q;
++                switch (rng.nextInt(3)) {
++                    case 0 -> { a = 10 + rng.nextInt(40); b = 10 + rng.nextInt(40); result = a + b; q = a + " + " + b; }
++                    case 1 -> { a = 20 + rng.nextInt(60); b = 1 + rng.nextInt(a - 1); result = a - b; q = a + " − " + b; }
++                    default -> { a = 2 + rng.nextInt(11); b = 2 + rng.nextInt(11); result = a * b; q = a + " × " + b; }
++                }
++                Set<Integer> opts = new LinkedHashSet<>();
++                opts.add(result);
++                while (opts.size() < 4) { int d = result + (rng.nextInt(21) - 10); if (d >= 0 && d != result) opts.add(d); }
++                List<Integer> list = new ArrayList<>(opts);
++                Collections.shuffle(list, new Random(rng.nextLong()));
++                p.put("question", q);
++                ArrayNode options = p.putArray("options");
++                list.forEach(options::add);
++                p.put("answer", list.indexOf(result));
++            }
++            case "COLOR_CLASH" -> {
++                String word = COLORS[rng.nextInt(COLORS.length)], ink = COLORS[rng.nextInt(COLORS.length)];
++                boolean byColor = rng.nextBoolean();
++                p.put("word", word);
++                p.put("color", ink);
++                p.put("rule", byColor ? "COLOR" : "WORD");
++                ArrayNode options = p.putArray("options");
++                for (String c : COLORS) options.add(c);
++                p.put("answer", Arrays.asList(COLORS).indexOf(byColor ? ink : word));
++            }
++            default -> throw new IllegalStateException(kind);
++        }
++    }
++
++    // ------------------------------------------------------------------ actions
++
++    @Override
++    public String apply(String state, int seat, String payloadJson, Instant now) {
++        ObjectNode s = tickNode(Json.read(state), now);
++        if (isDone(s)) throw ApiException.invalidState("The match is over.");
++        if (contains(s.withArray("left"), seat)) throw ApiException.invalidState("You left this match.");
++        ObjectNode p = Json.read(payloadJson);
++        int round = Json.requireInt(p, "round", 1, ROUNDS);
++        if (!s.path("phase").asText().equals("PLAY") || s.path("round").asInt() != round) throw ApiException.invalidState("Round " + round + " isn't open.");
++        ObjectNode answers = s.withObject("answers");
++        String key = String.valueOf(seat);
++        if (answers.has(key)) return Json.write(s);                       // one answer per round; duplicates ignored
++        ObjectNode puzzle = puzzle(s);
++        long opens = s.path("roundOpensAt").asLong();
++        long nowMs = now.toEpochMilli();
++        long clientMs = p.path("ms").canConvertToLong() ? Math.max(0, p.path("ms").asLong()) : 0;
++        boolean correct;
++        long reference = opens;
++        switch (puzzle.path("sub").asText()) {
++            case "LIGHTNING_TAP" -> { long green = opens + puzzle.path("greenDelayMs").asLong(); reference = green; correct = nowMs >= green; }
++            case "MEMORY_RUSH" -> correct = joined(p.get("answer")).equals(puzzle.path("answer").asText());
++            default -> correct = p.path("answer").canConvertToInt() && p.path("answer").asInt() == puzzle.path("answer").asInt();
++        }
++        long ms = Math.max(clientMs, nowMs - reference - LATENCY_ALLOWANCE_MS);
++        ObjectNode a = answers.putObject(key);
++        a.put("correct", correct);
++        a.put("ms", ms);
++        a.set("answer", p.get("answer") == null ? Json.MAPPER.nullNode() : p.get("answer"));
++        if (everyoneAnswered(s)) closeRound(s, now);
++        return Json.write(s);
++    }
++
++    @Override
++    public String tick(String state, Instant now) {
++        ObjectNode s = Json.read(state);
++        String before = Json.write(s);
++        String after = Json.write(tickNode(s, now));
++        return after.equals(before) ? state : after;
++    }
++
++    private ObjectNode tickNode(ObjectNode s, Instant now) {
++        long nowMs = now.toEpochMilli();
++        for (int guard = 0; guard < ROUNDS * 2 + 2; guard++) {
++            String phase = s.path("phase").asText();
++            long opens = s.path("roundOpensAt").asLong(), ends = s.path("roundEndsAt").asLong();
++            if (phase.equals("DONE")) return s;
++            if ((phase.equals("COUNTDOWN") || phase.equals("INTERMISSION")) && nowMs >= opens) { s.put("phase", "PLAY"); continue; }
++            if (phase.equals("PLAY")) {
++                ObjectNode puzzle = puzzle(s);
++                if (puzzle.path("sub").asText().equals("LIGHTNING_TAP") && nowMs >= opens + puzzle.path("greenDelayMs").asLong()) s.put("green", true);
++                if (puzzle.path("sub").asText().equals("MEMORY_RUSH") && nowMs >= opens + MEMORY_SHOW_MS) s.put("memoryHidden", true);
++                if (nowMs >= ends) { closeRound(s, now); continue; }
++            }
++            return s;
++        }
++        return s;
++    }
++
++    /** Scores the open round and either opens the intermission for the next one or ends the match. */
++    private void closeRound(ObjectNode s, Instant now) {
++        ObjectNode puzzle = puzzle(s);
++        int multiplier = puzzle.path("multiplier").asInt(1);
++        ObjectNode answers = s.withObject("answers");
++        List<Map.Entry<String, JsonNode>> correct = new ArrayList<>();
++        answers.fields().forEachRemaining(e -> { if (e.getValue().path("correct").asBoolean()) correct.add(e); });
++        correct.sort(Comparator.comparingLong((Map.Entry<String, JsonNode> e) -> e.getValue().path("ms").asLong()).thenComparingInt(e -> Integer.parseInt(e.getKey())));
++        ObjectNode rr = s.withArray("roundResults").addObject();
++        rr.put("round", s.path("round").asInt());
++        rr.put("kind", puzzle.path("kind").asText());
++        rr.put("sub", puzzle.path("sub").asText());
++        ArrayNode results = rr.putArray("results");
++        Map<String, Integer> points = new HashMap<>();
++        for (int i = 0; i < correct.size(); i++) points.put(correct.get(i).getKey(), POINTS[Math.min(i, POINTS.length - 1)] * multiplier);
++        for (JsonNode sn : s.withArray("seats")) {
++            String key = sn.asText();
++            JsonNode a = answers.get(key);
++            int pts = points.getOrDefault(key, 0);
++            ObjectNode r = results.addObject();
++            r.put("seat", sn.asInt());
++            r.put("answered", a != null);
++            r.put("correct", a != null && a.path("correct").asBoolean());
++            if (a != null) r.put("ms", a.path("ms").asLong());
++            r.put("points", pts);
++            s.withObject("scores").put(key, s.path("scores").path(key).asInt() + pts);
++            if (a != null && a.path("correct").asBoolean()) {
++                s.withObject("correct").put(key, s.path("correct").path(key).asInt() + 1);
++                s.withObject("totalMs").put(key, s.path("totalMs").path(key).asLong() + a.path("ms").asLong());
++            }
++        }
++        s.putObject("answers");
++        s.remove("green");
++        s.remove("memoryHidden");
++        int round = s.path("round").asInt();
++        if (round >= ROUNDS) {
++            s.put("phase", "DONE");
++            s.put("round", round);
++            finish(s);
++            return;
++        }
++        s.put("round", round + 1);
++        s.put("phase", "INTERMISSION");
++        long opens = now.toEpochMilli() + INTERMISSION_MS;
++        s.put("roundOpensAt", opens);
++        s.put("roundEndsAt", opens + ROUND_MS);
++    }
++
++    private void finish(ObjectNode s) {
++        List<Integer> seats = new ArrayList<>();
++        s.withArray("seats").forEach(n -> seats.add(n.asInt()));
++        Comparator<Integer> byScore = Comparator.comparingInt(x -> -s.path("scores").path(String.valueOf(x)).asInt());
++        Comparator<Integer> byCorrect = Comparator.comparingInt(x -> -s.path("correct").path(String.valueOf(x)).asInt());
++        Comparator<Integer> byAvgMs = Comparator.comparingDouble(x -> {
++            int c = s.path("correct").path(String.valueOf(x)).asInt();
++            return c == 0 ? Double.MAX_VALUE : (double) s.path("totalMs").path(String.valueOf(x)).asLong() / c;
++        });
++        seats.sort(byScore.thenComparing(byCorrect).thenComparing(byAvgMs).thenComparingInt(x -> x));
++        ArrayNode ranking = s.putArray("ranking");
++        ObjectNode ranks = s.putObject("ranks");
++        for (int i = 0; i < seats.size(); i++) { ranking.add(seats.get(i)); ranks.put(String.valueOf(seats.get(i)), i + 1); }
++    }
++
++    @Override
++    public String leave(String state, int seat, Instant now) {
++        ObjectNode s = Json.read(state);
++        if (isDone(s) || contains(s.withArray("left"), seat)) return state;
++        s.withArray("left").add(seat);
++        long activeLeft = 0;
++        for (JsonNode sn : s.withArray("seats")) if (!contains(s.withArray("left"), sn.asInt())) activeLeft++;
++        if (activeLeft <= 1) {
++            // Nobody to compete against: settle now with the points so far (leavers rank last).
++            s.put("phase", "DONE");
++            finishWithLeavers(s);
++        } else if (s.path("phase").asText().equals("PLAY") && everyoneAnswered(s)) {
++            closeRound(s, now);
++        }
++        return Json.write(s);
++    }
++
++    private void finishWithLeavers(ObjectNode s) {
++        finish(s);
++        List<Integer> left = new ArrayList<>();
++        s.withArray("left").forEach(n -> left.add(n.asInt()));
++        List<Integer> ordered = new ArrayList<>();
++        s.withArray("ranking").forEach(n -> { if (!left.contains(n.asInt())) ordered.add(n.asInt()); });
++        for (int i = left.size() - 1; i >= 0; i--) ordered.add(left.get(i));
++        ArrayNode ranking = s.putArray("ranking");
++        ObjectNode ranks = s.putObject("ranks");
++        for (int i = 0; i < ordered.size(); i++) { ranking.add(ordered.get(i)); ranks.put(String.valueOf(ordered.get(i)), i + 1); }
++    }
++
++    @Override
++    public boolean canAct(String state, int seat) {
++        ObjectNode s = Json.read(state);
++        return s.path("phase").asText().equals("PLAY") && !contains(s.withArray("left"), seat) && !s.path("answers").has(String.valueOf(seat));
++    }
++
++    /** Public half of the state: the current puzzle without its answer, only the viewer's own answer. */
++    @Override
++    public Object view(String state, int seat) {
++        ObjectNode s = Json.read(state);
++        ObjectNode v = Json.MAPPER.createObjectNode();
++        v.put("mySeat", seat);
++        v.put("round", s.path("round").asInt());
++        v.put("totalRounds", ROUNDS);
++        String phase = s.path("phase").asText();
++        v.put("phase", phase);
++        v.set("seats", s.get("seats"));
++        v.set("left", s.get("left"));
++        v.put("roundOpensAt", s.path("roundOpensAt").asLong());
++        v.put("roundEndsAt", s.path("roundEndsAt").asLong());
++        if (!phase.equals("DONE")) {
++            ObjectNode puzzle = puzzle(s);
++            v.put("kind", puzzle.path("kind").asText());
++            if (phase.equals("PLAY")) {
++                v.put("sub", puzzle.path("sub").asText());
++                ObjectNode pub = v.putObject("puzzle");
++                switch (puzzle.path("sub").asText()) {
++                    case "LIGHTNING_TAP" -> {
++                        boolean green = s.path("green").asBoolean(false);
++                        pub.put("green", green);
++                        if (green) pub.put("greenAt", s.path("roundOpensAt").asLong() + puzzle.path("greenDelayMs").asLong());
++                    }
++                    case "MEMORY_RUSH" -> {
++                        pub.put("length", puzzle.path("sequence").size());
++                        pub.put("showMs", MEMORY_SHOW_MS);
++                        if (!s.path("memoryHidden").asBoolean(false)) pub.set("sequence", puzzle.get("sequence"));
++                        pub.set("symbols", Json.MAPPER.valueToTree(SYMBOLS));
++                    }
++                    case "BRAIN_BLITZ" -> { pub.put("question", puzzle.path("question").asText()); pub.set("options", puzzle.get("options")); }
++                    case "COLOR_CLASH" -> {
++                        pub.put("word", puzzle.path("word").asText()); pub.put("color", puzzle.path("color").asText());
++                        pub.put("rule", puzzle.path("rule").asText()); pub.set("options", puzzle.get("options"));
++                    }
++                    default -> { }
++                }
++                pub.put("multiplier", puzzle.path("multiplier").asInt(1));
++            }
++        }
++        JsonNode mine = s.path("answers").get(String.valueOf(seat));
++        v.set("myAnswer", mine == null ? Json.MAPPER.nullNode() : mine);
++        v.set("scores", s.get("scores"));
++        v.set("roundResults", s.get("roundResults"));
++        if (phase.equals("DONE")) { v.set("ranking", s.get("ranking")); v.set("ranks", s.get("ranks")); }
++        return v;
++    }
++
++    @Override
++    public Optional<Result> result(String state) {
++        ObjectNode s = Json.read(state);
++        if (!isDone(s)) return Optional.empty();
++        List<Integer> ranking = new ArrayList<>();
++        s.withArray("ranking").forEach(n -> ranking.add(n.asInt()));
++        Map<Integer, Integer> ranks = new LinkedHashMap<>(), scores = new LinkedHashMap<>();
++        s.path("ranks").fields().forEachRemaining(e -> ranks.put(Integer.parseInt(e.getKey()), e.getValue().asInt()));
++        s.path("scores").fields().forEachRemaining(e -> scores.put(Integer.parseInt(e.getKey()), e.getValue().asInt()));
++        return Optional.of(new Result(ranking, ranks, scores));
++    }
++
++    // ------------------------------------------------------------------ helpers
++
++    private static ObjectNode puzzle(ObjectNode s) { return (ObjectNode) s.withArray("puzzles").get(s.path("round").asInt() - 1); }
++    private static boolean isDone(ObjectNode s) { return s.path("phase").asText().equals("DONE"); }
++    private static boolean contains(ArrayNode arr, int v) { for (JsonNode n : arr) if (n.asInt() == v) return true; return false; }
++
++    private static boolean everyoneAnswered(ObjectNode s) {
++        for (JsonNode sn : s.withArray("seats")) {
++            if (contains(s.withArray("left"), sn.asInt())) continue;
++            if (!s.path("answers").has(sn.asText())) return false;
++        }
++        return true;
++    }
++
++    private static String joined(JsonNode answer) {
++        if (answer == null || answer.isNull()) return "";
++        if (answer.isArray()) { StringBuilder b = new StringBuilder(); answer.forEach(n -> b.append(n.asText())); return b.toString(); }
++        return answer.asText().replace(",", "").replace(" ", "");
++    }
++}
+diff --git a/src/main/java/com/exiwave/games/room/engine/LudoEngine.java b/src/main/java/com/exiwave/games/room/engine/LudoEngine.java
+new file mode 100644
+index 0000000..58c4063
+--- /dev/null
++++ b/src/main/java/com/exiwave/games/room/engine/LudoEngine.java
+@@ -0,0 +1,358 @@
++package com.exiwave.games.room.engine;
++
++import com.exiwave.common.error.ApiException;
++import com.exiwave.games.GameType;
++import com.exiwave.games.engine.Json;
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.node.ArrayNode;
++import com.fasterxml.jackson.databind.node.ObjectNode;
++import org.springframework.stereotype.Component;
++
++import java.time.Duration;
++import java.time.Instant;
++import java.util.*;
++
++/**
++ * Ludo for 2–4 seats. Rules: tokens start in base; a 6 is needed to leave it (any roll in QUICK);
++ * the track is 51 squares relative to the seat's own start (0..50), then a 6-square home column
++ * (51..56) and home (57) which must be hit exactly. Extra turn on a 6, on a capture and on bringing a
++ * token home; three 6s in a row forfeit the turn. Landing on opponent tokens on a non-safe square sends
++ * them back to base (no blocks). Safe squares: the 4 start squares and the 4 stars (absolute 8/21/34/47).
++ * Modes: CLASSIC (4 tokens), QUICK (2 tokens, leave base on any roll), TEAM (seats 0+2 vs 1+3; the team
++ * wins when both members are home). A turn lasts {@value #TURN_SECONDS}s; {@link #tick} then auto-rolls
++ * and auto-moves (home-in &gt; capture &gt; leave base &gt; furthest). Players who left are skipped and
++ * their tokens frozen; when one active player remains the match ends. Finishing order is the ranking;
++ * score by place: 10/6/3/1.
++ * <p>Payloads: {@code {"roll":true}} in phase ROLL, {@code {"token":0..3}} in phase MOVE. Dice come from
++ * {@code SplittableRandom(seed)} — the n-th roll is reproducible for a seed (see {@link #dice}).
++ */
++@Component
++public class LudoEngine implements RoomEngine {
++    public static final int TRACK_END = 50;      // last track square (relative)
++    public static final int HOME = 57;
++    public static final int TURN_SECONDS = 30;
++    public static final int[] PLACE_POINTS = {10, 6, 3, 1};
++    static final int LOG_SIZE = 10;
++    private static final Set<Integer> SAFE = Set.of(0, 13, 26, 39, 8, 21, 34, 47);
++
++    @Override public GameType type() { return GameType.LUDO; }
++
++    /** The {@code n}-th dice value (0-based) for a seed: 1..6. */
++    public static int dice(long seed, int n) {
++        SplittableRandom r = new SplittableRandom(seed);
++        for (int i = 0; i < n; i++) r.nextInt(6);
++        return r.nextInt(6) + 1;
++    }
++
++    @Override
++    public String init(List<Seat> seats, String mode, long seed, Instant now) {
++        if (seats.size() < 2 || seats.size() > 4) throw ApiException.badRequest("Ludo needs 2 to 4 players.");
++        String m = mode == null ? "CLASSIC" : mode.toUpperCase();
++        if (m.equals("TEAM") && seats.size() != 4) throw ApiException.badRequest("Team Ludo needs exactly 4 players.");
++        int tokensPer = m.equals("QUICK") ? 2 : 4;
++        ObjectNode s = Json.MAPPER.createObjectNode();
++        s.put("mode", m);
++        s.put("seed", seed);
++        s.put("rolls", 0);
++        s.put("tokensPer", tokensPer);
++        ArrayNode seatArr = s.putArray("seats");
++        ObjectNode teams = s.putObject("teams");
++        ObjectNode tokens = s.putObject("tokens");
++        for (Seat seat : seats) {
++            seatArr.add(seat.seat());
++            if (m.equals("TEAM")) teams.put(String.valueOf(seat.seat()), seat.seat() % 2);
++            else if (seat.team() != null) teams.put(String.valueOf(seat.seat()), seat.team());
++            ArrayNode t = tokens.putArray(String.valueOf(seat.seat()));
++            for (int i = 0; i < tokensPer; i++) t.add(-1);
++        }
++        s.put("phase", "ROLL");
++        s.put("turnSeat", seats.get(0).seat());
++        s.putNull("dice");
++        s.putNull("lastRoll");
++        s.putArray("legalTokens");
++        s.put("sixes", 0);
++        s.put("turnEndsAt", now.plusSeconds(TURN_SECONDS).toEpochMilli());
++        s.putArray("finished");
++        s.putArray("left");
++        s.putArray("log");
++        return Json.write(s);
++    }
++
++    // ------------------------------------------------------------------ actions
++
++    @Override
++    public String apply(String state, int seat, String payloadJson, Instant now) {
++        ObjectNode s = Json.read(state);
++        if (isDone(s)) throw ApiException.invalidState("The match is over.");
++        if (contains(s.withArray("left"), seat)) throw ApiException.invalidState("You left this match.");
++        if (s.path("turnSeat").asInt() != seat) throw ApiException.invalidState("Not your turn.");
++        ObjectNode p = Json.read(payloadJson);
++        String phase = s.path("phase").asText();
++        if (p.path("roll").asBoolean(false)) {
++            if (!phase.equals("ROLL")) throw ApiException.invalidState("Move a token first.");
++            roll(s, now);
++        } else if (p.has("token")) {
++            if (!phase.equals("MOVE")) throw ApiException.invalidState("Roll the dice first.");
++            int token = Json.requireInt(p, "token", 0, s.path("tokensPer").asInt() - 1);
++            if (!contains(s.withArray("legalTokens"), token)) throw ApiException.invalidState("That token can't move.");
++            move(s, seat, token, now);
++        } else {
++            throw ApiException.badRequest("Send {\"roll\":true} or {\"token\":n}.");
++        }
++        return Json.write(s);
++    }
++
++    @Override
++    public String tick(String state, Instant now) {
++        ObjectNode s = Json.read(state);
++        if (isDone(s) || now.toEpochMilli() < s.path("turnEndsAt").asLong()) return state;
++        int seat = s.path("turnSeat").asInt();
++        log(s, "timeout", seat, null);
++        // Auto-play the whole turn chain (extra turns included) so an idle player can't stall the table.
++        for (int guard = 0; guard < 12 && !isDone(s) && s.path("turnSeat").asInt() == seat; guard++) {
++            if (s.path("phase").asText().equals("ROLL")) roll(s, now);
++            else move(s, seat, bestToken(s, seat, s.path("dice").asInt(), s.withArray("legalTokens")), now);
++        }
++        return Json.write(s);
++    }
++
++    @Override
++    public String leave(String state, int seat, Instant now) {
++        ObjectNode s = Json.read(state);
++        if (isDone(s) || contains(s.withArray("left"), seat)) return state;
++        s.withArray("left").add(seat);
++        log(s, "left", seat, null);
++        if (!checkEnd(s) && s.path("turnSeat").asInt() == seat) nextTurn(s, now);
++        return Json.write(s);
++    }
++
++    @Override
++    public boolean canAct(String state, int seat) {
++        ObjectNode s = Json.read(state);
++        return !isDone(s) && s.path("turnSeat").asInt() == seat && !contains(s.withArray("left"), seat);
++    }
++
++    /** Ludo has no hidden information; only the RNG seed stays on the server. */
++    @Override
++    public Object view(String state, int seat) {
++        ObjectNode s = Json.read(state);
++        s.remove("seed");
++        s.remove("rolls");
++        s.put("mySeat", seat);
++        return s;
++    }
++
++    @Override
++    public Optional<Result> result(String state) {
++        ObjectNode s = Json.read(state);
++        if (!isDone(s)) return Optional.empty();
++        List<Integer> ranking = new ArrayList<>();
++        s.withArray("ranking").forEach(n -> ranking.add(n.asInt()));
++        Map<Integer, Integer> ranks = new LinkedHashMap<>(), scores = new LinkedHashMap<>();
++        s.path("ranks").fields().forEachRemaining(e -> ranks.put(Integer.parseInt(e.getKey()), e.getValue().asInt()));
++        s.path("scores").fields().forEachRemaining(e -> scores.put(Integer.parseInt(e.getKey()), e.getValue().asInt()));
++        return Optional.of(new Result(ranking, ranks, scores));
++    }
++
++    // ------------------------------------------------------------------ rules
++
++    private void roll(ObjectNode s, Instant now) {
++        int seat = s.path("turnSeat").asInt();
++        int n = s.path("rolls").asInt();
++        int d = dice(s.path("seed").asLong(), n);
++        s.put("rolls", n + 1);
++        s.put("lastRoll", d);
++        s.put("dice", d);
++        int sixes = d == 6 ? s.path("sixes").asInt() + 1 : 0;
++        s.put("sixes", sixes);
++        log(s, "roll", seat, d);
++        if (sixes >= 3) {
++            log(s, "threeSixes", seat, null);
++            nextTurn(s, now);
++            return;
++        }
++        List<Integer> legal = legalTokens(s, seat, d);
++        if (legal.isEmpty()) {
++            log(s, "noMove", seat, d);
++            if (d == 6) sameSeatAgain(s, now); else nextTurn(s, now);
++            return;
++        }
++        ArrayNode arr = s.putArray("legalTokens");
++        legal.forEach(arr::add);
++        s.put("phase", "MOVE");
++        s.put("turnEndsAt", now.plusSeconds(TURN_SECONDS).toEpochMilli());
++    }
++
++    private void move(ObjectNode s, int seat, int token, Instant now) {
++        int d = s.path("dice").asInt();
++        ArrayNode mine = s.withObject("tokens").withArray(String.valueOf(seat));
++        int from = mine.get(token).asInt();
++        int to = from < 0 ? 0 : from + d;
++        mine.set(token, to);
++        boolean captured = false, home = false;
++        if (to <= TRACK_END && !SAFE.contains(absolute(seat, to))) captured = capture(s, seat, to);
++        if (to == HOME) {
++            home = true;
++            boolean allHome = true;
++            for (JsonNode t : mine) if (t.asInt() != HOME) allHome = false;
++            if (allHome) { s.withArray("finished").add(seat); log(s, "finished", seat, null); }
++        }
++        log(s, captured ? "capture" : home ? "home" : "move", seat, token);
++        if (checkEnd(s)) return;
++        boolean extra = (d == 6 || captured || home) && !contains(s.withArray("finished"), seat);
++        if (extra) sameSeatAgain(s, now); else nextTurn(s, now);
++    }
++
++    /** Sends every opponent token standing on {@code seat}'s square {@code pos} back to base. */
++    private boolean capture(ObjectNode s, int seat, int pos) {
++        int abs = absolute(seat, pos);
++        ObjectNode tokens = s.withObject("tokens");
++        Integer myTeam = team(s, seat);
++        boolean any = false;
++        for (JsonNode sn : s.withArray("seats")) {
++            int other = sn.asInt();
++            if (other == seat || (myTeam != null && myTeam.equals(team(s, other)))) continue;
++            ArrayNode theirs = tokens.withArray(String.valueOf(other));
++            for (int j = 0; j < theirs.size(); j++) {
++                int p = theirs.get(j).asInt();
++                if (p >= 0 && p <= TRACK_END && absolute(other, p) == abs) { theirs.set(j, -1); any = true; }
++            }
++        }
++        return any;
++    }
++
++    List<Integer> legalTokens(ObjectNode s, int seat, int d) {
++        boolean quick = s.path("mode").asText().equals("QUICK");
++        List<Integer> out = new ArrayList<>();
++        ArrayNode mine = s.withObject("tokens").withArray(String.valueOf(seat));
++        for (int i = 0; i < mine.size(); i++) {
++            int p = mine.get(i).asInt();
++            if (p == HOME) continue;
++            if (p < 0) { if (d == 6 || quick) out.add(i); }
++            else if (p + d <= HOME) out.add(i);
++        }
++        return out;
++    }
++
++    /** Auto-move preference: home-in, then capture, then leave base, then the furthest token. */
++    int bestToken(ObjectNode s, int seat, int d, ArrayNode legal) {
++        ArrayNode mine = s.withObject("tokens").withArray(String.valueOf(seat));
++        int best = legal.get(0).asInt(), bestScore = Integer.MIN_VALUE;
++        for (JsonNode n : legal) {
++            int i = n.asInt(), p = mine.get(i).asInt();
++            int to = p < 0 ? 0 : p + d;
++            int score;
++            if (to == HOME) score = 4_000;
++            else if (p >= 0 && to <= TRACK_END && !SAFE.contains(absolute(seat, to)) && opponentOn(s, seat, to)) score = 3_000;
++            else if (p < 0) score = 2_000;
++            else score = 1_000 + p;
++            if (score > bestScore) { bestScore = score; best = i; }
++        }
++        return best;
++    }
++
++    private boolean opponentOn(ObjectNode s, int seat, int pos) {
++        int abs = absolute(seat, pos);
++        Integer myTeam = team(s, seat);
++        for (JsonNode sn : s.withArray("seats")) {
++            int other = sn.asInt();
++            if (other == seat || (myTeam != null && myTeam.equals(team(s, other)))) continue;
++            for (JsonNode t : s.withObject("tokens").withArray(String.valueOf(other))) {
++                int p = t.asInt();
++                if (p >= 0 && p <= TRACK_END && absolute(other, p) == abs) return true;
++            }
++        }
++        return false;
++    }
++
++    /** Ends the match when a team is home, or at most one active player is left. */
++    private boolean checkEnd(ObjectNode s) {
++        List<Integer> seats = ints(s.withArray("seats")), finished = ints(s.withArray("finished")), left = ints(s.withArray("left"));
++        List<Integer> active = seats.stream().filter(x -> !finished.contains(x) && !left.contains(x)).toList();
++        boolean team = s.path("mode").asText().equals("TEAM");
++        boolean over;
++        if (team) {
++            Set<Integer> finishedTeams = new HashSet<>();
++            for (int t = 0; t < 2; t++) { final int tt = t; if (seats.stream().filter(x -> team(s, x) == tt).allMatch(finished::contains)) finishedTeams.add(t); }
++            over = !finishedTeams.isEmpty() || active.stream().map(x -> team(s, x)).distinct().count() <= 1;
++        } else {
++            over = active.size() <= 1;
++        }
++        if (!over) return false;
++        // ranking: finished in order, then remaining active by progress, then leavers (last out first)
++        List<Integer> ranking = new ArrayList<>(finished);
++        active.stream().sorted(Comparator.comparingInt((Integer x) -> progress(s, x)).reversed()).forEach(ranking::add);
++        for (int i = left.size() - 1; i >= 0; i--) if (!ranking.contains(left.get(i))) ranking.add(left.get(i));
++        Map<Integer, Integer> ranks = new LinkedHashMap<>();
++        if (team) {
++            int winningTeam = team(s, ranking.get(0));
++            List<Integer> ordered = new ArrayList<>();
++            ranking.stream().filter(x -> team(s, x) == winningTeam).forEach(ordered::add);
++            ranking.stream().filter(x -> team(s, x) != winningTeam).forEach(ordered::add);
++            ranking = ordered;
++            for (int x : ranking) ranks.put(x, team(s, x) == winningTeam ? 1 : 2);
++        } else {
++            for (int i = 0; i < ranking.size(); i++) ranks.put(ranking.get(i), i + 1);
++        }
++        s.put("phase", "DONE");
++        s.putNull("dice");
++        s.putArray("legalTokens");
++        ArrayNode r = s.putArray("ranking");
++        ranking.forEach(r::add);
++        ObjectNode rk = s.putObject("ranks"), sc = s.putObject("scores");
++        ranks.forEach((seat, rank) -> { rk.put(String.valueOf(seat), rank); sc.put(String.valueOf(seat), PLACE_POINTS[Math.min(rank, PLACE_POINTS.length) - 1]); });
++        return true;
++    }
++
++    private void nextTurn(ObjectNode s, Instant now) {
++        List<Integer> seats = ints(s.withArray("seats")), finished = ints(s.withArray("finished")), left = ints(s.withArray("left"));
++        int cur = seats.indexOf(s.path("turnSeat").asInt());
++        for (int k = 1; k <= seats.size(); k++) {
++            int cand = seats.get((cur + k) % seats.size());
++            if (!finished.contains(cand) && !left.contains(cand)) {
++                s.put("turnSeat", cand);
++                s.put("sixes", 0);
++                sameSeatAgain(s, now);
++                return;
++            }
++        }
++        checkEnd(s);
++    }
++
++    private void sameSeatAgain(ObjectNode s, Instant now) {
++        s.put("phase", "ROLL");
++        s.putNull("dice");
++        s.putArray("legalTokens");
++        s.put("turnEndsAt", now.plusSeconds(TURN_SECONDS).toEpochMilli());
++    }
++
++    // ------------------------------------------------------------------ helpers
++
++    static int absolute(int seat, int pos) { return (seat * 13 + pos) % 52; }
++    static boolean isSafe(int absolute) { return SAFE.contains(absolute); }
++    private static boolean isDone(ObjectNode s) { return s.path("phase").asText().equals("DONE"); }
++
++    private static Integer team(ObjectNode s, int seat) {
++        JsonNode t = s.path("teams").get(String.valueOf(seat));
++        return t == null || t.isNull() ? null : t.asInt();
++    }
++
++    private static int progress(ObjectNode s, int seat) {
++        int sum = 0;
++        for (JsonNode t : s.withObject("tokens").withArray(String.valueOf(seat))) sum += Math.max(0, t.asInt());
++        return sum;
++    }
++
++    private static void log(ObjectNode s, String type, int seat, Integer value) {
++        ArrayNode log = s.withArray("log");
++        ObjectNode e = log.addObject();
++        e.put("t", type); e.put("seat", seat);
++        if (value != null) e.put("v", value);
++        while (log.size() > LOG_SIZE) log.remove(0);
++    }
++
++    private static boolean contains(ArrayNode arr, int v) { for (JsonNode n : arr) if (n.asInt() == v) return true; return false; }
++    private static List<Integer> ints(ArrayNode arr) { List<Integer> out = new ArrayList<>(); arr.forEach(n -> out.add(n.asInt())); return out; }
++
++    static Duration turnLength() { return Duration.ofSeconds(TURN_SECONDS); }
++}
+diff --git a/src/main/java/com/exiwave/games/room/engine/RoomEngine.java b/src/main/java/com/exiwave/games/room/engine/RoomEngine.java
+new file mode 100644
+index 0000000..ae5f9fc
+--- /dev/null
++++ b/src/main/java/com/exiwave/games/room/engine/RoomEngine.java
+@@ -0,0 +1,50 @@
++package com.exiwave.games.room.engine;
++
++import com.exiwave.games.GameType;
++
++import java.time.Instant;
++import java.util.List;
++import java.util.Map;
++import java.util.Optional;
++import java.util.UUID;
++
++/**
++ * Server-authoritative rules for one multiplayer game. State is an opaque JSON document stored in
++ * {@code game_room.state_json}; the engine is the only writer and is stateless itself. All randomness
++ * derives from the seed handed to {@link #init} — clients never supply dice, delays or puzzles.
++ */
++public interface RoomEngine {
++    /** A seat at the table. {@code team} is null outside TEAM mode. */
++    record Seat(int seat, UUID userId, Integer team) {}
++
++    /**
++     * Final standings. {@code ranking} lists seats best first; {@code ranks} gives each seat its 1-based
++     * place (equal for team-mates); {@code scores} the game's own points per seat.
++     */
++    record Result(List<Integer> ranking, Map<Integer, Integer> ranks, Map<Integer, Integer> scores) {
++        public int winnerSeat() { return ranking.get(0); }
++    }
++
++    GameType type();
++
++    /** Fresh state for these seats; {@code seed} drives every random pick so matches replay in tests. */
++    String init(List<Seat> seats, String mode, long seed, Instant now);
++
++    /** Applies {@code payloadJson} for {@code seat}; throws {@link com.exiwave.common.error.ApiException} (invalidState/badRequest) on an illegal action. */
++    String apply(String state, int seat, String payloadJson, Instant now);
++
++    /** Advances timers (turn timeouts, round ends). Called every second for PLAYING rooms; returns the same string when nothing changed. */
++    String tick(String state, Instant now);
++
++    /** A player walked out: their pieces freeze / answers stop counting; the game may end early. */
++    String leave(String state, int seat, Instant now);
++
++    /** Whether {@code seat} may submit an action right now. */
++    boolean canAct(String state, int seat);
++
++    /** The state as {@code seat} may see it — secrets (answers, future dice) removed. */
++    Object view(String state, int seat);
++
++    /** Present once the match is over. */
++    Optional<Result> result(String state);
++}
+diff --git a/src/main/resources/db/migration/V14__game_rooms.sql b/src/main/resources/db/migration/V14__game_rooms.sql
+new file mode 100644
+index 0000000..cd0092d
+--- /dev/null
++++ b/src/main/resources/db/migration/V14__game_rooms.sql
+@@ -0,0 +1,51 @@
++-- Multiplayer game rooms (Ludo 2-4 players, Blitz 2-6 players). The server owns the rules: the
++-- engine state lives in game_room.state_json and never leaves the server unmasked. Ratings reuse
++-- game_rating (multiplayer ELO against the average of the other players).
++
++CREATE TABLE game_room (
++    id           UUID PRIMARY KEY,
++    game         VARCHAR(16) NOT NULL,                       -- LUDO | BLITZ
++    mode         VARCHAR(16) NOT NULL DEFAULT 'CLASSIC',     -- CLASSIC | QUICK | TEAM
++    visibility   VARCHAR(16) NOT NULL DEFAULT 'PRIVATE',     -- PRIVATE | PUBLIC
++    host_id      UUID        NOT NULL REFERENCES app_user (id),
++    max_players  INT         NOT NULL,
++    min_players  INT         NOT NULL,
++    state        VARCHAR(16) NOT NULL,                       -- LOBBY | PLAYING | FINISHED | ABANDONED
++    state_json   TEXT,                                       -- engine state (server-only)
++    rematch_of   UUID,
++    created_at   TIMESTAMPTZ NOT NULL,
++    started_at   TIMESTAMPTZ,
++    finished_at  TIMESTAMPTZ,
++    expires_at   TIMESTAMPTZ,                                -- lobby idle deadline
++    version      BIGINT      NOT NULL DEFAULT 0
++);
++CREATE INDEX idx_game_room_host    ON game_room (host_id, state);
++CREATE INDEX idx_game_room_state   ON game_room (state);
++CREATE INDEX idx_game_room_expires ON game_room (expires_at) WHERE state = 'LOBBY';
++CREATE INDEX idx_game_room_rematch ON game_room (rematch_of) WHERE rematch_of IS NOT NULL;
++
++CREATE TABLE game_room_player (
++    room_id      UUID        NOT NULL REFERENCES game_room (id) ON DELETE CASCADE,
++    user_id      UUID        NOT NULL REFERENCES app_user (id),
++    seat         INT         NOT NULL,
++    team         INT,
++    ready        BOOLEAN     NOT NULL DEFAULT FALSE,
++    connected    BOOLEAN     NOT NULL DEFAULT TRUE,
++    result_rank  INT,
++    score        INT,
++    rating_delta INT,
++    last_nonce   VARCHAR(64),                                -- idempotency for POST /action retries
++    joined_at    TIMESTAMPTZ NOT NULL,
++    left_at      TIMESTAMPTZ,
++    PRIMARY KEY (room_id, user_id)
++);
++CREATE INDEX idx_game_room_player_user ON game_room_player (user_id, joined_at DESC);
++
++CREATE TABLE game_room_invite (
++    room_id    UUID        NOT NULL REFERENCES game_room (id) ON DELETE CASCADE,
++    user_id    UUID        NOT NULL REFERENCES app_user (id),
++    state      VARCHAR(16) NOT NULL,                         -- PENDING | ACCEPTED | DECLINED | EXPIRED
++    created_at TIMESTAMPTZ NOT NULL,
++    PRIMARY KEY (room_id, user_id)
++);
++CREATE INDEX idx_game_room_invite_user ON game_room_invite (user_id, state);
+diff --git a/src/test/java/com/exiwave/games/GameServiceTest.java b/src/test/java/com/exiwave/games/GameServiceTest.java
+index 7c9b414..5bad235 100644
+--- a/src/test/java/com/exiwave/games/GameServiceTest.java
++++ b/src/test/java/com/exiwave/games/GameServiceTest.java
+@@ -222,6 +222,13 @@ class GameServiceTest {
+         assertThat(done.myRating().rating()).isEqualTo(1000);
+     }
+ 
++    @Test
++    void roomGamesCannotBeIssuedAsChallenges() {
++        assertThatThrownBy(() -> service.create(aliceAuth, new CreateChallenge(bob, "LUDO", 1))).isInstanceOf(ApiException.class).hasMessageContaining("played in a room");
++        assertThatThrownBy(() -> service.create(aliceAuth, new CreateChallenge(bob, "BLITZ", 1))).hasMessageContaining("played in a room");
++        verify(challenges, never()).save(any());
++    }
++
+     @Test
+     void challengeLevelIsTheHigherOfTheTwoPlayers() {
+         GameRating strong = new GameRating(bob, GameType.RPS, t0);
+@@ -253,7 +260,8 @@ class GameServiceTest {
+     @Test
+     void ratingsOfReturnsDefaultsForUnplayedGames() {
+         List<RatingView> mine = service.ratingsOf(alice);
+-        assertThat(mine).hasSize(3);
++        assertThat(mine).hasSize(5);
++        assertThat(mine).allSatisfy(r -> assertThat(r.tier()).isEqualTo("Bronze"));
+         assertThat(mine).allSatisfy(r -> { assertThat(r.rating()).isEqualTo(1000); assertThat(r.level()).isEqualTo(1); });
+     }
+ }
+diff --git a/src/test/java/com/exiwave/games/room/MultiplayerEloTest.java b/src/test/java/com/exiwave/games/room/MultiplayerEloTest.java
+new file mode 100644
+index 0000000..7fc9848
+--- /dev/null
++++ b/src/test/java/com/exiwave/games/room/MultiplayerEloTest.java
+@@ -0,0 +1,59 @@
++package com.exiwave.games.room;
++
++import com.exiwave.games.GameType;
++import org.junit.jupiter.api.Test;
++
++import java.util.LinkedHashMap;
++import java.util.Map;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.within;
++
++class MultiplayerEloTest {
++    @Test
++    void kFactorDependsOnTheGame() {
++        assertThat(MultiplayerElo.kFor(GameType.LUDO)).isEqualTo(24);
++        assertThat(MultiplayerElo.kFor(GameType.BLITZ)).isEqualTo(32);
++    }
++
++    @Test
++    void outcomeIsLinearInPlace() {
++        assertThat(MultiplayerElo.outcome(1, 2)).isEqualTo(1.0);
++        assertThat(MultiplayerElo.outcome(2, 2)).isEqualTo(0.0);
++        assertThat(MultiplayerElo.outcome(1, 4)).isEqualTo(1.0);
++        assertThat(MultiplayerElo.outcome(2, 4)).isCloseTo(2.0 / 3, within(1e-9));
++        assertThat(MultiplayerElo.outcome(3, 4)).isCloseTo(1.0 / 3, within(1e-9));
++        assertThat(MultiplayerElo.outcome(4, 4)).isEqualTo(0.0);
++        assertThat(MultiplayerElo.outcome(1, 1)).isEqualTo(1.0);
++    }
++
++    @Test
++    void twoEqualPlayersSwapHalfK() {
++        Map<Integer, Integer> ratings = Map.of(0, 1000, 1, 1000);
++        Map<Integer, Integer> ranks = Map.of(0, 1, 1, 2);
++        assertThat(MultiplayerElo.deltas(MultiplayerElo.K_LUDO, ratings, ranks)).containsEntry(0, 12).containsEntry(1, -12);
++        assertThat(MultiplayerElo.deltas(MultiplayerElo.K_BLITZ, ratings, ranks)).containsEntry(0, 16).containsEntry(1, -16);
++    }
++
++    @Test
++    void fourEqualPlayersAreZeroSumAndOrderedByPlace() {
++        Map<Integer, Integer> ratings = new LinkedHashMap<>();
++        Map<Integer, Integer> ranks = new LinkedHashMap<>();
++        for (int s = 0; s < 4; s++) { ratings.put(s, 1000); ranks.put(s, s + 1); }
++        Map<Integer, Integer> d = MultiplayerElo.deltas(24, ratings, ranks);
++        assertThat(d).containsEntry(0, 12).containsEntry(1, 4).containsEntry(2, -4).containsEntry(3, -12);
++        assertThat(d.values().stream().mapToInt(Integer::intValue).sum()).isZero();
++    }
++
++    @Test
++    void underdogWinningATableGainsMoreThanTheFavourite() {
++        Map<Integer, Integer> ratings = Map.of(0, 1000, 1, 1400, 2, 1400);
++        assertThat(MultiplayerElo.deltas(32, ratings, Map.of(0, 1, 1, 2, 2, 3)).get(0)).isGreaterThan(25);
++        assertThat(MultiplayerElo.deltas(32, ratings, Map.of(1, 1, 0, 2, 2, 3)).get(1)).isLessThan(10);
++        // team-mates sharing first place both score a full win
++        Map<Integer, Integer> team = MultiplayerElo.deltas(24, Map.of(0, 1000, 1, 1000, 2, 1000, 3, 1000), Map.of(0, 1, 2, 1, 1, 2, 3, 2));
++        assertThat(team.get(0)).isEqualTo(12);
++        assertThat(team.get(2)).isEqualTo(12);
++        assertThat(team.get(1)).isEqualTo(-12);
++    }
++}
+diff --git a/src/test/java/com/exiwave/games/room/RoomServiceTest.java b/src/test/java/com/exiwave/games/room/RoomServiceTest.java
+new file mode 100644
+index 0000000..cd15fff
+--- /dev/null
++++ b/src/test/java/com/exiwave/games/room/RoomServiceTest.java
+@@ -0,0 +1,484 @@
++package com.exiwave.games.room;
++
++import com.exiwave.common.error.ApiException;
++import com.exiwave.common.events.DomainEvents;
++import com.exiwave.common.ratelimit.RateLimiter;
++import com.exiwave.common.security.AuthenticatedUser;
++import com.exiwave.games.GameRating;
++import com.exiwave.games.GameRepositories;
++import com.exiwave.games.GameType;
++import com.exiwave.games.engine.Json;
++import com.exiwave.games.room.dto.RoomDtos.*;
++import com.exiwave.games.room.engine.BlitzEngine;
++import com.exiwave.games.room.engine.LudoEngine;
++import com.exiwave.identity.Device;
++import com.exiwave.identity.DeviceRepository;
++import com.exiwave.identity.Platform;
++import com.exiwave.identity.UserService;
++import com.exiwave.identity.dto.UserDtos.PublicProfile;
++import com.exiwave.privacy.Channel;
++import com.exiwave.privacy.CommunicationAuthorizationService;
++import com.exiwave.privacy.Decision;
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.node.ObjectNode;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.extension.ExtendWith;
++import org.mockito.ArgumentCaptor;
++import org.mockito.Mock;
++import org.mockito.junit.jupiter.MockitoExtension;
++import org.mockito.junit.jupiter.MockitoSettings;
++import org.mockito.quality.Strictness;
++import org.springframework.context.ApplicationEventPublisher;
++import org.springframework.data.redis.core.ListOperations;
++import org.springframework.data.redis.core.StringRedisTemplate;
++
++import java.time.Clock;
++import java.time.Duration;
++import java.time.Instant;
++import java.time.ZoneOffset;
++import java.util.*;
++import java.util.stream.Collectors;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++import static org.mockito.ArgumentMatchers.*;
++import static org.mockito.Mockito.*;
++
++@ExtendWith(MockitoExtension.class)
++@MockitoSettings(strictness = Strictness.LENIENT)
++class RoomServiceTest {
++    @Mock RoomRepositories.Rooms rooms;
++    @Mock RoomRepositories.Players players;
++    @Mock RoomRepositories.Invites invites;
++    @Mock GameRepositories.Ratings ratings;
++    @Mock GameRepositories.Challenges challenges;
++    @Mock UserService users;
++    @Mock DeviceRepository devices;
++    @Mock CommunicationAuthorizationService authz;
++    @Mock RateLimiter rateLimiter;
++    @Mock ApplicationEventPublisher events;
++    @Mock StringRedisTemplate redis;
++    @Mock ListOperations<String, String> listOps;
++
++    private final Instant t0 = Instant.parse("2026-10-23T10:00:00Z");
++    private Clock clock = Clock.fixed(t0, ZoneOffset.UTC);
++    private final UUID alice = UUID.randomUUID(), bob = UUID.randomUUID(), carol = UUID.randomUUID(), dave = UUID.randomUUID();
++    private final AuthenticatedUser aliceAuth = auth(alice), bobAuth = auth(bob), carolAuth = auth(carol), daveAuth = auth(dave);
++    private final Map<UUID, GameRoom> roomStore = new LinkedHashMap<>();
++    private final Map<RoomUserId, GameRoomPlayer> playerStore = new LinkedHashMap<>();
++    private final Map<RoomUserId, GameRoomInvite> inviteStore = new LinkedHashMap<>();
++    private final Map<GameRating.Key, GameRating> ratingStore = new HashMap<>();
++    private RoomService service;
++
++    private static AuthenticatedUser auth(UUID u) { return new AuthenticatedUser(u, UUID.randomUUID(), UUID.randomUUID()); }
++
++    @BeforeEach
++    void setUp() {
++        service = newService();
++        when(rooms.save(any())).thenAnswer(inv -> { GameRoom r = inv.getArgument(0); roomStore.put(r.getId(), r); return r; });
++        when(rooms.findById(any())).thenAnswer(inv -> Optional.ofNullable(roomStore.get(inv.<UUID>getArgument(0))));
++        when(rooms.countByHostIdAndStateIn(any(), any())).thenAnswer(inv -> {
++            UUID h = inv.getArgument(0); Collection<RoomState> st = inv.getArgument(1);
++            return roomStore.values().stream().filter(r -> r.getHostId().equals(h) && st.contains(r.getState())).count();
++        });
++        when(rooms.findFirstByRematchOfOrderByCreatedAtAsc(any())).thenAnswer(inv ->
++                roomStore.values().stream().filter(r -> inv.getArgument(0).equals(r.getRematchOf())).findFirst());
++        when(rooms.findMineInStates(any(), any(), any())).thenAnswer(inv -> {
++            UUID u = inv.getArgument(0); Collection<RoomState> st = inv.getArgument(1);
++            return roomStore.values().stream().filter(r -> st.contains(r.getState()) && playerStore.containsKey(new RoomUserId(r.getId(), u))).toList();
++        });
++        when(rooms.findFinishedOf(any(), any())).thenAnswer(inv -> {
++            UUID u = inv.getArgument(0);
++            return roomStore.values().stream().filter(r -> r.getState() == RoomState.FINISHED && playerStore.containsKey(new RoomUserId(r.getId(), u))).toList();
++        });
++        when(rooms.findExpiredLobbies(any(), any())).thenAnswer(inv -> roomStore.values().stream().filter(r -> r.isLobbyExpired(inv.getArgument(0))).toList());
++        when(rooms.findIdsByState(any())).thenAnswer(inv -> roomStore.values().stream().filter(r -> r.getState() == inv.getArgument(0)).map(GameRoom::getId).toList());
++        when(players.save(any())).thenAnswer(inv -> { GameRoomPlayer p = inv.getArgument(0); playerStore.put(p.getId(), p); return p; });
++        doAnswer(inv -> { playerStore.remove(inv.<GameRoomPlayer>getArgument(0).getId()); return null; }).when(players).delete(any());
++        when(players.findByIdRoomIdOrderBySeatAsc(any())).thenAnswer(inv -> playerStore.values().stream()
++                .filter(p -> p.getRoomId().equals(inv.getArgument(0))).sorted(Comparator.comparingInt(GameRoomPlayer::getSeat)).toList());
++        when(players.findByIdRoomIdIn(any())).thenAnswer(inv -> { Collection<UUID> ids = inv.getArgument(0); return playerStore.values().stream().filter(p -> ids.contains(p.getRoomId())).toList(); });
++        when(invites.save(any())).thenAnswer(inv -> { GameRoomInvite i = inv.getArgument(0); inviteStore.put(i.getId(), i); return i; });
++        when(invites.findByIdRoomId(any())).thenAnswer(inv -> inviteStore.values().stream().filter(i -> i.getRoomId().equals(inv.getArgument(0))).toList());
++        when(ratings.save(any())).thenAnswer(inv -> { GameRating r = inv.getArgument(0); ratingStore.put(new GameRating.Key(r.getUserId(), r.getGame()), r); return r; });
++        when(ratings.findById(any())).thenAnswer(inv -> Optional.ofNullable(ratingStore.get(inv.<GameRating.Key>getArgument(0))));
++        when(ratings.findByUserIdOrderByGameAsc(any())).thenAnswer(inv -> ratingStore.values().stream().filter(r -> r.getUserId().equals(inv.getArgument(0))).toList());
++        when(users.existsActive(any())).thenReturn(true);
++        when(users.publicProfiles(anyList())).thenAnswer(inv -> inv.<List<UUID>>getArgument(0).stream()
++                .collect(Collectors.toMap(u -> u, u -> new PublicProfile(u, "User " + u.toString().substring(0, 4), "", null, null))));
++        when(authz.authorize(any(), any(), eq(Channel.MESSAGE))).thenReturn(new Decision(true, true, Decision.Reason.ALLOWED, 1));
++        when(devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(any())).thenAnswer(inv ->
++                List.of(new Device(inv.getArgument(0), "phone", Platform.ANDROID, "1.0", t0)));
++        when(redis.opsForList()).thenReturn(listOps);
++    }
++
++    private RoomService newService() {
++        return new RoomService(rooms, players, invites, ratings, challenges, List.of(new LudoEngine(), new BlitzEngine()), users, devices, authz, rateLimiter, events, redis, clock);
++    }
++
++    private List<DomainEvents.RealtimeFrame> frames() {
++        ArgumentCaptor<Object> cap = ArgumentCaptor.forClass(Object.class);
++        verify(events, atLeast(0)).publishEvent(cap.capture());
++        return cap.getAllValues().stream().filter(DomainEvents.RealtimeFrame.class::isInstance).map(DomainEvents.RealtimeFrame.class::cast).toList();
++    }
++
++    private List<DomainEvents.PushRequested> pushes() {
++        ArgumentCaptor<Object> cap = ArgumentCaptor.forClass(Object.class);
++        verify(events, atLeast(0)).publishEvent(cap.capture());
++        return cap.getAllValues().stream().filter(DomainEvents.PushRequested.class::isInstance).map(DomainEvents.PushRequested.class::cast).toList();
++    }
++
++    private static RoomFrame payload(DomainEvents.RealtimeFrame f) { return (RoomFrame) f.payload(); }
++
++    private RoomView ludoRoom(UUID... invitees) { return service.create(aliceAuth, new CreateRoom("LUDO", null, null, null, List.of(invitees))); }
++
++    private RoomView startedLudo() {
++        RoomView v = ludoRoom(bob);
++        service.join(bobAuth, v.id());
++        service.ready(bobAuth, v.id(), true);
++        return service.start(aliceAuth, v.id());
++    }
++
++    // ------------------------------------------------------------------ lobby
++
++    @Test
++    void createSeatsTheHostInvitesOthersAndNotifiesThem() {
++        RoomView v = service.create(aliceAuth, new CreateRoom("ludo", "classic", null, 3, List.of(bob, carol, alice, bob)));
++        assertThat(v.state()).isEqualTo("LOBBY");
++        assertThat(v.game()).isEqualTo("LUDO");
++        assertThat(v.hostId()).isEqualTo(alice);
++        assertThat(v.maxPlayers()).isEqualTo(3);
++        assertThat(v.minPlayers()).isEqualTo(2);
++        assertThat(v.players()).hasSize(1);
++        assertThat(v.players().get(0).seat()).isZero();
++        assertThat(v.players().get(0).ready()).isFalse();
++        assertThat(v.mySeat()).isZero();
++        assertThat(v.canStart()).isFalse();
++        assertThat(v.match()).isNull();
++        assertThat(v.invites()).extracting(RoomInviteView::userId).containsExactlyInAnyOrder(bob, carol);
++        assertThat(v.invites()).allMatch(i -> i.state().equals("PENDING"));
++        assertThat(roomStore.get(v.id()).getExpiresAt()).isEqualTo(t0.plus(Duration.ofMinutes(10)));
++
++        List<DomainEvents.RealtimeFrame> fs = frames();
++        assertThat(fs).allMatch(f -> f.type().equals("game.room"));
++        assertThat(fs.stream().filter(f -> payload(f).event().equals("invited")).map(DomainEvents.RealtimeFrame::userId)).containsExactlyInAnyOrder(bob, carol, alice);
++        RoomFrame bobFrame = payload(fs.stream().filter(f -> f.userId().equals(bob)).findFirst().orElseThrow());
++        assertThat(bobFrame.roomId()).isEqualTo(v.id());
++        assertThat(bobFrame.view().mySeat()).isNull();
++        assertThat(pushes()).extracting(DomainEvents.PushRequested::userId).containsExactlyInAnyOrder(bob, carol);
++        assertThat(pushes().get(0).type()).isEqualTo("game.room.invite");
++        assertThat(pushes().get(0).data()).containsEntry("roomId", v.id().toString()).containsEntry("game", "LUDO").containsEntry("hostId", alice.toString());
++        verify(rateLimiter).check(eq("games:invite:" + alice), anyInt(), any());
++    }
++
++    @Test
++    void createEnforcesAuthzLimitsAndGameRules() {
++        when(authz.authorize(alice, carol, Channel.MESSAGE)).thenReturn(Decision.deny(Decision.Reason.NOT_A_CONTACT, 1));
++        assertThatThrownBy(() -> ludoRoom(bob, carol)).isInstanceOf(ApiException.class).hasMessageContaining("can't invite");
++        assertThatThrownBy(() -> service.create(aliceAuth, new CreateRoom("RPS", null, null, null, null))).hasMessageContaining("not a room game");
++        assertThatThrownBy(() -> service.create(aliceAuth, new CreateRoom("BLITZ", "TEAM", null, null, null))).hasMessageContaining("no TEAM");
++        assertThatThrownBy(() -> service.create(aliceAuth, new CreateRoom("LUDO", null, null, 5, null))).hasMessageContaining("2 to 4");
++        assertThatThrownBy(() -> service.create(aliceAuth, new CreateRoom("LUDO", null, null, 2, List.of(bob, dave)))).hasMessageContaining("free seats");
++        List<UUID> seven = new ArrayList<>(); for (int i = 0; i < 7; i++) seven.add(UUID.randomUUID());
++        assertThatThrownBy(() -> service.create(aliceAuth, new CreateRoom("BLITZ", null, null, null, seven))).hasMessageContaining("at most 6");
++        when(users.existsActive(dave)).thenReturn(false);
++        assertThatThrownBy(() -> ludoRoom(dave)).hasMessageContaining("User");
++        assertThat(roomStore).isEmpty();
++        for (int i = 0; i < 3; i++) ludoRoom();
++        assertThatThrownBy(() -> ludoRoom()).hasMessageContaining("3 open rooms");
++        RoomView team = service.create(bobAuth, new CreateRoom("LUDO", "TEAM", null, 2, null));
++        assertThat(team.maxPlayers()).isEqualTo(4);
++        assertThat(team.minPlayers()).isEqualTo(4);
++        assertThat(team.players().get(0).team()).isZero();
++    }
++
++    @Test
++    void joinNeedsAnInviteUnlessPublicAndRespectsSeats() {
++        RoomView v = ludoRoom(bob);
++        assertThatThrownBy(() -> service.join(carolAuth, v.id())).hasMessageContaining("weren't invited");
++        assertThatThrownBy(() -> service.get(carolAuth, v.id())).hasMessageContaining("not in this room");
++        clearInvocations(events);
++        RoomView joined = service.join(bobAuth, v.id());
++        assertThat(joined.mySeat()).isEqualTo(1);
++        assertThat(joined.players()).extracting(RoomPlayerView::userId).containsExactly(alice, bob);
++        assertThat(joined.invites().get(0).state()).isEqualTo("ACCEPTED");
++        assertThat(frames().stream().filter(f -> payload(f).event().equals("joined")).map(DomainEvents.RealtimeFrame::userId)).containsExactlyInAnyOrder(alice, bob);
++        assertThat(service.join(bobAuth, v.id()).players()).hasSize(2);                       // idempotent
++        assertThat(service.get(bobAuth, v.id()).mySeat()).isEqualTo(1);
++
++        when(authz.authorize(carol, alice, Channel.MESSAGE)).thenReturn(Decision.deny(Decision.Reason.BLOCKED_BY_RECIPIENT, 1));
++        service.invite(aliceAuth, v.id(), new InviteRequest(List.of(carol)));
++        assertThatThrownBy(() -> service.join(carolAuth, v.id())).hasMessageContaining("can't play");
++        assertThatThrownBy(() -> service.invite(bobAuth, v.id(), new InviteRequest(List.of(dave)))).hasMessageContaining("Only the host");
++
++        RoomView pub = service.create(carolAuth, new CreateRoom("BLITZ", null, "PUBLIC", 2, null));
++        assertThat(service.get(daveAuth, pub.id()).players()).hasSize(1);                    // public lobbies are readable
++        assertThat(service.join(daveAuth, pub.id()).mySeat()).isEqualTo(1);
++        assertThatThrownBy(() -> service.join(bobAuth, pub.id())).hasMessageContaining("full");
++    }
++
++    @Test
++    void declineClosesTheInviteAndLeaveInLobbyFreesTheSeatOrHandsOverTheRoom() {
++        RoomView v = ludoRoom(bob, carol);
++        RoomView declined = service.decline(carolAuth, v.id());
++        assertThat(declined.invites().stream().filter(i -> i.userId().equals(carol)).findFirst().orElseThrow().state()).isEqualTo("DECLINED");
++        assertThatThrownBy(() -> service.join(carolAuth, v.id())).hasMessageContaining("weren't invited");
++        service.join(bobAuth, v.id());
++        clearInvocations(events);
++        RoomView afterHostLeft = service.leave(aliceAuth, v.id());
++        assertThat(afterHostLeft.hostId()).isEqualTo(bob);
++        assertThat(afterHostLeft.players()).extracting(RoomPlayerView::userId).containsExactly(bob);
++        assertThat(afterHostLeft.mySeat()).isNull();
++        assertThat(frames().stream().filter(f -> payload(f).event().equals("left")).map(DomainEvents.RealtimeFrame::userId)).containsExactlyInAnyOrder(alice, bob);
++        assertThatThrownBy(() -> service.leave(aliceAuth, v.id())).hasMessageContaining("not in this room");
++        // re-invited: the old host comes back on the first free seat
++        service.invite(bobAuth, v.id(), new InviteRequest(List.of(alice)));
++        assertThat(service.join(aliceAuth, v.id()).mySeat()).isZero();
++        service.leave(aliceAuth, v.id());
++        clearInvocations(events);
++        RoomView gone = service.leave(bobAuth, v.id());
++        assertThat(gone.state()).isEqualTo("ABANDONED");
++        assertThat(frames().stream().map(f -> payload(f).event())).containsOnly("abandoned");
++        assertThat(frames()).extracting(DomainEvents.RealtimeFrame::userId).contains(bob, carol);   // pending/declined invitees are told too
++        assertThatThrownBy(() -> service.join(bobAuth, v.id())).hasMessageContaining("no longer open");
++    }
++
++    @Test
++    void idleLobbiesExpireAndInvitesWithThem() {
++        RoomView v = ludoRoom(bob);
++        clock = Clock.fixed(t0.plus(Duration.ofMinutes(11)), ZoneOffset.UTC);
++        service = newService();
++        assertThatThrownBy(() -> service.join(bobAuth, v.id())).hasMessageContaining("no longer open");
++        assertThat(roomStore.get(v.id()).getState()).isEqualTo(RoomState.ABANDONED);
++        assertThat(inviteStore.get(new RoomUserId(v.id(), bob)).getState()).isEqualTo(InviteState.EXPIRED);
++        RoomView fresh = ludoRoom();
++        assertThat(service.expireLobbies()).isZero();
++        clock = Clock.fixed(t0.plus(Duration.ofMinutes(22)), ZoneOffset.UTC);
++        service = newService();
++        assertThat(service.expireLobbies()).isEqualTo(1);
++        assertThat(roomStore.get(fresh.id()).getState()).isEqualTo(RoomState.ABANDONED);
++    }
++
++    @Test
++    void startNeedsTheHostEnoughPlayersAndReadyGuests() {
++        RoomView v = ludoRoom(bob);
++        assertThatThrownBy(() -> service.start(aliceAuth, v.id())).hasMessageContaining("at least 2");
++        service.join(bobAuth, v.id());
++        assertThat(service.get(aliceAuth, v.id()).canStart()).isFalse();
++        assertThatThrownBy(() -> service.start(aliceAuth, v.id())).hasMessageContaining("ready");
++        assertThatThrownBy(() -> service.start(bobAuth, v.id())).hasMessageContaining("Only the host");
++        service.ready(bobAuth, v.id(), true);
++        assertThat(service.get(aliceAuth, v.id()).canStart()).isTrue();
++        assertThat(service.get(bobAuth, v.id()).canStart()).isFalse();
++        clearInvocations(events);
++        RoomView started = service.start(aliceAuth, v.id());
++        assertThat(started.state()).isEqualTo("PLAYING");
++        assertThat(started.startedAt()).isEqualTo(t0);
++        assertThat(started.match()).isNotNull();
++        assertThat(started.myTurn()).isTrue();
++        assertThat(service.get(bobAuth, v.id()).myTurn()).isFalse();
++        assertThat(service.activeRooms()).contains(v.id());
++        assertThat(frames().stream().map(f -> payload(f).event())).containsOnly("started");
++        assertThatThrownBy(() -> service.ready(bobAuth, v.id(), false)).hasMessageContaining("no longer open");
++        assertThat(service.list(aliceAuth, "active", 0)).extracting(RoomSummary::state).containsExactly("PLAYING");
++        assertThat(service.list(aliceAuth, "finished", 0)).isEmpty();
++    }
++
++    // ------------------------------------------------------------------ play
++
++    @Test
++    void actionsGoThroughTheEngineAndANonceIsNotAppliedTwice() {
++        RoomView v = startedLudo();
++        assertThatThrownBy(() -> service.action(bobAuth, v.id(), new ActionRequest("{\"roll\":true}"))).isInstanceOf(ApiException.class).hasMessageContaining("Not your turn");
++        assertThatThrownBy(() -> service.action(carolAuth, v.id(), new ActionRequest("{\"roll\":true}"))).hasMessageContaining("not in this room");
++        clearInvocations(events);
++        RoomView rolled = service.action(aliceAuth, v.id(), new ActionRequest("{\"roll\":true,\"nonce\":\"n-1\"}"));
++        JsonNode match = Json.MAPPER.valueToTree(rolled.match());
++        assertThat(match.get("lastRoll").asInt()).isBetween(1, 6);
++        assertThat(match.has("seed")).isFalse();
++        int rollsAfterFirst = Json.read(roomStore.get(v.id()).getStateJson()).get("rolls").asInt();
++        assertThat(rollsAfterFirst).isEqualTo(1);
++        assertThat(frames().stream().map(f -> payload(f).event())).containsOnly("state");
++        assertThat(frames()).extracting(DomainEvents.RealtimeFrame::userId).containsExactlyInAnyOrder(alice, bob);
++
++        // the same nonce again: nothing happens, the current view comes back
++        clearInvocations(events);
++        RoomView replay = service.action(aliceAuth, v.id(), new ActionRequest("{\"roll\":true,\"nonce\":\"n-1\"}"));
++        assertThat(Json.read(roomStore.get(v.id()).getStateJson()).get("rolls").asInt()).isEqualTo(1);
++        assertThat(Json.MAPPER.valueToTree(replay.match()).get("lastRoll").asInt()).isEqualTo(match.get("lastRoll").asInt());
++        assertThat(frames()).isEmpty();
++        assertThatThrownBy(() -> service.action(aliceAuth, v.id(), new ActionRequest("{\"roll\":true,\"nonce\":\"" + "x".repeat(65) + "\"}"))).hasMessageContaining("nonce");
++    }
++
++    @Test
++    void tickDrivesTimersAndDropsRoomsThatAreNoLongerPlaying() {
++        RoomView v = startedLudo();
++        assertThat(service.tick(v.id(), t0.plusSeconds(10))).isTrue();
++        assertThat(Json.read(roomStore.get(v.id()).getStateJson()).get("rolls").asInt()).isZero();
++        clearInvocations(events);
++        assertThat(service.tick(v.id(), t0.plusSeconds(31))).isTrue();
++        assertThat(Json.read(roomStore.get(v.id()).getStateJson()).get("rolls").asInt()).isGreaterThan(0);
++        assertThat(frames().stream().map(f -> payload(f).event())).containsOnly("state");
++        assertThat(service.tick(UUID.randomUUID(), t0)).isFalse();
++        assertThat(service.loadActive()).contains(v.id());
++    }
++
++    @Test
++    void leavingARunningTwoPlayerMatchHandsTheWinToTheOtherAndEveryoneLeavingAbandonsIt() {
++        RoomView v = startedLudo();
++        clearInvocations(events);
++        RoomView left = service.leave(bobAuth, v.id());
++        assertThat(left.state()).isEqualTo("FINISHED");
++        assertThat(left.result().winnerId()).isEqualTo(alice);
++        assertThat(left.result().ranking()).containsExactly(alice, bob);
++        assertThat(left.players().stream().filter(p -> p.userId().equals(bob)).findFirst().orElseThrow().left()).isTrue();
++        assertThat(ratingStore.get(new GameRating.Key(alice, GameType.LUDO)).getRating()).isEqualTo(1012);   // K=24
++        assertThat(ratingStore.get(new GameRating.Key(bob, GameType.LUDO)).getRating()).isEqualTo(988);
++        assertThat(service.activeRooms()).doesNotContain(v.id());
++        assertThat(frames().stream().map(f -> payload(f).event())).containsOnly("finished");
++
++        RoomView w = service.create(carolAuth, new CreateRoom("LUDO", null, null, null, List.of(dave)));
++        service.join(daveAuth, w.id());
++        service.ready(daveAuth, w.id(), true);
++        service.start(carolAuth, w.id());
++        // a three-seat table: one leaver keeps the game going
++        RoomView x = service.create(aliceAuth, new CreateRoom("LUDO", null, null, null, List.of(bob, dave)));
++        service.join(bobAuth, x.id()); service.join(daveAuth, x.id());
++        service.ready(bobAuth, x.id(), true); service.ready(daveAuth, x.id(), true);
++        service.start(aliceAuth, x.id());
++        clearInvocations(events);
++        RoomView oneGone = service.leave(bobAuth, x.id());
++        assertThat(oneGone.state()).isEqualTo("PLAYING");
++        assertThat(frames().stream().map(f -> payload(f).event())).containsOnly("left");
++        assertThat(service.leave(daveAuth, x.id()).state()).isEqualTo("FINISHED");
++        assertThat(roomStore.get(x.id()).getState()).isEqualTo(RoomState.FINISHED);
++    }
++
++    @Test
++    void blitzMatchFinishesOnceWithRatingsScoresAndPushes() {
++        RoomView v = service.create(aliceAuth, new CreateRoom("BLITZ", null, null, null, List.of(bob)));
++        service.join(bobAuth, v.id());
++        service.ready(bobAuth, v.id(), true);
++        service.start(aliceAuth, v.id());
++        Instant now = t0;
++        for (int round = 1; round <= 5; round++) {
++            ObjectNode st = Json.read(roomStore.get(v.id()).getStateJson());
++            now = Instant.ofEpochMilli(st.get("roundOpensAt").asLong());
++            service.tick(v.id(), now);
++            st = Json.read(roomStore.get(v.id()).getStateJson());
++            JsonNode puzzle = st.get("puzzles").get(round - 1);
++            String answer = switch (puzzle.get("sub").asText()) {
++                case "LIGHTNING_TAP" -> "\"tap\"";
++                case "MEMORY_RUSH" -> "\"" + puzzle.get("answer").asText() + "\"";
++                default -> puzzle.get("answer").asText();
++            };
++            long delay = puzzle.get("sub").asText().equals("LIGHTNING_TAP") ? puzzle.get("greenDelayMs").asLong() : 0;
++            now = now.plusMillis(delay + 1000);
++            clock = Clock.fixed(now, ZoneOffset.UTC); service = newService();
++            service.action(aliceAuth, v.id(), new ActionRequest("{\"round\":" + round + ",\"answer\":" + answer + ",\"ms\":300}"));
++            clock = Clock.fixed(now.plusMillis(500), ZoneOffset.UTC); service = newService();
++            clearInvocations(events);
++            RoomView after = service.action(bobAuth, v.id(), new ActionRequest("{\"round\":" + round + ",\"answer\":" + answer + ",\"ms\":800}"));
++            if (round < 5) {
++                assertThat(after.state()).isEqualTo("PLAYING");
++                assertThat(Json.MAPPER.valueToTree(after.match()).get("phase").asText()).isEqualTo("INTERMISSION");
++            } else {
++                assertThat(after.state()).isEqualTo("FINISHED");
++            }
++        }
++        RoomView done = service.get(bobAuth, v.id());
++        assertThat(done.result().winnerId()).isEqualTo(alice);
++        assertThat(done.result().scores()).containsEntry(alice, 5 * 4 + 10).containsEntry(bob, 3 * 4 + 6);
++        assertThat(done.result().ratingDeltas()).containsEntry(alice, 16).containsEntry(bob, -16);           // K=32
++        RoomPlayerView bobRow = done.players().stream().filter(p -> p.userId().equals(bob)).findFirst().orElseThrow();
++        assertThat(bobRow.resultRank()).isEqualTo(2);
++        assertThat(bobRow.score()).isEqualTo(18);
++        assertThat(bobRow.ratingDelta()).isEqualTo(-16);
++        GameRating ar = ratingStore.get(new GameRating.Key(alice, GameType.BLITZ));
++        assertThat(ar.getWins()).isEqualTo(1);
++        assertThat(ar.getStreak()).isEqualTo(1);
++        assertThat(ratingStore.get(new GameRating.Key(bob, GameType.BLITZ)).getLosses()).isEqualTo(1);
++        assertThat(frames().stream().map(f -> payload(f).event())).containsOnly("finished");
++        assertThat(pushes().stream().filter(p -> p.type().equals("game.room.finished")).map(DomainEvents.PushRequested::userId)).containsExactlyInAnyOrder(alice, bob);
++        assertThat(Json.MAPPER.valueToTree(done.match()).toString()).doesNotContain("\"answer\"");
++        assertThat(service.list(aliceAuth, "finished", 0)).singleElement().satisfies(s -> {
++            assertThat(s.myRank()).isEqualTo(1);
++            assertThat(s.myRatingDelta()).isEqualTo(16);
++        });
++
++        // a second settlement is impossible: the room already left PLAYING
++        RoomService.Ctx ctx = new RoomService.Ctx(roomStore.get(v.id()), new ArrayList<>(players.findByIdRoomIdOrderBySeatAsc(v.id())), new ArrayList<>());
++        Instant end = now;
++        assertThatThrownBy(() -> service.settleIfFinished(ctx, end)).isInstanceOf(ApiException.class);
++        assertThat(service.tick(v.id(), now.plusSeconds(60))).isFalse();
++        assertThat(ratingStore.get(new GameRating.Key(alice, GameType.BLITZ)).getRating()).isEqualTo(1016);
++        assertThatThrownBy(() -> service.action(aliceAuth, v.id(), new ActionRequest("{\"round\":5,\"answer\":0}"))).hasMessageContaining("isn't in progress");
++
++        RivalryView rivalry = service.rivalry(bob);
++        assertThat(rivalry.losses()).isEqualTo(1);
++        assertThat(rivalry.mostPlayedGame()).isEqualTo("BLITZ");
++        assertThat(rivalry.recent()).singleElement().satisfies(r -> { assertThat(r.roomId()).isEqualTo(v.id()); assertThat(r.outcome()).isEqualTo("lost"); });
++        ProfileView profile = service.profile(alice);
++        assertThat(profile.played()).isEqualTo(1);
++        assertThat(profile.wins()).isEqualTo(1);
++        assertThat(profile.winRate()).isEqualTo(1.0);
++        assertThat(profile.tier()).isEqualTo("Bronze");
++        assertThat(profile.ratings()).hasSize(5);
++    }
++
++    @Test
++    void rematchCreatesOneNewRoomWithTheSamePlayersInvited() {
++        RoomView v = startedLudo();
++        assertThatThrownBy(() -> service.rematch(bobAuth, v.id())).hasMessageContaining("finished");
++        service.leave(bobAuth, v.id());
++        assertThatThrownBy(() -> service.rematch(carolAuth, v.id())).hasMessageContaining("not in this room");
++        clearInvocations(events);
++        RoomView re = service.rematch(bobAuth, v.id());
++        assertThat(re.id()).isNotEqualTo(v.id());
++        assertThat(re.rematchOf()).isEqualTo(v.id());
++        assertThat(re.hostId()).isEqualTo(bob);
++        assertThat(re.state()).isEqualTo("LOBBY");
++        assertThat(re.game()).isEqualTo("LUDO");
++        assertThat(re.invites()).extracting(RoomInviteView::userId).containsExactly(alice);
++        assertThat(frames().stream().filter(f -> f.userId().equals(alice)).map(f -> payload(f).event())).containsExactly("rematch");
++        assertThat(pushes()).extracting(DomainEvents.PushRequested::type).containsExactly("game.room.invite");
++        assertThat(pushes().get(0).data()).containsEntry("rematchOf", v.id().toString());
++        assertThat(service.rematch(aliceAuth, v.id()).id()).isEqualTo(re.id());               // one rematch room per source
++        assertThat(service.join(aliceAuth, re.id()).mySeat()).isEqualTo(1);
++    }
++
++    // ------------------------------------------------------------------ matchmaking
++
++    @Test
++    void queuePairsWaitingPlayersIntoAPublicRoomThatStartsAtOnce() {
++        Deque<String> waiting = new ArrayDeque<>();
++        when(listOps.rightPush(anyString(), anyString())).thenAnswer(inv -> { waiting.addLast(inv.getArgument(1)); return (long) waiting.size(); });
++        when(listOps.leftPush(anyString(), anyString())).thenAnswer(inv -> { waiting.addFirst(inv.getArgument(1)); return (long) waiting.size(); });
++        when(listOps.size(anyString())).thenAnswer(inv -> (long) waiting.size());
++        when(listOps.leftPop(anyString())).thenAnswer(inv -> waiting.pollFirst());
++        when(listOps.remove(anyString(), anyLong(), any())).thenAnswer(inv -> { waiting.remove(inv.getArgument(2)); return 1L; });
++
++        QueueStatus first = service.queue(bobAuth, new QueueRequest("BLITZ"));
++        assertThat(first.queued()).isTrue();
++        assertThat(first.roomId()).isNull();
++        assertThat(service.matchmake(GameType.BLITZ)).isEmpty();                              // one player keeps waiting
++        assertThat(waiting).containsExactly(bob.toString());
++        QueueStatus second = service.queue(carolAuth, new QueueRequest("BLITZ"));
++        assertThat(second.queued()).isTrue();
++        assertThat(second.roomId()).isNotNull();
++        GameRoom room = roomStore.get(second.roomId());
++        assertThat(room.getState()).isEqualTo(RoomState.PLAYING);
++        assertThat(room.getVisibility()).isEqualTo(RoomVisibility.PUBLIC);
++        assertThat(room.getGame()).isEqualTo(GameType.BLITZ);
++        assertThat(room.getHostId()).isEqualTo(bob);
++        RoomView view = service.get(carolAuth, second.roomId());
++        assertThat(view.players()).extracting(RoomPlayerView::userId).containsExactly(bob, carol);
++        assertThat(view.players()).allMatch(RoomPlayerView::ready);
++        assertThat(view.mySeat()).isEqualTo(1);
++        assertThat(waiting).isEmpty();
++        assertThat(service.activeRooms()).contains(second.roomId());
++        assertThat(service.dequeue(bobAuth).queued()).isFalse();
++        assertThatThrownBy(() -> service.queue(aliceAuth, new QueueRequest("QUIZ"))).hasMessageContaining("not a room game");
++    }
++}
+diff --git a/src/test/java/com/exiwave/games/room/engine/BlitzEngineTest.java b/src/test/java/com/exiwave/games/room/engine/BlitzEngineTest.java
+new file mode 100644
+index 0000000..88300ce
+--- /dev/null
++++ b/src/test/java/com/exiwave/games/room/engine/BlitzEngineTest.java
+@@ -0,0 +1,270 @@
++package com.exiwave.games.room.engine;
++
++import com.exiwave.common.error.ApiException;
++import com.exiwave.games.engine.Json;
++import com.exiwave.games.room.engine.RoomEngine.Result;
++import com.exiwave.games.room.engine.RoomEngine.Seat;
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.node.ObjectNode;
++import org.junit.jupiter.api.Test;
++
++import java.time.Instant;
++import java.util.List;
++import java.util.UUID;
++import java.util.stream.IntStream;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++
++class BlitzEngineTest {
++    private final BlitzEngine engine = new BlitzEngine();
++    private final Instant t0 = Instant.parse("2026-10-23T10:00:00Z");
++
++    private static List<Seat> seats(int n) { return IntStream.range(0, n).mapToObj(i -> new Seat(i, UUID.randomUUID(), null)).toList(); }
++    static ObjectNode node(String s) { return Json.read(s); }
++    static JsonNode puzzle(String s) { ObjectNode n = node(s); return n.get("puzzles").get(n.get("round").asInt() - 1); }
++    static Instant opens(String s) { return Instant.ofEpochMilli(node(s).get("roundOpensAt").asLong()); }
++    static Instant ends(String s) { return Instant.ofEpochMilli(node(s).get("roundEndsAt").asLong()); }
++
++    /** The server-side correct answer for the open round (tests may peek; clients never can). */
++    static String correct(String s) {
++        JsonNode p = puzzle(s);
++        return switch (p.get("sub").asText()) {
++            case "LIGHTNING_TAP" -> "\"tap\"";
++            case "MEMORY_RUSH" -> "\"" + p.get("answer").asText() + "\"";
++            default -> p.get("answer").asText();
++        };
++    }
++
++    /** A moment when a correct answer is accepted (after the green light for Lightning Tap). */
++    static Instant answerTime(String s) {
++        JsonNode p = puzzle(s);
++        long delay = p.get("sub").asText().equals("LIGHTNING_TAP") ? p.get("greenDelayMs").asLong() : 0;
++        return opens(s).plusMillis(delay + 1000);
++    }
++
++    /** For Lightning Tap only an early tap is wrong; any other game takes a wrong option at the normal time. */
++    static Instant wrongTime(String s) {
++        return puzzle(s).get("sub").asText().equals("LIGHTNING_TAP") ? opens(s).plusMillis(100) : answerTime(s);
++    }
++
++    static String answer(int round, String answer, long ms) { return "{\"round\":" + round + ",\"answer\":" + answer + ",\"ms\":" + ms + "}"; }
++
++    @Test
++    void initSchedulesFiveRoundsWithEveryMiniGameAndADoubledFinal() {
++        String s = engine.init(seats(3), "CLASSIC", 7L, t0);
++        ObjectNode n = node(s);
++        assertThat(n.get("phase").asText()).isEqualTo("COUNTDOWN");
++        assertThat(n.get("round").asInt()).isEqualTo(1);
++        assertThat(n.get("roundOpensAt").asLong()).isEqualTo(t0.toEpochMilli() + BlitzEngine.COUNTDOWN_MS);
++        assertThat(n.get("roundEndsAt").asLong()).isEqualTo(t0.toEpochMilli() + BlitzEngine.COUNTDOWN_MS + BlitzEngine.ROUND_MS);
++        assertThat(n.get("puzzles")).hasSize(5);
++        assertThat(n.get("puzzles").findValuesAsText("sub").subList(0, 4)).containsExactlyInAnyOrder(BlitzEngine.KINDS);
++        assertThat(n.get("puzzles").get(4).get("kind").asText()).isEqualTo("FINAL_SHOWDOWN");
++        assertThat(n.get("puzzles").get(4).get("multiplier").asInt()).isEqualTo(2);
++        assertThat(engine.init(seats(3), "CLASSIC", 7L, t0)).isEqualTo(s);     // deterministic for a seed
++        assertThatThrownBy(() -> engine.init(seats(7), "CLASSIC", 7L, t0)).isInstanceOf(ApiException.class);
++    }
++
++    @Test
++    void roundsOpenAndCloseOnServerTime() {
++        String s = engine.init(seats(2), "CLASSIC", 7L, t0);
++        assertThat(engine.canAct(s, 0)).isFalse();
++        assertThatThrownBy(() -> engine.apply(s, 0, answer(1, correct(s), 100), t0.plusSeconds(1))).hasMessageContaining("isn't open");
++        assertThat(engine.tick(s, t0.plusSeconds(2))).isSameAs(s);
++        String play = engine.tick(s, opens(s));
++        assertThat(node(play).get("phase").asText()).isEqualTo("PLAY");
++        assertThat(engine.canAct(play, 0)).isTrue();
++        assertThatThrownBy(() -> engine.apply(play, 0, answer(2, "0", 100), opens(s).plusSeconds(1))).hasMessageContaining("Round 2");
++        String closed = engine.tick(play, ends(play));
++        ObjectNode c = node(closed);
++        assertThat(c.get("phase").asText()).isEqualTo("INTERMISSION");
++        assertThat(c.get("round").asInt()).isEqualTo(2);
++        assertThat(c.get("roundOpensAt").asLong()).isEqualTo(ends(play).toEpochMilli() + BlitzEngine.INTERMISSION_MS);
++        assertThat(c.get("roundResults")).hasSize(1);
++        assertThat(c.get("roundResults").get(0).get("results")).allMatch(r -> !r.get("answered").asBoolean() && r.get("points").asInt() == 0);
++        // let the clock run out: five rounds then DONE with a ranking
++        String st = closed;
++        Instant now = ends(play);
++        while (!node(st).get("phase").asText().equals("DONE")) { now = now.plusSeconds(1); st = engine.tick(st, now); }
++        assertThat(node(st).get("roundResults")).hasSize(5);
++        assertThat(engine.result(st)).isPresent();
++        assertThat(engine.tick(st, now.plusSeconds(60))).isSameAs(st);
++        // total: countdown + 5 rounds + 4 intermissions
++        long expectedEnd = t0.toEpochMilli() + BlitzEngine.COUNTDOWN_MS + 5L * BlitzEngine.ROUND_MS + 4L * BlitzEngine.INTERMISSION_MS;
++        assertThat(now.toEpochMilli()).isBetween(expectedEnd, expectedEnd + 1000);
++    }
++
++    @Test
++    void firstAnswerCountsAndDuplicatesAreIgnored() {
++        String s = engine.tick(engine.init(seats(2), "CLASSIC", 7L, t0), opens(engine.init(seats(2), "CLASSIC", 7L, t0)));
++        Instant at = answerTime(s);
++        String once = engine.apply(s, 0, answer(1, correct(s), 500), at);
++        assertThat(engine.canAct(once, 0)).isFalse();
++        assertThat(engine.canAct(once, 1)).isTrue();
++        String twice = engine.apply(once, 0, answer(1, "\"garbage\"", 1), at.plusMillis(10));
++        assertThat(twice).isEqualTo(once);
++        ObjectNode mine = (ObjectNode) node(twice).get("answers").get("0");
++        assertThat(mine.get("correct").asBoolean()).isTrue();
++    }
++
++    @Test
++    void reactionTimeIsClampedToWhatTheServerSaw() {
++        String init = engine.init(seats(2), "CLASSIC", 7L, t0);
++        String s = engine.tick(init, opens(init));
++        Instant at = answerTime(s);                                   // ~1s after the puzzle (or the green light) appeared
++        JsonNode p = puzzle(s);
++        long reference = opens(s).toEpochMilli() + (p.get("sub").asText().equals("LIGHTNING_TAP") ? p.get("greenDelayMs").asLong() : 0);
++        String a = engine.apply(s, 0, answer(1, correct(s), 5), at);
++        long stored = node(a).get("answers").get("0").get("ms").asLong();
++        assertThat(stored).isEqualTo(at.toEpochMilli() - reference - BlitzEngine.LATENCY_ALLOWANCE_MS);
++        // an honest slower client value is kept
++        String b = engine.apply(s, 1, answer(1, correct(s), 4_000), at);
++        assertThat(node(b).get("answers").get("1").get("ms").asLong()).isEqualTo(4_000);
++    }
++
++    @Test
++    void lightningTapBeforeGreenScoresNothing() {
++        // find a seed whose first round is LIGHTNING_TAP
++        String init = null;
++        for (long seed = 1; seed < 500 && init == null; seed++) {
++            String c = engine.init(seats(2), "CLASSIC", seed, t0);
++            if (puzzle(c).get("sub").asText().equals("LIGHTNING_TAP")) init = c;
++        }
++        assertThat(init).isNotNull();
++        String s = engine.tick(init, opens(init));
++        ObjectNode early = (ObjectNode) engine.view(s, 0);
++        assertThat(early.get("puzzle").get("green").asBoolean()).isFalse();
++        assertThat(early.get("puzzle").has("greenAt")).isFalse();
++        String tooEarly = engine.apply(s, 0, answer(1, "\"tap\"", 10), opens(s).plusMillis(100));
++        assertThat(node(tooEarly).get("answers").get("0").get("correct").asBoolean()).isFalse();
++        long green = opens(s).toEpochMilli() + puzzle(s).get("greenDelayMs").asLong();
++        String lit = engine.tick(s, Instant.ofEpochMilli(green));
++        ObjectNode v = (ObjectNode) engine.view(lit, 1);
++        assertThat(v.get("puzzle").get("green").asBoolean()).isTrue();
++        assertThat(v.get("puzzle").get("greenAt").asLong()).isEqualTo(green);
++        String onTime = engine.apply(lit, 1, answer(1, "\"tap\"", 200), Instant.ofEpochMilli(green + 400));
++        assertThat(node(onTime).get("answers").get("1").get("correct").asBoolean()).isTrue();
++    }
++
++    @Test
++    void pointsGoByRankAmongCorrectAnswersAndTheFinalCountsDouble() {
++        String init = engine.init(seats(3), "CLASSIC", 7L, t0);
++        String s = init;
++        int[] totals = new int[3];
++        for (int round = 1; round <= 5; round++) {
++            s = engine.tick(s, opens(s));
++            Instant at = answerTime(s);
++            int mult = puzzle(s).get("multiplier").asInt();
++            s = engine.apply(s, 2, answer(round, "\"wrong\"", 100), wrongTime(s));         // wrong (or too early): 0 points
++            s = engine.apply(s, 1, answer(round, correct(s), 300), at);                  // fastest correct
++            s = engine.apply(s, 0, answer(round, correct(s), 900), at.plusMillis(600));    // second; closes the round
++            JsonNode rr = node(s).get("roundResults").get(round - 1);
++            assertThat(rr.get("results").get(1).get("points").asInt()).isEqualTo(5 * mult);
++            assertThat(rr.get("results").get(0).get("points").asInt()).isEqualTo(3 * mult);
++            assertThat(rr.get("results").get(2).get("points").asInt()).isZero();
++            totals[0] += 3 * mult; totals[1] += 5 * mult; totals[2] += 0;
++        }
++        assertThat(node(s).get("phase").asText()).isEqualTo("DONE");
++        Result r = engine.result(s).orElseThrow();
++        assertThat(r.ranking()).containsExactly(1, 0, 2);
++        assertThat(r.scores()).containsEntry(0, totals[0]).containsEntry(1, totals[1]).containsEntry(2, 0);
++        assertThat(totals[1]).isEqualTo(5 * 4 + 10);
++    }
++
++    @Test
++    void tieBreaksByCorrectCountThenAverageSpeed() {
++        String s = engine.init(seats(2), "CLASSIC", 11L, t0);
++        for (int round = 1; round <= 5; round++) {
++            s = engine.tick(s, opens(s));
++            Instant at = answerTime(s);
++            // alternate who is first so both end on equal points; seat 1 answers wrong once in round 3 but earns back in round 5? keep points equal:
++            if (round == 1 || round == 2) { s = engine.apply(s, 0, answer(round, correct(s), 300), at); s = engine.apply(s, 1, answer(round, correct(s), 400), at.plusMillis(100)); }
++            else if (round == 3 || round == 4) { s = engine.apply(s, 1, answer(round, correct(s), 300), at); s = engine.apply(s, 0, answer(round, correct(s), 400), at.plusMillis(100)); }
++            else { s = engine.apply(s, 0, answer(round, correct(s), 2_000), at.plusMillis(1_700)); s = engine.apply(s, 1, answer(round, correct(s), 2_100), at.plusMillis(1_800)); }
++        }
++        ObjectNode n = node(s);
++        // points: seat0 5+5+3+3+10 = 26, seat1 3+3+5+5+6 = 22 -> seat 0 wins on points
++        assertThat(n.get("scores").get("0").asInt()).isEqualTo(26);
++        assertThat(n.get("scores").get("1").asInt()).isEqualTo(22);
++        assertThat(engine.result(s).orElseThrow().ranking()).containsExactly(0, 1);
++
++        // equal points and correct count: the faster average reaction wins
++        String t = engine.init(seats(2), "CLASSIC", 11L, t0);
++        for (int round = 1; round <= 5; round++) {
++            t = engine.tick(t, opens(t));
++            Instant at = answerTime(t);
++            if (round == 5) { t = engine.apply(t, 0, answer(round, "\"wrong\"", 300), wrongTime(t)); t = engine.apply(t, 1, answer(round, "\"wrong\"", 300), wrongTime(t)); }
++            else if (round % 2 == 1) { t = engine.apply(t, 0, answer(round, correct(t), 100), at); t = engine.apply(t, 1, answer(round, correct(t), 1_600), at.plusMillis(800)); }
++            else { t = engine.apply(t, 1, answer(round, correct(t), 100), at); t = engine.apply(t, 0, answer(round, correct(t), 900), at.plusMillis(800)); }
++        }
++        ObjectNode m = node(t);
++        assertThat(m.get("scores").get("0").asInt()).isEqualTo(m.get("scores").get("1").asInt());
++        assertThat(m.get("correct").get("0").asInt()).isEqualTo(m.get("correct").get("1").asInt());
++        assertThat(m.get("totalMs").get("0").asLong()).isLessThan(m.get("totalMs").get("1").asLong());
++        assertThat(engine.result(t).orElseThrow().ranking()).containsExactly(0, 1);
++
++        // equal points: more correct answers beat a faster average
++        String u = engine.init(seats(2), "CLASSIC", 11L, t0);
++        ObjectNode un = node(u);
++        un.put("round", 5); un.put("phase", "PLAY");
++        un.withObject("scores").put("0", 10).put("1", 10);
++        un.withObject("correct").put("0", 2).put("1", 3);
++        un.withObject("totalMs").put("0", 1_000).put("1", 9_000);
++        String last = engine.tick(Json.write(un), opens(u));
++        last = engine.apply(last, 0, answer(5, "\"wrong\"", 1), wrongTime(last));
++        last = engine.apply(last, 1, answer(5, "\"wrong\"", 1), wrongTime(last));
++        assertThat(engine.result(last).orElseThrow().ranking()).containsExactly(1, 0);
++    }
++
++    @Test
++    void viewNeverLeaksAnswersAndHidesTheMemorySequenceAfterThreeSeconds() {
++        for (long seed = 1; seed <= 12; seed++) {
++            String init = engine.init(seats(2), "CLASSIC", seed, t0);
++            String s = engine.tick(init, opens(init));
++            String view = Json.write((JsonNode) engine.view(s, 0));
++            assertThat(view).doesNotContain("\"answer\"").doesNotContain("greenDelayMs").doesNotContain("\"seed\"").doesNotContain("puzzles");
++            ObjectNode v = node(view);
++            assertThat(v.get("phase").asText()).isEqualTo("PLAY");
++            assertThat(v.get("myAnswer").isNull()).isTrue();
++            if (puzzle(s).get("sub").asText().equals("MEMORY_RUSH")) {
++                assertThat(v.get("puzzle").get("sequence")).hasSize(5);
++                String hidden = engine.tick(s, opens(s).plusMillis(BlitzEngine.MEMORY_SHOW_MS));
++                assertThat(((ObjectNode) engine.view(hidden, 0)).get("puzzle").has("sequence")).isFalse();
++                // an answer given as an array is accepted
++                String arr = Json.write(puzzle(s).get("sequence"));
++                String a = engine.apply(hidden, 0, "{\"round\":1,\"answer\":" + arr + ",\"ms\":500}", opens(s).plusSeconds(4));
++                assertThat(node(a).get("answers").get("0").get("correct").asBoolean()).isTrue();
++            }
++            // the other player's answer is not visible, only mine
++            String a = engine.apply(s, 1, answer(1, correct(s), 400), answerTime(s));
++            ObjectNode mineView = (ObjectNode) engine.view(a, 0);
++            assertThat(mineView.get("myAnswer").isNull()).isTrue();
++            assertThat(Json.write(mineView)).doesNotContain("\"answers\"");
++        }
++    }
++
++    @Test
++    void leavingWithOneOpponentEndsTheMatchWithTheLeaverLast() {
++        String init = engine.init(seats(2), "CLASSIC", 7L, t0);
++        String s = engine.tick(init, opens(init));
++        s = engine.apply(s, 1, answer(1, correct(s), 200), answerTime(s));
++        String left = engine.leave(s, 1, answerTime(s));
++        assertThat(node(left).get("phase").asText()).isEqualTo("DONE");
++        Result r = engine.result(left).orElseThrow();
++        assertThat(r.ranking()).containsExactly(0, 1);
++        Instant later = answerTime(s);
++        assertThatThrownBy(() -> engine.apply(left, 0, answer(1, "0", 1), later)).hasMessageContaining("over");
++
++        // with three players one leaving just closes the round early once the others answered
++        String three = engine.init(seats(3), "CLASSIC", 7L, t0);
++        three = engine.tick(three, opens(three));
++        three = engine.apply(three, 0, answer(1, correct(three), 200), answerTime(three));
++        three = engine.apply(three, 1, answer(1, correct(three), 300), answerTime(three));
++        String gone = engine.leave(three, 2, answerTime(three));
++        assertThat(node(gone).get("phase").asText()).isEqualTo("INTERMISSION");
++        assertThat(node(gone).get("round").asInt()).isEqualTo(2);
++        Instant later3 = answerTime(three);
++        assertThatThrownBy(() -> engine.apply(gone, 2, answer(2, "0", 1), later3)).hasMessageContaining("left");
++    }
++}
+diff --git a/src/test/java/com/exiwave/games/room/engine/LudoEngineTest.java b/src/test/java/com/exiwave/games/room/engine/LudoEngineTest.java
+new file mode 100644
+index 0000000..6010a45
+--- /dev/null
++++ b/src/test/java/com/exiwave/games/room/engine/LudoEngineTest.java
+@@ -0,0 +1,293 @@
++package com.exiwave.games.room.engine;
++
++import com.exiwave.common.error.ApiException;
++import com.exiwave.games.engine.Json;
++import com.exiwave.games.room.engine.RoomEngine.Result;
++import com.exiwave.games.room.engine.RoomEngine.Seat;
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.node.ArrayNode;
++import com.fasterxml.jackson.databind.node.ObjectNode;
++import org.junit.jupiter.api.Test;
++
++import java.time.Duration;
++import java.time.Instant;
++import java.util.List;
++import java.util.UUID;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++
++class LudoEngineTest {
++    private final LudoEngine engine = new LudoEngine();
++    private final Instant t0 = Instant.parse("2026-10-23T10:00:00Z");
++    private static final long SEED = 42L;
++
++    private static List<Seat> seats(int n) {
++        return java.util.stream.IntStream.range(0, n).mapToObj(i -> new Seat(i, UUID.randomUUID(), null)).toList();
++    }
++
++    /** Index of the first roll (at or after {@code from}) that shows {@code value} for the seed. */
++    static int rollIndexOf(long seed, int value, int from) {
++        for (int i = from; i < 10_000; i++) if (LudoEngine.dice(seed, i) == value) return i;
++        throw new AssertionError("no such roll");
++    }
++
++    /** Points the state's RNG at the next roll showing {@code value}. */
++    static String nextRollIs(String state, int value) {
++        ObjectNode s = Json.read(state);
++        s.put("rolls", rollIndexOf(s.path("seed").asLong(), value, s.path("rolls").asInt()));
++        return Json.write(s);
++    }
++
++    static String withToken(String state, int seat, int token, int pos) {
++        ObjectNode s = Json.read(state);
++        ((ArrayNode) s.get("tokens").get(String.valueOf(seat))).set(token, pos);
++        return Json.write(s);
++    }
++
++    static String withTurn(String state, int seat, String phase, Integer dice, int... legal) {
++        ObjectNode s = Json.read(state);
++        s.put("turnSeat", seat); s.put("phase", phase);
++        if (dice == null) s.putNull("dice"); else s.put("dice", dice);
++        ArrayNode l = s.putArray("legalTokens");
++        for (int t : legal) l.add(t);
++        return Json.write(s);
++    }
++
++    static ObjectNode node(String state) { return Json.read(state); }
++    static int pos(String state, int seat, int token) { return node(state).get("tokens").get(String.valueOf(seat)).get(token).asInt(); }
++    static List<String> logTypes(String state) { return node(state).withArray("log").findValuesAsText("t"); }
++
++    @Test
++    void diceAreReproducibleForASeedAndAlwaysOneToSix() {
++        for (int i = 0; i < 500; i++) {
++            assertThat(LudoEngine.dice(SEED, i)).isBetween(1, 6).isEqualTo(LudoEngine.dice(SEED, i));
++        }
++        assertThat(LudoEngine.dice(1L, 0)).isNotEqualTo(LudoEngine.dice(2L, 0) + 100); // different seeds are allowed to differ
++    }
++
++    @Test
++    void initPutsEveryTokenInBaseAndSeatZeroRollsFirst() {
++        String s = engine.init(seats(3), "CLASSIC", SEED, t0);
++        ObjectNode n = node(s);
++        assertThat(n.get("phase").asText()).isEqualTo("ROLL");
++        assertThat(n.get("turnSeat").asInt()).isZero();
++        assertThat(n.get("tokens").get("0")).hasSize(4).allMatch(t -> t.asInt() == -1);
++        assertThat(n.get("turnEndsAt").asLong()).isEqualTo(t0.plusSeconds(30).toEpochMilli());
++        assertThat(engine.canAct(s, 0)).isTrue();
++        assertThat(engine.canAct(s, 1)).isFalse();
++        assertThat(engine.result(s)).isEmpty();
++        assertThatThrownBy(() -> engine.init(seats(1), "CLASSIC", SEED, t0)).isInstanceOf(ApiException.class);
++        assertThatThrownBy(() -> engine.init(seats(3), "TEAM", SEED, t0)).hasMessageContaining("exactly 4");
++    }
++
++    @Test
++    void leavingBaseNeedsASixInClassic() {
++        String s = nextRollIs(engine.init(seats(2), "CLASSIC", SEED, t0), 3);
++        String after = engine.apply(s, 0, "{\"roll\":true}", t0);
++        // nothing can move on a 3 with everything in base: the turn passes, the roll stays visible
++        assertThat(node(after).get("lastRoll").asInt()).isEqualTo(3);
++        assertThat(node(after).get("turnSeat").asInt()).isEqualTo(1);
++        assertThat(node(after).get("phase").asText()).isEqualTo("ROLL");
++        assertThat(logTypes(after)).contains("noMove");
++
++        String six = nextRollIs(engine.init(seats(2), "CLASSIC", SEED, t0), 6);
++        String rolled = engine.apply(six, 0, "{\"roll\":true}", t0);
++        assertThat(node(rolled).get("phase").asText()).isEqualTo("MOVE");
++        assertThat(node(rolled).get("dice").asInt()).isEqualTo(6);
++        assertThat(node(rolled).withArray("legalTokens")).extracting(JsonNode::asInt).containsExactly(0, 1, 2, 3);
++        assertThatThrownBy(() -> engine.apply(rolled, 0, "{\"roll\":true}", t0)).hasMessageContaining("Move a token");
++        assertThatThrownBy(() -> engine.apply(rolled, 1, "{\"token\":0}", t0)).hasMessageContaining("Not your turn");
++        String moved = engine.apply(rolled, 0, "{\"token\":2}", t0);
++        assertThat(pos(moved, 0, 2)).isZero();
++        // a six earns another roll
++        assertThat(node(moved).get("turnSeat").asInt()).isZero();
++        assertThat(node(moved).get("phase").asText()).isEqualTo("ROLL");
++        assertThat(node(moved).get("sixes").asInt()).isEqualTo(1);
++    }
++
++    @Test
++    void quickModeHasTwoTokensThatLeaveBaseOnAnyRoll() {
++        String s = nextRollIs(engine.init(seats(2), "QUICK", SEED, t0), 2);
++        assertThat(node(s).get("tokens").get("0")).hasSize(2);
++        String rolled = engine.apply(s, 0, "{\"roll\":true}", t0);
++        assertThat(node(rolled).get("phase").asText()).isEqualTo("MOVE");
++        assertThat(node(rolled).withArray("legalTokens")).extracting(JsonNode::asInt).containsExactly(0, 1);
++    }
++
++    @Test
++    void landingOnAnOpponentCapturesAndGrantsAnExtraTurn() {
++        String s = engine.init(seats(2), "CLASSIC", SEED, t0);
++        s = withToken(s, 0, 0, 2);                       // seat 0 on absolute 2
++        s = withToken(s, 1, 0, (5 - 13 + 52) % 52);      // seat 1 standing on absolute 5
++        s = withTurn(s, 0, "MOVE", 3, 0);
++        String after = engine.apply(s, 0, "{\"token\":0}", t0);
++        assertThat(pos(after, 0, 0)).isEqualTo(5);
++        assertThat(pos(after, 1, 0)).isEqualTo(-1);
++        assertThat(logTypes(after)).contains("capture");
++        assertThat(node(after).get("turnSeat").asInt()).isZero();
++        assertThat(node(after).get("phase").asText()).isEqualTo("ROLL");
++    }
++
++    @Test
++    void noCaptureOnSafeSquares() {
++        assertThat(LudoEngine.isSafe(8)).isTrue();
++        assertThat(LudoEngine.isSafe(13)).isTrue();
++        assertThat(LudoEngine.isSafe(5)).isFalse();
++        String s = engine.init(seats(2), "CLASSIC", SEED, t0);
++        s = withToken(s, 0, 0, 5);                       // moving to absolute 8 (star)
++        s = withToken(s, 1, 0, (8 - 13 + 52) % 52);
++        s = withTurn(s, 0, "MOVE", 3, 0);
++        String after = engine.apply(s, 0, "{\"token\":0}", t0);
++        assertThat(pos(after, 0, 0)).isEqualTo(8);
++        assertThat(pos(after, 1, 0)).isEqualTo(47);
++        assertThat(logTypes(after)).doesNotContain("capture");
++        assertThat(node(after).get("turnSeat").asInt()).isEqualTo(1);   // plain move: turn passes
++    }
++
++    @Test
++    void threeConsecutiveSixesForfeitTheTurn() {
++        String s = engine.init(seats(2), "CLASSIC", SEED, t0);
++        ObjectNode n = node(s);
++        n.put("sixes", 2);
++        s = nextRollIs(Json.write(n), 6);
++        String after = engine.apply(s, 0, "{\"roll\":true}", t0);
++        assertThat(logTypes(after)).contains("threeSixes");
++        assertThat(node(after).get("turnSeat").asInt()).isEqualTo(1);
++        assertThat(node(after).get("sixes").asInt()).isZero();
++        assertThat(node(after).get("phase").asText()).isEqualTo("ROLL");
++    }
++
++    @Test
++    void homeMustBeHitExactly() {
++        String s = withToken(engine.init(seats(2), "CLASSIC", SEED, t0), 0, 0, 55);
++        String tooBig = engine.apply(nextRollIs(s, 3), 0, "{\"roll\":true}", t0);
++        assertThat(logTypes(tooBig)).contains("noMove");                 // 55 + 3 overshoots 57; the rest sit in base
++        assertThat(node(tooBig).get("turnSeat").asInt()).isEqualTo(1);
++
++        String exact = engine.apply(nextRollIs(s, 2), 0, "{\"roll\":true}", t0);
++        assertThat(node(exact).withArray("legalTokens")).extracting(JsonNode::asInt).containsExactly(0);
++        String home = engine.apply(exact, 0, "{\"token\":0}", t0);
++        assertThat(pos(home, 0, 0)).isEqualTo(LudoEngine.HOME);
++        assertThat(logTypes(home)).contains("home");
++        assertThat(node(home).get("turnSeat").asInt()).isZero();         // bringing a token home earns another roll
++        assertThatThrownBy(() -> engine.apply(exact, 0, "{\"token\":1}", t0)).hasMessageContaining("can't move");
++        assertThatThrownBy(() -> engine.apply(exact, 0, "{\"token\":9}", t0)).isInstanceOf(ApiException.class);
++        assertThatThrownBy(() -> engine.apply(exact, 0, "{}", t0)).hasMessageContaining("roll");
++    }
++
++    @Test
++    void tickDoesNothingBeforeTheDeadlineAndAutoPlaysAfterIt() {
++        String s = engine.init(seats(2), "CLASSIC", SEED, t0);
++        assertThat(engine.tick(s, t0.plusSeconds(29))).isSameAs(s);
++        String after = engine.tick(s, t0.plusSeconds(31));
++        assertThat(after).isNotEqualTo(s);
++        assertThat(logTypes(after)).contains("timeout", "roll");
++        assertThat(node(after).get("rolls").asInt()).isGreaterThan(0);
++        // the idle player's whole turn chain is played: the turn now belongs to seat 1 (or the game went on)
++        assertThat(node(after).get("turnSeat").asInt()).isEqualTo(1);
++        assertThat(node(after).get("turnEndsAt").asLong()).isEqualTo(t0.plusSeconds(31 + 30).toEpochMilli());
++    }
++
++    @Test
++    void timeoutAutoMovePrefersHomeInOverCaptureOverLeavingBaseOverFurthest() {
++        String s = engine.init(seats(2), "CLASSIC", SEED, t0);
++        s = withToken(s, 0, 0, 55);                      // home-in with a 2
++        s = withToken(s, 0, 1, 20);
++        s = withToken(s, 1, 0, 22 - 13);                 // capturable at absolute 22 by token 1
++        s = withTurn(s, 0, "MOVE", 2, 0, 1);
++        ObjectNode n = node(s); n.put("turnEndsAt", t0.toEpochMilli()); s = Json.write(n);
++        String after = engine.tick(s, t0.plusSeconds(1));
++        assertThat(pos(after, 0, 0)).isEqualTo(LudoEngine.HOME);
++        assertThat(logTypes(after)).contains("home");                    // home-in chosen first (the extra turn is auto-played too)
++        assertThat(pos(after, 0, 1)).isGreaterThanOrEqualTo(20);
++
++        String s2 = withTurn(withToken(withToken(engine.init(seats(2), "CLASSIC", SEED, t0), 0, 1, 20), 1, 0, 22 - 13), 0, "MOVE", 2, 1, 2);
++        s2 = withToken(s2, 0, 2, 30);
++        n = node(s2); n.put("turnEndsAt", t0.toEpochMilli()); s2 = Json.write(n);
++        String captured = engine.tick(s2, t0.plusSeconds(1));
++        assertThat(pos(captured, 0, 1)).isEqualTo(22);
++        assertThat(pos(captured, 1, 0)).isEqualTo(-1);
++
++        ObjectNode base = node(withTurn(withToken(withToken(engine.init(seats(2), "CLASSIC", SEED, t0), 0, 1, 10), 0, 2, 30), 0, "MOVE", 6, 0, 1, 2));
++        assertThat(engine.bestToken(base, 0, 6, base.withArray("legalTokens"))).isEqualTo(0);      // leave base beats advancing
++        ObjectNode far = node(withTurn(withToken(withToken(engine.init(seats(2), "CLASSIC", SEED, t0), 0, 1, 10), 0, 2, 30), 0, "MOVE", 2, 1, 2));
++        assertThat(engine.bestToken(far, 0, 2, far.withArray("legalTokens"))).isEqualTo(2);        // furthest token otherwise
++    }
++
++    @Test
++    void matchEndsWhenAllButOneAreHomeAndRanksByFinishingOrder() {
++        String s = engine.init(seats(3), "CLASSIC", SEED, t0);
++        for (int t = 0; t < 4; t++) s = withToken(s, 1, t, LudoEngine.HOME);
++        ObjectNode n = node(s); n.putArray("finished").add(1); s = Json.write(n);          // seat 1 already finished
++        for (int t = 0; t < 3; t++) s = withToken(s, 0, t, LudoEngine.HOME);
++        s = withToken(s, 0, 3, 56);
++        s = withToken(s, 2, 0, 20);
++        s = withTurn(s, 0, "MOVE", 1, 3);
++        String done = engine.apply(s, 0, "{\"token\":3}", t0);
++        assertThat(node(done).get("phase").asText()).isEqualTo("DONE");
++        Result r = engine.result(done).orElseThrow();
++        assertThat(r.ranking()).containsExactly(1, 0, 2);
++        assertThat(r.ranks()).containsEntry(1, 1).containsEntry(0, 2).containsEntry(2, 3);
++        assertThat(r.scores()).containsEntry(1, 10).containsEntry(0, 6).containsEntry(2, 3);
++        assertThat(r.winnerSeat()).isEqualTo(1);
++        assertThat(engine.canAct(done, 2)).isFalse();
++        assertThatThrownBy(() -> engine.apply(done, 2, "{\"roll\":true}", t0)).hasMessageContaining("over");
++        assertThat(engine.tick(done, t0.plusSeconds(100))).isSameAs(done);
++    }
++
++    @Test
++    void playersWhoLeaveAreSkippedAndTheLastOneStandingWins() {
++        String s = engine.init(seats(3), "CLASSIC", SEED, t0);
++        String oneLeft = engine.leave(s, 1, t0);
++        assertThat(node(oneLeft).withArray("left")).extracting(JsonNode::asInt).containsExactly(1);
++        assertThat(engine.result(oneLeft)).isEmpty();
++        // seat 0 finishes its turn with a non-six: the turn skips seat 1
++        String rolled = engine.apply(nextRollIs(oneLeft, 4), 0, "{\"roll\":true}", t0);
++        assertThat(node(rolled).get("turnSeat").asInt()).isEqualTo(2);
++        assertThatThrownBy(() -> engine.apply(withTurn(rolled, 1, "ROLL", null), 1, "{\"roll\":true}", t0)).hasMessageContaining("left");
++        String twoLeft = engine.leave(rolled, 2, t0);
++        Result r = engine.result(twoLeft).orElseThrow();
++        assertThat(r.ranking()).containsExactly(0, 2, 1);                // last to leave ranks above the first leaver
++        assertThat(r.ranks()).containsEntry(0, 1);
++        assertThat(engine.leave(twoLeft, 0, t0)).isSameAs(twoLeft);
++    }
++
++    @Test
++    void teamModePairsOppositeSeatsAndWinsTogether() {
++        String s = engine.init(seats(4), "TEAM", SEED, t0);
++        ObjectNode n = node(s);
++        assertThat(n.get("teams").get("0").asInt()).isZero();
++        assertThat(n.get("teams").get("2").asInt()).isZero();
++        assertThat(n.get("teams").get("1").asInt()).isEqualTo(1);
++        // team-mates can't capture each other
++        s = withToken(s, 0, 0, 2);
++        s = withToken(s, 2, 0, (5 - 26 + 52) % 52);
++        s = withTurn(s, 0, "MOVE", 3, 0);
++        String moved = engine.apply(s, 0, "{\"token\":0}", t0);
++        assertThat(pos(moved, 2, 0)).isEqualTo((5 - 26 + 52) % 52);
++        // seat 2 already home, seat 0 brings its last token home -> team 0 wins, both rank 1
++        for (int t = 0; t < 4; t++) moved = withToken(moved, 2, t, LudoEngine.HOME);
++        n = node(moved); n.putArray("finished").add(2); moved = Json.write(n);
++        for (int t = 0; t < 3; t++) moved = withToken(moved, 0, t, LudoEngine.HOME);
++        moved = withToken(moved, 0, 3, 56);
++        moved = withTurn(moved, 0, "MOVE", 1, 3);
++        String done = engine.apply(moved, 0, "{\"token\":3}", t0);
++        Result r = engine.result(done).orElseThrow();
++        assertThat(r.ranking().subList(0, 2)).containsExactlyInAnyOrder(0, 2);
++        assertThat(r.ranks()).containsEntry(0, 1).containsEntry(2, 1).containsEntry(1, 2).containsEntry(3, 2);
++        assertThat(r.scores()).containsEntry(1, 6).containsEntry(3, 6);
++    }
++
++    @Test
++    void viewHidesTheSeedAndLogIsBounded() {
++        String s = engine.init(seats(2), "CLASSIC", SEED, t0);
++        for (int i = 0; i < 20; i++) s = engine.tick(s, t0.plus(Duration.ofSeconds(31L * (i + 1))));
++        ObjectNode v = (ObjectNode) engine.view(s, 1);
++        assertThat(v.has("seed")).isFalse();
++        assertThat(v.has("rolls")).isFalse();
++        assertThat(v.get("mySeat").asInt()).isEqualTo(1);
++        assertThat(v.withArray("log").size()).isLessThanOrEqualTo(LudoEngine.LOG_SIZE);
++        assertThat(v.get("tokens").get("0")).hasSize(4);
++    }
++}
+-- 
+2.43.0
+

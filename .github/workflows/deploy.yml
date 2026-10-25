@@ -86,9 +86,11 @@ jobs:
             ID=${T##*/}
             STREAM="$CONTAINER_NAME/$CONTAINER_NAME/$ID"
             echo; echo "== Log tail for task $ID (noise filtered) =="
-            aws logs get-log-events --log-group-name "$LOG_GROUP" --log-stream-name "$STREAM" --limit 400 --start-from-head false \
-              --query 'events[].message' --output text 2>/dev/null \
-              | grep -v 'export spans' | grep -v 'localhost/127.0.0.1:4318' \
-              | grep -Ei 'ERROR|WARN|Caused by|Flyway|Migration|APPLICATION FAILED|Exception|refused|secret|Started ExiWave|Shutdown' \
-              | cut -c1-600 | tail -60 || echo "(no log stream $STREAM — the container never started: check the stoppedReason above)"
+            aws logs get-log-events --log-group-name "$LOG_GROUP" --log-stream-name "$STREAM" --limit 600 --start-from-head false \
+              --query 'events[].message' --output text > "tail-$ID.txt" || { echo "(could not read log stream $STREAM)"; continue; }
+            grep -v 'export spans' "tail-$ID.txt" | grep -v 'localhost/127.0.0.1:4318' > "clean-$ID.txt" || true
+            echo "-- important lines --"
+            grep -Ei 'ERROR|Caused by|Flyway|Migration|APPLICATION FAILED|Exception|refused|secret|Started ExiWave|Shutdown|OutOfMemory|Killed' "clean-$ID.txt" | cut -c1-700 | tail -40 || true
+            echo "-- last 25 lines (any level) --"
+            tail -25 "clean-$ID.txt" | cut -c1-700
           done

@@ -72,7 +72,10 @@ public class CoreConfig {
                         "EXIWAVE_OTP_DEV_CODE must not be set on the prod profile unless EXIWAVE_OTP_TEST_NUMBERS "
                                 + "restricts it to an allowlist");
             }
-            if (devCodeSet) {
+            if (devCodeSet && testNumbers.contains("*")) {
+                log.warn("!!! OTP dev code is enabled on prod for EVERY phone number (EXIWAVE_OTP_TEST_NUMBERS=*). "
+                        + "This is only acceptable before public launch. Set a real SMS provider and remove it before launch.");
+            } else if (devCodeSet) {
                 log.warn("OTP dev code is enabled on prod for {} allowlisted test number(s); remove "
                         + "EXIWAVE_OTP_DEV_CODE and EXIWAVE_OTP_TEST_NUMBERS before public launch", testNumbers.size());
             }
