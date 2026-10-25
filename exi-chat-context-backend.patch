@@ -1,0 +1,182 @@
+From 36a51ba5294906f051b88d5a9034e9db0c04ae33 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 25 Oct 2026 10:05:09 +0000
+Subject: [PATCH] Exi: answer about chats and groups from a phone-built
+ snapshot
+
+Chats are E2E, so the app decrypts locally and sends only the excerpt
+relevant to the question (opt-out in Settings). Never stored server-side.
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Npmty7SzxAM4HoujHtVNyS
+---
+ .../exiwave/assistant/AssistantAnswerer.java  | 12 ++++++++----
+ .../exiwave/assistant/AssistantService.java   | 10 +++++++---
+ .../assistant/OpenAiCompatibleAnswerer.java   | 19 ++++++++++++++-----
+ .../OpenAiCompatibleIntentParser.java         |  4 +++-
+ .../OpenAiCompatibleAnswererTest.java         | 19 +++++++++++++++++++
+ 5 files changed, 51 insertions(+), 13 deletions(-)
+
+diff --git a/src/main/java/com/exiwave/assistant/AssistantAnswerer.java b/src/main/java/com/exiwave/assistant/AssistantAnswerer.java
+index f866bb5..831478a 100644
+--- a/src/main/java/com/exiwave/assistant/AssistantAnswerer.java
++++ b/src/main/java/com/exiwave/assistant/AssistantAnswerer.java
+@@ -9,8 +9,10 @@ import java.util.Optional;
+  *
+  * Privacy posture: the model is given ONLY (a) the question, (b) the user's own @Exi conversation
+  * turns that the app sends along, (c) the facts the user explicitly asked @Exi to remember (the
+- * Memory feature, which they can switch off and edit), and (d) the app language. Never their chats
+- * with other people, contacts, media or files.
++ * Memory feature, which they can switch off and edit), (d) the app language, and (e) an optional
++ * chat snapshot the APP builds on the phone (chats are end-to-end encrypted, so the server never has
++ * them; the app decrypts locally and sends only the excerpt relevant to this question, when the user
++ * has "Exi can read my chats" on). The snapshot is never stored server-side.
+  */
+ public interface AssistantAnswerer {
+     record Turn(String role, String content) {}
+@@ -20,9 +22,11 @@ public interface AssistantAnswerer {
+      * @param language  BCP-47-ish app language ("en", "te", "ta", "hi"); null = follow the user's text
+      * @param memory    facts the user asked @Exi to remember (may be empty)
+      * @param history   previous @Exi turns, oldest first (may be empty)
++     * @param chats     chat snapshot built on the phone for this question (null/blank = none shared)
+      */
+-    record AnswerContext(String question, String language, List<String> memory, List<Turn> history) {
+-        public static AnswerContext of(String question) { return new AnswerContext(question, null, List.of(), List.of()); }
++    record AnswerContext(String question, String language, List<String> memory, List<Turn> history, String chats) {
++        public AnswerContext(String question, String language, List<String> memory, List<Turn> history) { this(question, language, memory, history, null); }
++        public static AnswerContext of(String question) { return new AnswerContext(question, null, List.of(), List.of(), null); }
+     }
+ 
+     Optional<String> answer(AnswerContext ctx);
+diff --git a/src/main/java/com/exiwave/assistant/AssistantService.java b/src/main/java/com/exiwave/assistant/AssistantService.java
+index e3d480d..d9760b4 100644
+--- a/src/main/java/com/exiwave/assistant/AssistantService.java
++++ b/src/main/java/com/exiwave/assistant/AssistantService.java
+@@ -86,9 +86,12 @@ public class AssistantService implements AccountDataEraser {
+     /** One earlier @Exi turn the app sends back so Exi can follow the conversation (user's own Exi chat only). */
+     public record Turn(@Size(max = 16) String role, @Size(max = 1000) String content) {}
+     public record Request(@NotBlank @Size(max = 500) String text, @Size(max = 64) String timezone,
+-                          @Size(max = 8) String language, @Size(max = 10) List<Turn> history) {
++                          @Size(max = 8) String language, @Size(max = 10) List<Turn> history,
++                          /** Chat snapshot the phone built for this question (E2E: only the app can read chats). Never stored. */
++                          @Size(max = 12_000) String chats) {
+         /** Backwards-compatible constructor for callers/tests that only pass text + timezone. */
+-        public Request(String text, String timezone) { this(text, timezone, null, null); }
++        public Request(String text, String timezone) { this(text, timezone, null, null, null); }
++        public Request(String text, String timezone, String language, List<Turn> history) { this(text, timezone, language, history, null); }
+     }
+     public enum Status { DONE, NEEDS_CONFIRMATION, NEEDS_CLARIFICATION, UNSUPPORTED, FAILED }
+ 
+@@ -136,7 +139,8 @@ public class AssistantService implements AccountDataEraser {
+                         "note", "Opens the official Spotify app; playback is controlled there."));
+                 case REMEMBER -> remember(me, intent);
+                 case UNSUPPORTED -> answerer.answer(new AssistantAnswerer.AnswerContext(req.text(), req.language(), memory.recall(me.userId(), 20),
+-                                req.history() == null ? List.of() : req.history().stream().map(t -> new AssistantAnswerer.Turn(t.role(), t.content())).toList()))
++                                req.history() == null ? List.of() : req.history().stream().map(t -> new AssistantAnswerer.Turn(t.role(), t.content())).toList(),
++                                req.chats()))
+                         .map(ans -> Result.of(Status.DONE, "chat.answer", ans, Map.of()))
+                         .orElseGet(() -> Result.of(Status.UNSUPPORTED, null,
+                                 "I can call a contact, add items to your shopping list, set reminders, or search YouTube and Spotify.", Map.of()));
+diff --git a/src/main/java/com/exiwave/assistant/OpenAiCompatibleAnswerer.java b/src/main/java/com/exiwave/assistant/OpenAiCompatibleAnswerer.java
+index 17c4327..41fa4c8 100644
+--- a/src/main/java/com/exiwave/assistant/OpenAiCompatibleAnswerer.java
++++ b/src/main/java/com/exiwave/assistant/OpenAiCompatibleAnswerer.java
+@@ -16,9 +16,10 @@ import java.util.Map;
+ import java.util.Optional;
+ 
+ /**
+- * Answers general questions through any OpenAI-compatible chat-completions endpoint. Only the user's
+- * typed question (truncated) is sent — no chat history, contacts, or files — so it stays within the
+- * privacy posture documented for @Exi. Credentials come from server config; failures degrade to empty.
++ * Answers general questions through any OpenAI-compatible chat-completions endpoint. Sent: the question,
++ * the user's own Exi turns, their Memory facts, and — only when the app includes one — a chat snapshot
++ * the phone built for this question (see {@link AssistantAnswerer}). Credentials come from server
++ * config; failures degrade to empty.
+  */
+ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
+     private static final Logger log = LoggerFactory.getLogger(OpenAiCompatibleAnswerer.class);
+@@ -26,13 +27,17 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
+             You are @Exi, the helpful AI assistant built into the ExiWave messaging app (made in India).
+             Answer clearly, accurately and concisely — a few sentences unless more is genuinely needed.
+             You remember this conversation (the previous turns are provided) and the facts the user asked you to remember.
+-            You cannot see the user's private chats with other people, their contacts, media or files, and you must never claim or pretend to.
++            Chats on ExiWave are end-to-end encrypted. When the app shares a CHAT SNAPSHOT below, it was decrypted on the user's own
++            phone for this question: use it to summarise, find, recall, translate or answer about their chats and group chats
++            (who said what, when, what's unread, what was decided, what someone asked for). Quote names and times from it accurately.
++            Without a snapshot you cannot see their chats, contacts, media or files — say so briefly and never invent messages.
+             If the user is trying to DO something in the app (call or message a contact, set a reminder, add to a shopping list,
+             play a song or video), tell them briefly to phrase it as a direct command and @Exi will do it.
+             Do not give unsafe, illegal, or medical/legal/financial instructions you are not qualified to give.""";
+ 
+     static final int MAX_HISTORY = 10;
+     static final int MAX_MEMORY = 20;
++    static final int MAX_CHATS = 12_000;
+ 
+     /** Language rule: follow the user's text; the app language is the default when the text is ambiguous (numbers, names). */
+     static String languageRule(String language) {
+@@ -52,6 +57,10 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
+             system.append("\n\nThings the user asked you to remember (use them when relevant, never invent more):");
+             memory.stream().limit(MAX_MEMORY).forEach(m -> system.append("\n- ").append(m.length() > 300 ? m.substring(0, 300) : m));
+         }
++        if (ctx.chats() != null && !ctx.chats().isBlank()) {
++            String c = ctx.chats().length() > MAX_CHATS ? ctx.chats().substring(0, MAX_CHATS) : ctx.chats();
++            system.append("\n\nCHAT SNAPSHOT (from the user's phone, most recent last; [me] = the user):\n").append(c);
++        }
+         messages.add(Map.of("role", "system", "content", system.toString()));
+         List<Turn> history = ctx.history() == null ? List.of() : ctx.history();
+         int from = Math.max(0, history.size() - MAX_HISTORY);
+@@ -83,7 +92,7 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
+         if (ctx == null || ctx.question() == null || ctx.question().isBlank()) return Optional.empty();
+         try {
+             List<Map<String, String>> messages = buildMessages(ctx);
+-            Map<String, Object> body = Map.of("model", model, "messages", messages, "temperature", 0.4, "max_tokens", 600);
++            Map<String, Object> body = Map.of("model", model, "messages", messages, "temperature", 0.4, "max_tokens", 900);
+             JsonNode res = client.post().uri("/chat/completions").contentType(MediaType.APPLICATION_JSON).body(body)
+                     .retrieve().body(JsonNode.class);
+             String content = res == null ? null : res.path("choices").path(0).path("message").path("content").asText(null);
+diff --git a/src/main/java/com/exiwave/assistant/OpenAiCompatibleIntentParser.java b/src/main/java/com/exiwave/assistant/OpenAiCompatibleIntentParser.java
+index fd88880..0bef642 100644
+--- a/src/main/java/com/exiwave/assistant/OpenAiCompatibleIntentParser.java
++++ b/src/main/java/com/exiwave/assistant/OpenAiCompatibleIntentParser.java
+@@ -24,7 +24,9 @@ public class OpenAiCompatibleIntentParser implements IntentParser {
+             {"type": one of CALL_CONTACT|ADD_SHOPPING_ITEM|CREATE_REMINDER|SEARCH_YOUTUBE|SEARCH_SPOTIFY|REMEMBER|UNSUPPORTED,
+              "slots": {object of strings}, "confidence": 0..1}
+             Slots: CALL_CONTACT{who,media(AUDIO|VIDEO)}, ADD_SHOPPING_ITEM{item,list?}, CREATE_REMINDER{task,when},
+-            SEARCH_YOUTUBE{query}, SEARCH_SPOTIFY{query}, REMEMBER{fact}. Never invent other types.""";
++            SEARCH_YOUTUBE{query}, SEARCH_SPOTIFY{query}, REMEMBER{fact}. Never invent other types.
++            Questions, chit-chat, and anything about the user's chats, groups, unread messages, summaries or
++            translations of conversations are UNSUPPORTED (they are answered by a different component).""";
+ 
+     private final RestClient client;
+     private final String model;
+diff --git a/src/test/java/com/exiwave/assistant/OpenAiCompatibleAnswererTest.java b/src/test/java/com/exiwave/assistant/OpenAiCompatibleAnswererTest.java
+index af3baa7..57e318d 100644
+--- a/src/test/java/com/exiwave/assistant/OpenAiCompatibleAnswererTest.java
++++ b/src/test/java/com/exiwave/assistant/OpenAiCompatibleAnswererTest.java
+@@ -36,4 +36,23 @@ class OpenAiCompatibleAnswererTest {
+         assertThat(msgs).hasSize(2);
+         assertThat(msgs.get(0).get("content")).doesNotContain("Things the user asked you to remember");
+     }
++
++    @Test
++    void chatSnapshotIsAppendedToSystemAndTruncated() {
++        String snap = "## Priya (chat, 2 unread)\n[Priya 10:02] are we meeting at 6?\n[me 10:05] yes";
++        var ctx = new AssistantAnswerer.AnswerContext("what did Priya ask?", "en", List.of(), List.of(), snap);
++        List<Map<String, String>> msgs = OpenAiCompatibleAnswerer.buildMessages(ctx);
++        assertThat(msgs).hasSize(2);
++        assertThat(msgs.get(0).get("content")).contains("CHAT SNAPSHOT (from").contains("are we meeting at 6?");
++
++        String huge = "x".repeat(OpenAiCompatibleAnswerer.MAX_CHATS + 5000);
++        var big = OpenAiCompatibleAnswerer.buildMessages(new AssistantAnswerer.AnswerContext("q", null, List.of(), List.of(), huge));
++        assertThat(big.get(0).get("content").length()).isLessThan(OpenAiCompatibleAnswerer.MAX_CHATS + 3000);
++    }
++
++    @Test
++    void noSnapshotMeansNoSnapshotSection() {
++        List<Map<String, String>> msgs = OpenAiCompatibleAnswerer.buildMessages(AssistantAnswerer.AnswerContext.of("hello"));
++        assertThat(msgs.get(0).get("content")).doesNotContain("CHAT SNAPSHOT (from");
++    }
+ }
+-- 
+2.43.0
+
