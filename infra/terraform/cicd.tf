@@ -76,6 +76,11 @@ resource "aws_iam_role_policy" "gha_deploy" {
         Resource = "*"
       },
       {
+        # Lets the Deploy workflow print the dead task's log tail when a rollout is rolled back.
+        Sid      = "ReadAppLogs", Effect = "Allow", Action = ["logs:GetLogEvents", "logs:DescribeLogStreams"],
+        Resource = "${aws_cloudwatch_log_group.app.arn}:*"
+      },
+      {
         Sid      = "PassTaskRoles", Effect = "Allow", Action = ["iam:PassRole"],
         Resource = [aws_iam_role.execution.arn, aws_iam_role.task.arn]
       },
