@@ -73,9 +73,12 @@ jobs:
       - name: Why did the new task die? (runs only on failure)
         if: failure()
         run: |
-          echo "== Recently STOPPED tasks of $ECS_SERVICE =="
-          TASKS=$(aws ecs list-tasks --cluster "$ECS_CLUSTER" --service-name "$ECS_SERVICE" --desired-status STOPPED --query 'taskArns[:3]' --output text)
-          if [ -z "$TASKS" ] || [ "$TASKS" = "None" ]; then echo "(none found)"; exit 0; fi
+          echo "== Service events (newest first) =="
+          aws ecs describe-services --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE" \
+            --query 'services[0].events[:25].[createdAt,message]' --output text | cut -c1-400
+          echo; echo "== Recently STOPPED tasks in the cluster =="
+          TASKS=$(aws ecs list-tasks --cluster "$ECS_CLUSTER" --desired-status STOPPED --query 'taskArns[:5]' --output text)
+          if [ -z "$TASKS" ] || [ "$TASKS" = "None" ]; then echo "(none kept by ECS — the service events above carry the reason)"; exit 0; fi
           aws ecs describe-tasks --cluster "$ECS_CLUSTER" --tasks $TASKS \
             --query 'tasks[].{task:taskArn,stoppedAt:stoppedAt,reason:stoppedReason,container:containers[0].reason,exit:containers[0].exitCode}' --output table
           LOG_GROUP="/ecs/$ECS_CLUSTER/backend"
