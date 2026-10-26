@@ -123,7 +123,7 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
                 m.getRole(), m.getJoinedAt())).toList();
     }
 
-    /** Creates invitations. Returns how many were sent; silently skips people the inviter may not contact. */
+    /** Adds people to the group directly (WhatsApp-style). Returns how many were added; silently skips people the inviter may not contact. */
     @Transactional
     public Map<String, Integer> invite(AuthenticatedUser me, UUID groupId, InviteRequest req) {
         GroupChat g = active(groupId);
@@ -141,11 +141,17 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
             }
             if (count + sent >= MAX_MEMBERS) { skipped++; continue; }
             if (!authz.authorize(me.userId(), userId, Channel.MESSAGE).authorized()) { skipped++; continue; }
-            GroupInvite inv = invites.save(new GroupInvite(groupId, me.userId(), userId, now, now.plus(INVITE_TTL)));
+            // WhatsApp-style: people you're allowed to message are ADDED straight away (they can leave any time).
+            // The invite row is kept (already ACCEPTED) as the audit trail of who added whom.
+            GroupInvite inv = new GroupInvite(groupId, me.userId(), userId, now, now.plus(INVITE_TTL));
+            inv.setState("ACCEPTED");
+            inv = invites.save(inv);
+            if (members.findByUserId(userId).size() >= MAX_GROUPS_PER_USER) { skipped++; continue; }
+            members.save(new GroupMember(groupId, userId, GroupMember.Role.MEMBER, me.userId(), now));
             sent++;
-            Map<String, String> data = Map.of("inviteId", inv.getId().toString(), "groupId", groupId.toString(), "inviterId", me.userId().toString());
-            events.publishEvent(new DomainEvents.PushRequested(userId, null, "group.invite", "ginv:" + inv.getId(), data, false, false));
-            events.publishEvent(new DomainEvents.GroupEvent(groupId, "group.invited", me.userId(), userId, List.of(userId)));
+            Map<String, String> data = Map.of("inviteId", inv.getId().toString(), "groupId", groupId.toString(), "inviterId", me.userId().toString(), "groupName", g.getName());
+            events.publishEvent(new DomainEvents.PushRequested(userId, null, "group.added", "gadd:" + groupId + ":" + userId, data, false, false));
+            emit(groupId, "group.member-joined", me.userId(), userId);
         }
         return Map.of("sent", sent, "skipped", skipped);
     }

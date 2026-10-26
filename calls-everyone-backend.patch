@@ -1,0 +1,44 @@
+From 35b5fab37f8b24065404542e4d3d5c714fd4d49f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 26 Oct 2026 05:34:57 +0000
+Subject: [PATCH] =?UTF-8?q?Calls:=20default=20audience=20EVERYONE=20(V18)?=
+ =?UTF-8?q?=20=E2=80=94=20anyone=20on=20ExiWave=20can=20call=20unless=20re?=
+ =?UTF-8?q?stricted=20in=20Privacy?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Npmty7SzxAM4HoujHtVNyS
+---
+ src/main/java/com/exiwave/privacy/CommunicationPolicy.java    | 2 +-
+ .../resources/db/migration/V18__calls_default_everyone.sql    | 4 ++++
+ 2 files changed, 5 insertions(+), 1 deletion(-)
+ create mode 100644 src/main/resources/db/migration/V18__calls_default_everyone.sql
+
+diff --git a/src/main/java/com/exiwave/privacy/CommunicationPolicy.java b/src/main/java/com/exiwave/privacy/CommunicationPolicy.java
+index 9f6f85b..7647e3e 100644
+--- a/src/main/java/com/exiwave/privacy/CommunicationPolicy.java
++++ b/src/main/java/com/exiwave/privacy/CommunicationPolicy.java
+@@ -13,7 +13,7 @@ public class CommunicationPolicy {
+     @Column(name = "user_id")
+     private UUID userId;
+     @Enumerated(EnumType.STRING) @Column(name = "call_base", nullable = false, length = 24)
+-    private BasePolicy callBase = BasePolicy.CONTACTS_ONLY;
++    private BasePolicy callBase = BasePolicy.EVERYONE; // WhatsApp-style default: anyone can call; users restrict in Privacy
+     @Enumerated(EnumType.STRING) @Column(name = "message_base", nullable = false, length = 24)
+     private BasePolicy messageBase = BasePolicy.EVERYONE;
+     @Column(name = "unknown_contact_mode", nullable = false, length = 16)
+diff --git a/src/main/resources/db/migration/V18__calls_default_everyone.sql b/src/main/resources/db/migration/V18__calls_default_everyone.sql
+new file mode 100644
+index 0000000..d9ee706
+--- /dev/null
++++ b/src/main/resources/db/migration/V18__calls_default_everyone.sql
+@@ -0,0 +1,4 @@
++-- Default call audience becomes EVERYONE (like messages): anyone on ExiWave can call you unless you
++-- restrict it in Privacy. Pre-launch, so existing rows still on the old default are moved too.
++ALTER TABLE communication_policy ALTER COLUMN call_base SET DEFAULT 'EVERYONE';
++UPDATE communication_policy SET call_base = 'EVERYONE' WHERE call_base = 'CONTACTS_ONLY';
+-- 
+2.43.0
+

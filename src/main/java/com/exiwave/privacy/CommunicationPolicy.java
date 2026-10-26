@@ -13,7 +13,7 @@ public class CommunicationPolicy {
     @Column(name = "user_id")
     private UUID userId;
     @Enumerated(EnumType.STRING) @Column(name = "call_base", nullable = false, length = 24)
-    private BasePolicy callBase = BasePolicy.CONTACTS_ONLY;
+    private BasePolicy callBase = BasePolicy.EVERYONE; // WhatsApp-style default: anyone can call; users restrict in Privacy
     @Enumerated(EnumType.STRING) @Column(name = "message_base", nullable = false, length = 24)
     private BasePolicy messageBase = BasePolicy.EVERYONE;
     @Column(name = "unknown_contact_mode", nullable = false, length = 16)

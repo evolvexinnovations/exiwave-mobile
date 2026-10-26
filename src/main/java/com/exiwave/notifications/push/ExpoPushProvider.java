@@ -89,6 +89,8 @@ public class ExpoPushProvider implements PushProvider {
             case "call.group" -> "Incoming group call";
             case "call.missed" -> "Missed call";
             case "group.event" -> "Group update";
+            case "group.added" -> data.getOrDefault("groupName", "").isBlank() ? "Added to a group" : "Added to " + data.get("groupName");
+            case "circle.added" -> "Added to a circle";
             case "status.new" -> "New status";
             case "circle.event" -> "Circle update";
             case "reminder.due" -> data.getOrDefault("title", "").isBlank() ? "Reminder" : data.get("title");

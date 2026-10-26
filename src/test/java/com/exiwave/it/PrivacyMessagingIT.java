@@ -112,10 +112,12 @@ class PrivacyMessagingIT extends AbstractIT {
         Session c = signUp();
         JsonNode g = data(postJson("/api/v1/groups", a, Map.of("name", "Trip", "inviteUserIds", List.of(b.userId(), c.userId()))).andExpect(status(200)).andReturn());
         String groupId = g.get("id").asText();
+        // Invitees are added straight away (WhatsApp-style): no pending invitation, already members.
         for (Session s : List.of(b, c)) {
             JsonNode inv = data(getAs("/api/v1/groups/invites", s).andReturn());
-            assertThat(inv.get("items")).hasSize(1);
-            postJson("/api/v1/groups/invites/" + inv.get("items").get(0).get("id").asText() + "/accept", s).andExpect(status(200));
+            assertThat(inv.get("items")).isEmpty();
+            JsonNode mine = data(getAs("/api/v1/groups", s).andExpect(status(200)).andReturn());
+            assertThat(mine.get("items").toString()).contains(groupId);
         }
         putJson("/api/v1/contacts/blocks/" + a.userId(), c, Map.of()).andExpect(status(200));   // C blocks A
         JsonNode sent = data(postJson("/api/v1/messages/group", a, Map.of("groupId", groupId, "clientMessageId", "g1", "contentType", "text", "ciphertext", CT)).andExpect(status(200)).andReturn());

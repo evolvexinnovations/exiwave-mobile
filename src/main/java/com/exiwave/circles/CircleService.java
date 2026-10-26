@@ -127,12 +127,14 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
                 skipped++;
                 continue;
             }
-            CircleMember m = existing.orElseGet(() -> new CircleMember(circleId, userId, CircleMember.Role.MEMBER, "INVITED", now));
-            m.setState("INVITED", now);
+            // WhatsApp-style: added straight away as an ACTIVE member (they can leave any time).
+            CircleMember m = existing.orElseGet(() -> new CircleMember(circleId, userId, CircleMember.Role.MEMBER, "ACTIVE", now));
+            m.setState("ACTIVE", now);
             members.save(m);
             sent++;
-            events.publishEvent(new DomainEvents.PushRequested(userId, null, "circle.invite", "cinv:" + circleId + ":" + userId,
+            events.publishEvent(new DomainEvents.PushRequested(userId, null, "circle.added", "cadd:" + circleId + ":" + userId,
                     Map.of("circleId", circleId.toString(), "inviterId", me.userId().toString()), false, false));
+            notifyMembers(circleId, "circle.member-joined", userId);
         }
         return Map.of("sent", sent, "skipped", skipped);
     }
