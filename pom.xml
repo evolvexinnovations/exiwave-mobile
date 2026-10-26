@@ -235,10 +235,23 @@
             <param>com.exiwave.common.crypto.Hashing</param>
             <param>com.exiwave.common.security.JwtService</param>
             <param>com.exiwave.transfer.TransferService</param>
+            <param>com.exiwave.games.Elo</param>
+            <param>com.exiwave.games.engine.TicTacToeEngine</param>
+            <param>com.exiwave.games.engine.RpsEngine</param>
+            <param>com.exiwave.games.room.MultiplayerElo</param>
+            <param>com.exiwave.games.room.engine.LudoEngine</param>
           </targetClasses>
+          <timeoutConstant>4000</timeoutConstant>
+          <threads>4</threads>
           <targetTests>
             <param>com.exiwave.privacy.PolicyEvaluatorTest</param>
             <param>com.exiwave.privacy.PolicyEvaluatorWindowTest</param>
+            <param>com.exiwave.privacy.PolicyEvaluatorVideoCallTest</param>
+            <param>com.exiwave.games.EloAndRatingTest</param>
+            <param>com.exiwave.games.TicTacToeEngineTest</param>
+            <param>com.exiwave.games.RpsEngineTest</param>
+            <param>com.exiwave.games.room.MultiplayerEloTest</param>
+            <param>com.exiwave.games.room.engine.LudoEngineTest</param>
             <param>com.exiwave.messaging.MessageDeliveryTest</param>
             <param>com.exiwave.assistant.TimeExpressionParserTest</param>
             <param>com.exiwave.assistant.RuleBasedIntentParserTest</param>
@@ -247,6 +260,8 @@
             <param>com.exiwave.common.crypto.HashingTest</param>
             <param>com.exiwave.transfer.TransferServiceTest</param>
             <param>com.exiwave.transfer.TransferSanitizeTest</param>
+            <param>com.exiwave.transfer.TransferServiceMutationTest</param>
+            <param>com.exiwave.privacy.PolicyEvaluatorMutationTest</param>
           </targetTests>
           <outputFormats>
             <param>HTML</param>
