@@ -32,8 +32,9 @@ public class RoomController {
     @PostMapping("/rooms/{id}/action") public ApiResponse<RoomView> action(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id, @Valid @RequestBody ActionRequest req) { return ApiResponse.ok(rooms.action(me, id, req)); }
     @PostMapping("/rooms/{id}/rematch") public ApiResponse<RoomView> rematch(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) { return ApiResponse.ok(rooms.rematch(me, id)); }
 
-    @PostMapping("/queue") public ApiResponse<QueueStatus> queue(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody QueueRequest req) { return ApiResponse.ok(rooms.queue(me, req)); }
-    @DeleteMapping("/queue") public ApiResponse<QueueStatus> dequeue(@AuthenticationPrincipal AuthenticatedUser me) { return ApiResponse.ok(rooms.dequeue(me)); }
+    /** Public matchmaking is retired: both answer 410 so older clients get a clear message. */
+    @PostMapping("/queue") public ApiResponse<Void> queue(@RequestBody(required = false) QueueRequest ignored) { throw RoomService.matchmakingRetired(); }
+    @DeleteMapping("/queue") public ApiResponse<Void> dequeue() { throw RoomService.matchmakingRetired(); }
 
     @GetMapping("/rivalry/{userId}") public ApiResponse<RivalryView> rivalry(@PathVariable UUID userId) { return ApiResponse.ok(rooms.rivalry(userId)); }
     @GetMapping("/profile/{userId}") public ApiResponse<ProfileView> profile(@PathVariable UUID userId) { return ApiResponse.ok(rooms.profile(userId)); }

@@ -209,12 +209,14 @@ class GameServiceTest {
     }
 
     @Test
-    void quizDrawSplitsNothingAndCountsDraws() {
-        ChallengeView v = service.create(aliceAuth, new CreateChallenge(bob, "QUIZ", 1));
+    void ticTacToeDrawSplitsNothingAndCountsDraws() {
+        ChallengeView v = service.create(aliceAuth, new CreateChallenge(bob, "TICTACTOE", 1));
         service.accept(bobAuth, v.id());
-        for (int i = 0; i < 5; i++) service.move(aliceAuth, v.id(), new MoveRequest("{\"question\":" + i + ",\"pick\":-1,\"ms\":100}"));
+        int[] cells = {0, 1, 2, 4, 3, 5, 7, 6, 8};
         ChallengeView done = null;
-        for (int i = 0; i < 5; i++) done = service.move(bobAuth, v.id(), new MoveRequest("{\"question\":" + i + ",\"pick\":-1,\"ms\":100}"));
+        for (int i = 0; i < cells.length; i++) {
+            done = service.move(i % 2 == 0 ? aliceAuth : bobAuth, v.id(), new MoveRequest("{\"cell\":" + cells[i] + "}"));
+        }
         assertThat(done.state()).isEqualTo("FINISHED");
         assertThat(done.winnerId()).isNull();
         assertThat(done.ratingDeltaChallenger()).isZero();
@@ -223,9 +225,18 @@ class GameServiceTest {
     }
 
     @Test
+    void retiredGamesCannotBeStarted() {
+        assertThatThrownBy(() -> service.create(aliceAuth, new CreateChallenge(bob, "QUIZ", 1))).isInstanceOf(ApiException.class).hasMessageContaining("retired");
+        assertThatThrownBy(() -> service.create(aliceAuth, new CreateChallenge(bob, "blitz", 1))).hasMessageContaining("retired");
+        assertThatThrownBy(() -> service.leaderboard(aliceAuth, "QUIZ")).hasMessageContaining("retired");
+        verify(challenges, never()).save(any());
+    }
+
+    @Test
     void roomGamesCannotBeIssuedAsChallenges() {
         assertThatThrownBy(() -> service.create(aliceAuth, new CreateChallenge(bob, "LUDO", 1))).isInstanceOf(ApiException.class).hasMessageContaining("played in a room");
-        assertThatThrownBy(() -> service.create(aliceAuth, new CreateChallenge(bob, "BLITZ", 1))).hasMessageContaining("played in a room");
+        assertThatThrownBy(() -> service.create(aliceAuth, new CreateChallenge(bob, "CHESS", 1))).hasMessageContaining("played in a room");
+        assertThatThrownBy(() -> service.create(aliceAuth, new CreateChallenge(bob, "SUDOKU", 1))).hasMessageContaining("played in a room");
         verify(challenges, never()).save(any());
     }
 
@@ -240,27 +251,27 @@ class GameServiceTest {
     @Test
     void leaderboardIsContactsPlusSelfRankedByRating() {
         when(contacts.findContactUserIds(alice)).thenReturn(List.of(bob, carol));
-        GameRating rb = new GameRating(bob, GameType.QUIZ, t0); rb.apply(1.0, 1000, t0);
-        GameRating ra = new GameRating(alice, GameType.QUIZ, t0);
-        when(ratings.findByGameAndUserIdInOrderByRatingDescWinsDesc(eq(GameType.QUIZ), any(), any(Pageable.class))).thenReturn(List.of(rb, ra));
+        GameRating rb = new GameRating(bob, GameType.RPS, t0); rb.apply(1.0, 1000, t0);
+        GameRating ra = new GameRating(alice, GameType.RPS, t0);
+        when(ratings.findByGameAndUserIdInOrderByRatingDescWinsDesc(eq(GameType.RPS), any(), any(Pageable.class))).thenReturn(List.of(rb, ra));
         when(users.publicProfiles(anyList())).thenReturn(Map.of(
                 bob, new PublicProfile(bob, "Bob", "", null, null),
                 alice, new PublicProfile(alice, "Alice", "", null, null)));
-        Leaderboard lb = service.leaderboard(aliceAuth, "QUIZ");
-        assertThat(lb.game()).isEqualTo("QUIZ");
+        Leaderboard lb = service.leaderboard(aliceAuth, "RPS");
+        assertThat(lb.game()).isEqualTo("RPS");
         assertThat(lb.entries()).extracting(LeaderboardEntry::rank).containsExactly(1, 2);
         assertThat(lb.entries().get(0).displayName()).isEqualTo("Bob");
         assertThat(lb.entries().get(1).me()).isTrue();
         assertThat(lb.mine().rank()).isEqualTo(2);
         ArgumentCaptor<Collection<UUID>> ids = ArgumentCaptor.forClass(Collection.class);
-        verify(ratings).findByGameAndUserIdInOrderByRatingDescWinsDesc(eq(GameType.QUIZ), ids.capture(), any(Pageable.class));
+        verify(ratings).findByGameAndUserIdInOrderByRatingDescWinsDesc(eq(GameType.RPS), ids.capture(), any(Pageable.class));
         assertThat(ids.getValue()).containsExactlyInAnyOrder(alice, bob, carol);
     }
 
     @Test
     void ratingsOfReturnsDefaultsForUnplayedGames() {
         List<RatingView> mine = service.ratingsOf(alice);
-        assertThat(mine).hasSize(5);
+        assertThat(mine).hasSize(GameType.values().length);
         assertThat(mine).allSatisfy(r -> assertThat(r.tier()).isEqualTo("Bronze"));
         assertThat(mine).allSatisfy(r -> { assertThat(r.rating()).isEqualTo(1000); assertThat(r.level()).isEqualTo(1); });
     }

@@ -2,6 +2,12 @@ package com.exiwave.games.room.engine;
 
 import com.exiwave.games.GameType;
 import com.exiwave.games.engine.Json;
+import com.exiwave.games.room.engine.chess.Board;
+import com.exiwave.games.room.engine.chess.ChessBot;
+import com.exiwave.games.room.engine.chess.ChessEngine;
+import com.exiwave.games.room.engine.chess.Fen;
+import com.exiwave.games.room.engine.chess.Move;
+import com.exiwave.games.room.engine.sudoku.SudokuEngine;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -20,6 +26,9 @@ import java.util.*;
  * start of the current phase; Blitz: round open, green light or the end of the memory flash). In Blitz
  * it answers correctly with the difficulty's accuracy and reports a reaction time from its range; a
  * wrong LIGHTNING_TAP is a premature tap. Delays stay far below the engines' timeouts, so a bot never times out.
+ * <p>Chess: {@link ChessBot} (minimax) after the usual thinking delay; the search only runs once the move is due
+ * (see {@link #plan(GameType, String, int, BotDifficulty, Instant)}) so a waiting bot costs nothing per tick.
+ * Sudoku: one correct cell per interval of the difficulty, EASY slipping up now and then; never a hint.
  */
 @Component
 public class BotPlayer {
@@ -27,16 +36,65 @@ public class BotPlayer {
     public record Move(Instant dueAt, String payload) {}
 
     private final LudoEngine ludo;
+    private final ChessEngine chess;
+    private final SudokuEngine sudoku;
 
-    public BotPlayer(LudoEngine ludo) { this.ludo = ludo; }
+    public BotPlayer(LudoEngine ludo, ChessEngine chess, SudokuEngine sudoku) { this.ludo = ludo; this.chess = chess; this.sudoku = sudoku; }
 
-    public Optional<Move> plan(GameType game, String state, int seat, BotDifficulty difficulty) {
+    /** The bot's next move regardless of time (chess searches at once). */
+    public Optional<Move> plan(GameType game, String state, int seat, BotDifficulty difficulty) { return plan(game, state, seat, difficulty, null); }
+
+    /**
+     * The bot's next move; with {@code now} given, a chess move that is not yet due comes back with an
+     * empty payload-free placeholder ({@code dueAt} in the future, payload null) so the caller skips it cheaply.
+     */
+    public Optional<Move> plan(GameType game, String state, int seat, BotDifficulty difficulty, Instant now) {
         ObjectNode s = Json.read(state);
         return switch (game) {
             case LUDO -> ludo(s, seat, difficulty);
             case BLITZ -> blitz(s, seat, difficulty);
+            case CHESS -> chess(s, seat, difficulty, now);
+            case SUDOKU -> sudoku(s, seat, difficulty);
             default -> Optional.empty();
         };
+    }
+
+    // ------------------------------------------------------------------ Chess
+
+    private Optional<Move> chess(ObjectNode s, int seat, BotDifficulty d, Instant now) {
+        if (!chess.canAct(Json.write(s), seat)) return Optional.empty();
+        long turnStart = s.path("turnStartedAt").asLong();
+        SplittableRandom rng = rng(s.path("seed").asLong(), seat, s.path("ply").asLong());
+        Instant due = Instant.ofEpochMilli(turnStart + delay(rng, d));
+        if (now != null && now.isBefore(due)) return Optional.of(new Move(due, null));
+        Board b = Fen.parse(s.path("fen").asText());
+        com.exiwave.games.room.engine.chess.Move m = ChessBot.choose(b, d, rng);
+        if (m == null) return Optional.empty();
+        ObjectNode payload = Json.MAPPER.createObjectNode();
+        payload.put("from", Board.name(m.from()));
+        payload.put("to", Board.name(m.to()));
+        if (m.promotion() != 0) payload.put("promotion", String.valueOf(Fen.letter(m.promotion())));
+        return Optional.of(new Move(due, Json.write(payload)));
+    }
+
+    // ------------------------------------------------------------------ Sudoku
+
+    private Optional<Move> sudoku(ObjectNode s, int seat, BotDifficulty d) {
+        if (!sudoku.canAct(Json.write(s), seat)) return Optional.empty();
+        String k = String.valueOf(seat);
+        String board = s.path("boards").path(k).asText(), solution = s.path("solution").asText();
+        List<Integer> empty = new ArrayList<>();
+        for (int i = 0; i < 81; i++) if (board.charAt(i) == '0') empty.add(i);
+        if (empty.isEmpty()) return Optional.empty();
+        SplittableRandom rng = rng(s.path("seed").asLong(), seat, s.path("moves").path(k).asLong());
+        long delay = d.sudokuMinMs + rng.nextInt(d.sudokuMaxMs - d.sudokuMinMs + 1);
+        Instant due = Instant.ofEpochMilli(s.path("lastAt").path(k).asLong() + delay);
+        int cell = empty.get(rng.nextInt(empty.size()));
+        int right = solution.charAt(cell) - '0';
+        // an EASY bot slips now and then, but never so often that it eliminates itself
+        boolean slip = rng.nextDouble() < d.sudokuMistakeChance && s.path("mistakes").path(k).asInt() < SudokuEngine.MAX_MISTAKES - 1;
+        int v = slip ? 1 + (right + rng.nextInt(8)) % 9 : right;
+        return Optional.of(new Move(due, "{\"r\":" + cell / 9 + ",\"c\":" + cell % 9 + ",\"v\":" + v + "}"));
     }
 
     // ------------------------------------------------------------------ Ludo

@@ -1,12 +1,12 @@
 package com.exiwave.games.room;
 
-/** PRIVATE rooms are invite-only; PUBLIC lobbies can be joined by anyone with a free seat (matchmaking creates these). */
+/**
+ * Rooms are invite-only ({@code PRIVATE}). {@code PUBLIC} survives only on rows created by the retired
+ * public matchmaking; nothing creates it any more and {@link #parse} ignores the request value.
+ */
 public enum RoomVisibility {
     PRIVATE, PUBLIC;
 
-    public static RoomVisibility parse(String s) {
-        if (s == null || s.isBlank()) return PRIVATE;
-        try { return valueOf(s.trim().toUpperCase()); }
-        catch (Exception e) { throw com.exiwave.common.error.ApiException.badRequest("visibility must be PRIVATE or PUBLIC."); }
-    }
+    /** Always {@link #PRIVATE}: playing with strangers is off. */
+    public static RoomVisibility parse(String s) { return PRIVATE; }
 }

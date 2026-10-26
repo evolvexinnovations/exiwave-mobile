@@ -1,6 +1,5 @@
 package com.exiwave.games.room;
 
-import com.exiwave.games.GameType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
@@ -16,7 +15,7 @@ import java.util.UUID;
  * Drives the engines' clocks: every second each PLAYING room gets {@code engine.tick} (Ludo turn
  * timeouts, Blitz round ends) and its computer players get to act when their move is due; the set of
  * active rooms lives in {@link RoomService} and is refilled from the database on startup. Also expires
- * idle lobbies and runs public matchmaking.
+ * idle lobbies.
  */
 @Component
 public class RoomTicker {
@@ -49,12 +48,4 @@ public class RoomTicker {
         catch (RuntimeException e) { log.warn("game rooms: lobby expiry failed: {}", e.toString()); }
     }
 
-    @Scheduled(fixedDelayString = "PT2S", initialDelayString = "PT10S")
-    public void matchmake() {
-        for (GameType g : GameType.values()) {
-            if (!g.isRoomGame()) continue;
-            try { for (int i = 0; i < 10 && rooms.matchmake(g).isPresent(); i++) { } }
-            catch (RuntimeException e) { log.warn("game rooms: matchmaking {} failed: {}", g, e.toString()); }
-        }
-    }
 }

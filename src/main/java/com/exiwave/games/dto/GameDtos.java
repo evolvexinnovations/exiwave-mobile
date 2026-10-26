@@ -9,7 +9,7 @@ import java.util.UUID;
 public final class GameDtos {
     private GameDtos() {}
 
-    public record CreateChallenge(@NotNull UUID opponentId, @NotBlank @Pattern(regexp = "TICTACTOE|RPS|QUIZ|LUDO|BLITZ") String game, @Min(1) @Max(5) Integer bestOf) {}
+    public record CreateChallenge(@NotNull UUID opponentId, @NotBlank @Pattern(regexp = "(?i)[A-Z_]{2,16}") String game, @Min(1) @Max(5) Integer bestOf) {}
 
     /** Engine-specific move, as a JSON object string (e.g. {"cell":4}, {"hand":"rock"}, {"question":0,"pick":2,"ms":1800}). */
     public record MoveRequest(@NotBlank @Size(max = 2000) String payload) {}

@@ -14,6 +14,16 @@ class MultiplayerEloTest {
     void kFactorDependsOnTheGame() {
         assertThat(MultiplayerElo.kFor(GameType.LUDO)).isEqualTo(24);
         assertThat(MultiplayerElo.kFor(GameType.BLITZ)).isEqualTo(32);
+        assertThat(MultiplayerElo.kFor(GameType.CHESS)).isEqualTo(32);
+        assertThat(MultiplayerElo.kFor(GameType.SUDOKU)).isEqualTo(24);
+    }
+
+    @Test
+    void aDrawBetweenTwoPlayersIsHalfAPointEach() {
+        assertThat(MultiplayerElo.deltas(32, Map.of(0, 1000, 1, 1000), Map.of(0, 1, 1, 1))).containsEntry(0, 0).containsEntry(1, 0);
+        Map<Integer, Integer> d = MultiplayerElo.deltas(32, Map.of(0, 1200, 1, 1000), Map.of(0, 1, 1, 1));
+        assertThat(d.get(0)).isNegative();
+        assertThat(d.get(1)).isPositive();
     }
 
     @Test

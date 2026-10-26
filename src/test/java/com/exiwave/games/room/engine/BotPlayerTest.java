@@ -21,7 +21,7 @@ class BotPlayerTest {
     private final Instant t0 = Instant.parse("2026-10-26T09:00:00Z");
     private final UUID alice = UUID.randomUUID();
     private final LudoEngine ludo = new LudoEngine();
-    private final BotPlayer bots = new BotPlayer(ludo);
+    private final BotPlayer bots = new BotPlayer(ludo, new com.exiwave.games.room.engine.chess.ChessEngine(), new com.exiwave.games.room.engine.sudoku.SudokuEngine());
 
     @Test
     void hardLudoBotPrefersSafeSquaresAndAvoidsStoppingInFrontOfAnOpponent() {

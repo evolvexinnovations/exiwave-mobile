@@ -11,7 +11,8 @@ import java.util.UUID;
 public final class RoomDtos {
     private RoomDtos() {}
 
-    public record CreateRoom(@NotBlank @Pattern(regexp = "(?i)LUDO|BLITZ") String game, String mode, String visibility,
+    /** {@code game}: LUDO | CHESS | SUDOKU (retired names are refused by the service with "This game has been retired."). {@code visibility} is ignored: rooms are PRIVATE. */
+    public record CreateRoom(@NotBlank @Pattern(regexp = "(?i)[A-Z_]{2,16}") String game, String mode, String visibility,
                              @Min(2) @Max(6) Integer maxPlayers, @Size(max = 6) List<UUID> invitees,
                              /** Computer players seated at once (highest seats). */ @Min(0) @Max(3) Integer bots,
                              /** EASY | NORMAL | HARD; default NORMAL when bots are involved. */ String difficulty,
@@ -20,14 +21,14 @@ public final class RoomDtos {
             this(game, mode, visibility, maxPlayers, invitees, null, null, null);
         }
     }
-    /** A match against the computer that starts at once: me on seat 0 plus {@code bots} computer players. */
-    public record SoloRequest(@NotBlank @Pattern(regexp = "(?i)LUDO|BLITZ") String game, String mode, @Min(1) @Max(3) Integer bots, String difficulty) {}
+    /** A match that starts at once: me on seat 0 plus {@code bots} computer players (Sudoku: 0 = solo puzzle; Chess: always 1). */
+    public record SoloRequest(@NotBlank @Pattern(regexp = "(?i)[A-Z_]{2,16}") String game, String mode, @Min(0) @Max(3) Integer bots, String difficulty) {}
     public record InviteRequest(@NotEmpty @Size(max = 6) List<UUID> userIds) {}
     public record ReadyRequest(boolean ready) {}
     /** Engine action as a JSON object string; may carry a "nonce" so a retried request is not applied twice. */
     public record ActionRequest(@NotBlank @Size(max = 4000) String payload) {}
-    public record QueueRequest(@NotBlank @Pattern(regexp = "(?i)LUDO|BLITZ") String game) {}
-    public record QueueStatus(boolean queued, UUID roomId) {}
+    /** Body of the retired {@code POST /queue}; kept so the endpoint can answer 410 instead of 400. */
+    public record QueueRequest(String game) {}
 
     /** {@code bot} marks a computer player; {@code displayName} is set for bots only (humans resolve via profiles). */
     public record RoomPlayerView(UUID userId, int seat, Integer team, boolean ready, boolean connected, Integer resultRank, Integer score, Integer ratingDelta, boolean left,
@@ -41,8 +42,8 @@ public final class RoomDtos {
                            Integer mySeat, boolean myTurn, boolean canStart,
                            /** Engine view for the caller's seat; null in LOBBY. */ Object match,
                            RoomResult result,
-                           /** Bot strength (EASY|NORMAL|HARD), null for a human-only room. */ String difficulty,
-                           /** True when a bot is at the table: no rating or leaderboard effect. */ boolean casual) {}
+                           /** Bot strength (EASY|NORMAL|HARD), null for a human-only room; for Sudoku always the puzzle difficulty. */ String difficulty,
+                           /** True when a bot is at the table or the room has a single seat: no rating or leaderboard effect. */ boolean casual) {}
 
     /** Payload of every {@code game.room} realtime frame. */
     public record RoomFrame(UUID roomId, String event, RoomView view) {}

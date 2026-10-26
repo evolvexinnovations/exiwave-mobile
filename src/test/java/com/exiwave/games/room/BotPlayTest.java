@@ -8,11 +8,13 @@ import com.exiwave.games.GameRating;
 import com.exiwave.games.GameRepositories;
 import com.exiwave.games.engine.Json;
 import com.exiwave.games.room.dto.RoomDtos.*;
-import com.exiwave.games.room.engine.BlitzEngine;
 import com.exiwave.games.room.engine.BotDifficulty;
 import com.exiwave.games.room.engine.BotPlayer;
 import com.exiwave.games.room.engine.LudoEngine;
 import com.exiwave.games.room.engine.RoomEngine.Seat;
+import com.exiwave.games.room.engine.chess.ChessEngine;
+import com.exiwave.games.room.engine.sudoku.SudokuEngine;
+import com.exiwave.contacts.RelationshipQuery;
 import com.exiwave.identity.Device;
 import com.exiwave.identity.DeviceRepository;
 import com.exiwave.identity.Platform;
@@ -30,7 +32,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.springframework.context.ApplicationEventPublisher;
-import org.springframework.data.redis.core.StringRedisTemplate;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -55,7 +56,7 @@ class BotPlayTest {
     @Mock CommunicationAuthorizationService authz;
     @Mock RateLimiter rateLimiter;
     @Mock ApplicationEventPublisher events;
-    @Mock StringRedisTemplate redis;
+    @Mock RelationshipQuery relationships;
 
     private static final long SEED = 20261026L;
     private final Instant t0 = Instant.parse("2026-10-26T09:00:00Z");
@@ -65,12 +66,14 @@ class BotPlayTest {
     private final Map<RoomUserId, GameRoomPlayer> playerStore = new LinkedHashMap<>();
     private final Map<GameRating.Key, GameRating> ratingStore = new HashMap<>();
     private final LudoEngine ludo = new LudoEngine();
-    private final BotPlayer bots = new BotPlayer(ludo);
+    private final ChessEngine chess = new ChessEngine();
+    private final SudokuEngine sudoku = new SudokuEngine();
+    private final BotPlayer bots = new BotPlayer(ludo, chess, sudoku);
     private RoomService service;
 
     @BeforeEach
     void setUp() {
-        service = new RoomService(rooms, players, invites, ratings, challenges, List.of(ludo, new BlitzEngine()), bots, users, devices, authz, rateLimiter, events, redis,
+        service = new RoomService(rooms, players, invites, ratings, challenges, List.of(ludo, chess, sudoku), bots, users, devices, authz, relationships, rateLimiter, events,
                 Clock.fixed(t0, ZoneOffset.UTC));
         service.seedSource(() -> SEED);
         when(rooms.save(any())).thenAnswer(inv -> { GameRoom r = inv.getArgument(0); roomStore.put(r.getId(), r); return r; });
@@ -157,44 +160,82 @@ class BotPlayTest {
         assertThat(bots.plan(com.exiwave.games.GameType.LUDO, roomStore.get(v.id()).getStateJson(), 1 - turn, BotDifficulty.HARD)).isEmpty();
     }
 
-    // ------------------------------------------------------------------ Blitz
+    // ------------------------------------------------------------------ Chess
 
     @Test
-    void blitzBotsAnswerEveryRoundAndScoreByDifficulty() {
-        Map<BotDifficulty, Integer> total = new EnumMap<>(BotDifficulty.class);
-        Map<BotDifficulty, Double> avgMs = new EnumMap<>(BotDifficulty.class);
+    void chessBotAnswersEveryMoveAfterItsDelayAndNeverPlaysIllegally() {
+        RoomView v = service.solo(aliceAuth, new SoloRequest("CHESS", null, null, "NORMAL"));
+        assertThat(v.state()).isEqualTo("PLAYING");
+        assertThat(v.casual()).isTrue();
+        assertThat(v.players()).hasSize(2);
+        assertThat(v.players().get(1).bot()).isTrue();
+        assertThat(v.myTurn()).isTrue();                                                   // alice is white
+        // alice plays a fixed opening line; the bot replies after each move within its NORMAL delay
+        String[] line = {"e2e4", "d2d4", "g1f3", "b1c3", "c1e3", "f1d3", "e1g1", "d1d2"};
+        Instant now = t0;
+        int botMoves = 0;
+        for (String uci : line) {
+            ObjectNode s = state(v.id());
+            if (!chess.canAct(roomStore.get(v.id()).getStateJson(), 0)) break;
+            String from = uci.substring(0, 2), to = uci.substring(2);
+            JsonNode legal = Json.MAPPER.valueToTree(service.get(aliceAuth, v.id()).match()).get("legal");
+            if (!legal.has(from) || !legal.get(from).toString().contains(to)) break;        // the line got disrupted: fine
+            service = withClock(now);
+            service.action(aliceAuth, v.id(), new ActionRequest("{\"from\":\"" + from + "\",\"to\":\"" + to + "\"}"));
+            int ply = state(v.id()).path("ply").asInt();
+            BotPlayer.Move planned = bots.plan(com.exiwave.games.GameType.CHESS, roomStore.get(v.id()).getStateJson(), 1, BotDifficulty.NORMAL).orElseThrow();
+            assertThat(planned.dueAt().toEpochMilli() - now.toEpochMilli()).isBetween(800L, 1_400L);
+            service.tick(v.id(), planned.dueAt().minusMillis(1));
+            assertThat(state(v.id()).path("ply").asInt()).isEqualTo(ply);                      // still thinking
+            service.tick(v.id(), planned.dueAt());
+            assertThat(state(v.id()).path("ply").asInt()).isEqualTo(ply + 1);
+            botMoves++;
+            now = planned.dueAt().plusSeconds(2);
+        }
+        assertThat(botMoves).isGreaterThanOrEqualTo(4);
+        assertThat(roomStore.get(v.id()).getState()).isEqualTo(RoomState.PLAYING);
+        assertThat(ratingStore).isEmpty();
+    }
+
+    // ------------------------------------------------------------------ Sudoku
+
+    @Test
+    void sudokuBotsFillTheGridAtTheirDifficultyPaceAndFinishTheRace() {
+        Map<BotDifficulty, Long> finishMs = new EnumMap<>(BotDifficulty.class);
         for (BotDifficulty d : BotDifficulty.values()) {
-            RoomView v = service.solo(aliceAuth, new SoloRequest("BLITZ", null, 3, d.name()));
-            assertThat(v.players()).hasSize(4);
-            assertThat(v.players().stream().filter(RoomPlayerView::bot).map(RoomPlayerView::displayName)).containsExactlyInAnyOrder("Exi Bot Nova", "Exi Bot Pixel", "Exi Bot Zed");
+            RoomView v = service.solo(aliceAuth, new SoloRequest("SUDOKU", null, 1, d.name()));
+            assertThat(v.state()).isEqualTo("PLAYING");
+            assertThat(v.casual()).isTrue();
+            assertThat(v.difficulty()).isEqualTo(d.name());
             Instant now = t0;
             int ticks = 0;
-            while (roomStore.get(v.id()).getState() == RoomState.PLAYING && ticks++ < 1_000) {
-                now = now.plusMillis(200);
+            while (roomStore.get(v.id()).getState() == RoomState.PLAYING && ticks++ < 3_000) {
+                now = now.plusSeconds(1);
                 service.tick(v.id(), now);
             }
-            assertThat(roomStore.get(v.id()).getState()).isEqualTo(RoomState.FINISHED);
+            assertThat(roomStore.get(v.id()).getState()).as("%s finished", d).isEqualTo(RoomState.FINISHED);
             ObjectNode s = state(v.id());
-            assertThat(s.withArray("roundResults")).hasSize(BlitzEngine.ROUNDS);
-            int points = 0; long ms = 0; int answers = 0;
-            for (JsonNode rr : s.withArray("roundResults")) {
-                for (JsonNode r : rr.withArray("results")) {
-                    if (r.path("seat").asInt() == 0) { assertThat(r.path("answered").asBoolean()).isFalse(); continue; }
-                    assertThat(r.path("answered").asBoolean()).as("%s bot answered round %s", d, rr.path("round")).isTrue();
-                    points += r.path("points").asInt(); ms += r.path("ms").asLong(); answers++;
-                }
-            }
-            assertThat(answers).isEqualTo(3 * BlitzEngine.ROUNDS);
-            total.put(d, points);
-            avgMs.put(d, ms / (double) answers);
+            assertThat(s.path("boards").path("1").asText()).isEqualTo(s.path("solution").asText());
+            assertThat(s.path("hints").path("1").asInt()).isZero();
+            if (d == BotDifficulty.EASY) assertThat(s.path("mistakes").path("1").asInt()).isBetween(0, 2);
+            else assertThat(s.path("mistakes").path("1").asInt()).isZero();
+            finishMs.put(d, s.path("finishedAt").path("1").asLong() - t0.toEpochMilli());
             RoomView done = service.get(aliceAuth, v.id());
-            assertThat(done.result().ranking().get(0)).isNotEqualTo(alice);               // she never answered
+            assertThat(done.result().winnerId()).isEqualTo(BotUsers.ALL.get(0).id());
             assertThat(done.result().ratingDeltas().values()).containsOnly(0);
+            int empties = 81 - new com.exiwave.games.room.engine.sudoku.SudokuGenerator.Puzzle(s.path("solution").asText(), s.path("givens").asText()).clues();
+            long perCell = finishMs.get(d) / empties;
+            assertThat(perCell).as("%s ms per cell", d).isBetween((long) d.sudokuMinMs, (long) d.sudokuMaxMs + 1_000);
         }
-        assertThat(total.get(BotDifficulty.HARD)).isGreaterThan(total.get(BotDifficulty.NORMAL));
-        assertThat(total.get(BotDifficulty.NORMAL)).isGreaterThan(total.get(BotDifficulty.EASY));
-        assertThat(avgMs.get(BotDifficulty.HARD)).isLessThan(avgMs.get(BotDifficulty.NORMAL));
-        assertThat(avgMs.get(BotDifficulty.NORMAL)).isLessThan(avgMs.get(BotDifficulty.EASY));
+        assertThat(finishMs.get(BotDifficulty.HARD)).isLessThan(finishMs.get(BotDifficulty.NORMAL));
+        assertThat(finishMs.get(BotDifficulty.NORMAL)).isLessThan(finishMs.get(BotDifficulty.EASY));
         assertThat(ratingStore).isEmpty();
+    }
+
+    private RoomService withClock(Instant now) {
+        RoomService s = new RoomService(rooms, players, invites, ratings, challenges, List.of(ludo, chess, sudoku), bots, users, devices, authz, relationships, rateLimiter, events,
+                Clock.fixed(now, ZoneOffset.UTC));
+        s.seedSource(() -> SEED);
+        return s;
     }
 }
