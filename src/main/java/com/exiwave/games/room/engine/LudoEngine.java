@@ -251,7 +251,31 @@ public class LudoEngine implements RoomEngine {
         return best;
     }
 
-    private boolean opponentOn(ObjectNode s, int seat, int pos) {
+    /**
+     * Whether an opponent token on the open track stands 1–6 squares behind {@code seat}'s relative
+     * square {@code pos}, i.e. could capture a token stopping there with its next roll. Safe squares and
+     * the home column are never threatened. Used by the HARD bot.
+     */
+    boolean threatened(ObjectNode s, int seat, int pos) {
+        if (pos < 0 || pos > TRACK_END) return false;
+        int abs = absolute(seat, pos);
+        if (SAFE.contains(abs)) return false;
+        Integer myTeam = team(s, seat);
+        for (JsonNode sn : s.withArray("seats")) {
+            int other = sn.asInt();
+            if (other == seat || (myTeam != null && myTeam.equals(team(s, other)))) continue;
+            if (contains(s.withArray("left"), other)) continue;
+            for (JsonNode t : s.withObject("tokens").withArray(String.valueOf(other))) {
+                int p = t.asInt();
+                if (p < 0 || p > TRACK_END) continue;
+                int behind = (abs - absolute(other, p) + 52) % 52;
+                if (behind >= 1 && behind <= 6 && p + behind <= TRACK_END) return true;
+            }
+        }
+        return false;
+    }
+
+    boolean opponentOn(ObjectNode s, int seat, int pos) {
         int abs = absolute(seat, pos);
         Integer myTeam = team(s, seat);
         for (JsonNode sn : s.withArray("seats")) {

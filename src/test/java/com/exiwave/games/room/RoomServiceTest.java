@@ -4,12 +4,14 @@ import com.exiwave.common.error.ApiException;
 import com.exiwave.common.events.DomainEvents;
 import com.exiwave.common.ratelimit.RateLimiter;
 import com.exiwave.common.security.AuthenticatedUser;
+import com.exiwave.common.security.BotUsers;
 import com.exiwave.games.GameRating;
 import com.exiwave.games.GameRepositories;
 import com.exiwave.games.GameType;
 import com.exiwave.games.engine.Json;
 import com.exiwave.games.room.dto.RoomDtos.*;
 import com.exiwave.games.room.engine.BlitzEngine;
+import com.exiwave.games.room.engine.BotPlayer;
 import com.exiwave.games.room.engine.LudoEngine;
 import com.exiwave.identity.Device;
 import com.exiwave.identity.DeviceRepository;
@@ -104,7 +106,7 @@ class RoomServiceTest {
         when(ratings.save(any())).thenAnswer(inv -> { GameRating r = inv.getArgument(0); ratingStore.put(new GameRating.Key(r.getUserId(), r.getGame()), r); return r; });
         when(ratings.findById(any())).thenAnswer(inv -> Optional.ofNullable(ratingStore.get(inv.<GameRating.Key>getArgument(0))));
         when(ratings.findByUserIdOrderByGameAsc(any())).thenAnswer(inv -> ratingStore.values().stream().filter(r -> r.getUserId().equals(inv.getArgument(0))).toList());
-        when(users.existsActive(any())).thenReturn(true);
+        when(users.existsActive(any())).thenAnswer(inv -> !BotUsers.isBot(inv.getArgument(0)));   // as the real UserService answers
         when(users.publicProfiles(anyList())).thenAnswer(inv -> inv.<List<UUID>>getArgument(0).stream()
                 .collect(Collectors.toMap(u -> u, u -> new PublicProfile(u, "User " + u.toString().substring(0, 4), "", null, null))));
         when(authz.authorize(any(), any(), eq(Channel.MESSAGE))).thenReturn(new Decision(true, true, Decision.Reason.ALLOWED, 1));
@@ -114,7 +116,8 @@ class RoomServiceTest {
     }
 
     private RoomService newService() {
-        return new RoomService(rooms, players, invites, ratings, challenges, List.of(new LudoEngine(), new BlitzEngine()), users, devices, authz, rateLimiter, events, redis, clock);
+        LudoEngine ludo = new LudoEngine();
+        return new RoomService(rooms, players, invites, ratings, challenges, List.of(ludo, new BlitzEngine()), new BotPlayer(ludo), users, devices, authz, rateLimiter, events, redis, clock);
     }
 
     private List<DomainEvents.RealtimeFrame> frames() {
@@ -480,5 +483,157 @@ class RoomServiceTest {
         assertThat(service.activeRooms()).contains(second.roomId());
         assertThat(service.dequeue(bobAuth).queued()).isFalse();
         assertThatThrownBy(() -> service.queue(aliceAuth, new QueueRequest("QUIZ"))).hasMessageContaining("not a room game");
+    }
+
+    // ------------------------------------------------------------------ computer players
+
+    private static List<RoomPlayerView> botsOf(RoomView v) { return v.players().stream().filter(RoomPlayerView::bot).toList(); }
+
+    @Test
+    void soloRoomStartsImmediatelyWithBotsSeatedReadyAndNamed() {
+        clearInvocations(events);
+        RoomView v = service.solo(aliceAuth, new SoloRequest("ludo", "quick", 2, "hard"));
+        assertThat(v.state()).isEqualTo("PLAYING");
+        assertThat(v.visibility()).isEqualTo("PRIVATE");
+        assertThat(v.hostId()).isEqualTo(alice);
+        assertThat(v.casual()).isTrue();
+        assertThat(v.difficulty()).isEqualTo("HARD");
+        assertThat(v.maxPlayers()).isEqualTo(3);
+        assertThat(v.mySeat()).isZero();
+        assertThat(v.myTurn()).isTrue();
+        assertThat(v.match()).isNotNull();
+        assertThat(v.invites()).isEmpty();
+        assertThat(v.players()).extracting(RoomPlayerView::seat).containsExactly(0, 1, 2);
+        assertThat(botsOf(v)).extracting(RoomPlayerView::userId).containsExactly(BotUsers.ALL.get(1).id(), BotUsers.ALL.get(0).id());
+        assertThat(botsOf(v)).extracting(RoomPlayerView::displayName).containsExactly("Exi Bot Pixel", "Exi Bot Nova");
+        assertThat(botsOf(v)).allMatch(RoomPlayerView::ready);
+        assertThat(v.players().get(0).bot()).isFalse();
+        assertThat(v.players().get(0).displayName()).isNull();
+        assertThat(service.activeRooms()).contains(v.id());
+        assertThat(roomStore.get(v.id()).getDifficulty()).isEqualTo(com.exiwave.games.room.engine.BotDifficulty.HARD);
+        // frames only reach the human
+        assertThat(frames()).isNotEmpty().allMatch(f -> f.userId().equals(alice));
+        assertThat(frames().stream().map(f -> payload(f).event())).containsOnly("started");
+        assertThat(service.list(aliceAuth, "active", 0)).singleElement().satisfies(r -> { assertThat(r.casual()).isTrue(); assertThat(r.difficulty()).isEqualTo("HARD"); });
+
+        RoomView blitz = service.solo(aliceAuth, new SoloRequest("BLITZ", null, null, null));
+        assertThat(blitz.players()).hasSize(2);
+        assertThat(blitz.difficulty()).isEqualTo("NORMAL");
+        assertThatThrownBy(() -> service.solo(aliceAuth, new SoloRequest("BLITZ", "TEAM", 1, null))).hasMessageContaining("no TEAM");
+        assertThatThrownBy(() -> service.solo(aliceAuth, new SoloRequest("LUDO", null, 1, "brutal"))).hasMessageContaining("EASY, NORMAL or HARD");
+        assertThatThrownBy(() -> service.solo(aliceAuth, new SoloRequest("LUDO", null, 4, null))).hasMessageContaining("1 to 3");
+        assertThatThrownBy(() -> service.solo(aliceAuth, new SoloRequest("RPS", null, 1, null))).hasMessageContaining("not a room game");
+        service.solo(aliceAuth, new SoloRequest("LUDO", null, 1, null));
+        assertThatThrownBy(() -> service.solo(aliceAuth, new SoloRequest("LUDO", null, 1, null))).hasMessageContaining("3 open rooms");
+    }
+
+    @Test
+    void soloTeamLudoPairsTheHumanWithABotPartner() {
+        RoomView v = service.solo(aliceAuth, new SoloRequest("LUDO", "TEAM", null, null));
+        assertThat(v.mode()).isEqualTo("TEAM");
+        assertThat(v.players()).hasSize(4);
+        assertThat(botsOf(v)).hasSize(3);
+        Map<Integer, Integer> teams = v.players().stream().collect(Collectors.toMap(RoomPlayerView::seat, RoomPlayerView::team));
+        assertThat(teams).containsEntry(0, 0).containsEntry(2, 0).containsEntry(1, 1).containsEntry(3, 1);
+        assertThat(v.players().stream().filter(p -> p.seat() == 2).findFirst().orElseThrow().bot()).isTrue();
+        JsonNode match = Json.MAPPER.valueToTree(v.match());
+        assertThat(match.get("mode").asText()).isEqualTo("TEAM");
+        assertThat(match.get("teams").get("2").asInt()).isZero();
+    }
+
+    @Test
+    void botsTakeTheHighSeatsSoEachInvitedFriendGetsABotPartnerInTeamMode() {
+        RoomView v = service.create(aliceAuth, new CreateRoom("LUDO", "TEAM", null, null, List.of(bob), 2, null, null));
+        assertThat(v.state()).isEqualTo("LOBBY");
+        assertThat(v.casual()).isTrue();
+        assertThat(v.difficulty()).isEqualTo("NORMAL");
+        assertThat(botsOf(v)).extracting(RoomPlayerView::seat).containsExactly(2, 3);
+        assertThat(v.canStart()).isFalse();                                                   // bob's seat is still empty
+        RoomView joined = service.join(bobAuth, v.id());
+        assertThat(joined.mySeat()).isEqualTo(1);
+        assertThat(joined.players().stream().filter(p -> p.seat() == 1).findFirst().orElseThrow().team()).isEqualTo(1);
+        service.ready(bobAuth, v.id(), true);
+        RoomView started = service.start(aliceAuth, v.id());
+        assertThat(started.state()).isEqualTo("PLAYING");
+        Map<Integer, Boolean> botBySeat = started.players().stream().collect(Collectors.toMap(RoomPlayerView::seat, RoomPlayerView::bot));
+        assertThat(botBySeat).containsEntry(0, false).containsEntry(1, false).containsEntry(2, true).containsEntry(3, true);
+        Map<Integer, Integer> teams = started.players().stream().collect(Collectors.toMap(RoomPlayerView::seat, RoomPlayerView::team));
+        assertThat(teams).containsEntry(0, 0).containsEntry(2, 0).containsEntry(1, 1).containsEntry(3, 1);
+        assertThat(frames()).extracting(DomainEvents.RealtimeFrame::userId).containsOnly(alice, bob);
+    }
+
+    @Test
+    void fillWithBotsLetsTheHostStartAloneAndRespectsSeatArithmetic() {
+        RoomView v = service.create(aliceAuth, new CreateRoom("BLITZ", null, null, 4, null, 1, "easy", true));
+        assertThat(botsOf(v)).extracting(RoomPlayerView::seat).containsExactly(3);
+        assertThat(v.canStart()).isTrue();
+        RoomView started = service.start(aliceAuth, v.id());
+        assertThat(started.state()).isEqualTo("PLAYING");
+        assertThat(started.players()).hasSize(4);
+        assertThat(botsOf(started)).extracting(RoomPlayerView::displayName).containsExactlyInAnyOrder("Exi Bot Nova", "Exi Bot Pixel", "Exi Bot Zed");
+        assertThat(started.difficulty()).isEqualTo("EASY");
+
+        assertThatThrownBy(() -> service.create(aliceAuth, new CreateRoom("LUDO", null, null, 2, List.of(bob), 1, null, null))).hasMessageContaining("free seats");
+        assertThatThrownBy(() -> service.create(aliceAuth, new CreateRoom("LUDO", null, null, null, null, 4, null, null))).hasMessageContaining("0 to 3");
+        RoomView human = service.create(aliceAuth, new CreateRoom("LUDO", null, null, null, List.of(bob)));
+        assertThat(human.casual()).isFalse();
+        assertThat(human.difficulty()).isNull();
+        assertThat(human.players()).singleElement().satisfies(p -> assertThat(p.bot()).isFalse());
+    }
+
+    @Test
+    void botsCannotBeInvitedAndARoomLeftToBotsIsAbandoned() {
+        UUID bot = BotUsers.ALL.get(0).id();
+        assertThatThrownBy(() -> ludoRoom(bot)).isInstanceOf(ApiException.class).hasMessageContaining("User");
+        RoomView v = ludoRoom();
+        assertThatThrownBy(() -> service.invite(aliceAuth, v.id(), new InviteRequest(List.of(bot)))).hasMessageContaining("User");
+        assertThat(inviteStore).isEmpty();
+        // the only human leaving a bot lobby or match ends it: bots don't wait or play on alone
+        RoomView lobby = service.create(aliceAuth, new CreateRoom("LUDO", null, null, null, null, 2, null, null));
+        assertThat(service.leave(aliceAuth, lobby.id()).state()).isEqualTo("ABANDONED");
+        RoomView solo = service.solo(aliceAuth, new SoloRequest("LUDO", null, 1, null));
+        clearInvocations(events);
+        assertThat(service.leave(aliceAuth, solo.id()).state()).isEqualTo("ABANDONED");
+        assertThat(service.activeRooms()).doesNotContain(solo.id());
+        assertThat(frames()).extracting(DomainEvents.RealtimeFrame::userId).containsOnly(alice);
+        assertThat(ratingStore).isEmpty();
+        assertThatThrownBy(() -> service.profile(bot)).hasMessageContaining("User");
+    }
+
+    @Test
+    void casualMatchesSettleWithoutTouchingRatingsAndShowAsVersusComputer() {
+        // alice + bob + one bot in Blitz; nobody human answers, the bot does, rounds close on their timers
+        RoomView v = service.create(aliceAuth, new CreateRoom("BLITZ", null, null, 3, List.of(bob), 1, "HARD", null));
+        service.join(bobAuth, v.id());
+        service.ready(bobAuth, v.id(), true);
+        service.start(aliceAuth, v.id());
+        Instant now = t0;
+        for (int i = 0; i < 200 && roomStore.get(v.id()).getState() == RoomState.PLAYING; i++) { now = now.plusSeconds(1); service.tick(v.id(), now); }
+        assertThat(roomStore.get(v.id()).getState()).isEqualTo(RoomState.FINISHED);
+        RoomView done = service.get(bobAuth, v.id());
+        assertThat(done.casual()).isTrue();
+        assertThat(done.result().winnerId()).isEqualTo(BotUsers.ALL.get(0).id());
+        assertThat(done.result().ratingDeltas().values()).containsOnly(0);
+        assertThat(done.players()).allMatch(p -> p.ratingDelta() == 0 && p.resultRank() != null);
+        assertThat(ratingStore).isEmpty();
+        verify(ratings, never()).save(any());
+        assertThat(pushes().stream().filter(p -> p.type().equals("game.room.finished")).map(DomainEvents.PushRequested::userId)).containsExactlyInAnyOrder(alice, bob);
+        assertThat(service.list(aliceAuth, "finished", 0)).singleElement().satisfies(r -> { assertThat(r.casual()).isTrue(); assertThat(r.myRatingDelta()).isZero(); });
+        assertThat(service.rivalry(alice).recent()).singleElement().satisfies(r -> { assertThat(r.vsComputer()).isTrue(); assertThat(r.outcome()).isEqualTo("lost"); });
+        ProfileView profile = service.profile(alice);
+        assertThat(profile.played()).isZero();
+        assertThat(profile.ratings()).allMatch(r -> r.wins() == 0 && r.losses() == 0 && r.rating() == GameRating.START_RATING);
+
+        // a rematch brings the same bot back
+        RoomView re = service.rematch(aliceAuth, v.id());
+        assertThat(re.state()).isEqualTo("LOBBY");
+        assertThat(re.casual()).isTrue();
+        assertThat(re.difficulty()).isEqualTo("HARD");
+        assertThat(botsOf(re)).hasSize(1);
+        assertThat(re.invites()).extracting(RoomInviteView::userId).containsExactly(bob);
+        // and a solo rematch starts straight away
+        RoomView solo = service.solo(carolAuth, new SoloRequest("LUDO", null, 1, null));
+        service.leave(carolAuth, solo.id());
+        assertThatThrownBy(() -> service.rematch(carolAuth, solo.id())).hasMessageContaining("finished");  // abandoned, not finished
     }
 }

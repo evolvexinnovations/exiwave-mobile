@@ -8,6 +8,7 @@ import com.exiwave.common.lifecycle.AccountDataEraser;
 import com.exiwave.common.lifecycle.AccountDataExporter;
 import com.exiwave.common.ratelimit.RateLimiter;
 import com.exiwave.common.security.AuthenticatedUser;
+import com.exiwave.common.security.BotUsers;
 import com.exiwave.contacts.dto.ContactDtos.*;
 import com.exiwave.identity.PhoneNumbers;
 import com.exiwave.identity.User;
@@ -74,7 +75,7 @@ public class ContactService implements RelationshipQuery, AccountDataEraser, Acc
         List<UUID> ids = found.stream().map(User::getId).toList();
         Set<UUID> already = contactsAmong(me.userId(), ids);
         List<DiscoveredContact> matches = found.stream()
-                .filter(u -> u.getState() == UserState.ACTIVE && !u.getId().equals(me.userId()))
+                .filter(u -> u.getState() == UserState.ACTIVE && !u.getId().equals(me.userId()) && !BotUsers.isBot(u.getId()))
                 .map(u -> new DiscoveredContact(keyed.get(u.getPhoneHash()), u.getId(), u.getDisplayName(), already.contains(u.getId())))
                 .toList();
         return new DiscoverResponse(matches);

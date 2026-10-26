@@ -14,8 +14,9 @@ import java.util.UUID;
 
 /**
  * Drives the engines' clocks: every second each PLAYING room gets {@code engine.tick} (Ludo turn
- * timeouts, Blitz round ends); the set of active rooms lives in {@link RoomService} and is refilled
- * from the database on startup. Also expires idle lobbies and runs public matchmaking.
+ * timeouts, Blitz round ends) and its computer players get to act when their move is due; the set of
+ * active rooms lives in {@link RoomService} and is refilled from the database on startup. Also expires
+ * idle lobbies and runs public matchmaking.
  */
 @Component
 public class RoomTicker {

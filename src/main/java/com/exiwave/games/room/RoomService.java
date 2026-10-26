@@ -6,10 +6,13 @@ import com.exiwave.common.events.DomainEvents;
 import com.exiwave.common.lifecycle.AccountDataEraser;
 import com.exiwave.common.ratelimit.RateLimiter;
 import com.exiwave.common.security.AuthenticatedUser;
+import com.exiwave.common.security.BotUsers;
 import com.exiwave.games.*;
 import com.exiwave.games.dto.GameDtos.RatingView;
 import com.exiwave.games.engine.Json;
 import com.exiwave.games.room.dto.RoomDtos.*;
+import com.exiwave.games.room.engine.BotDifficulty;
+import com.exiwave.games.room.engine.BotPlayer;
 import com.exiwave.games.room.engine.RoomEngine;
 import com.exiwave.games.room.engine.RoomEngine.Result;
 import com.exiwave.games.room.engine.RoomEngine.Seat;
@@ -34,6 +37,7 @@ import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 
 /**
@@ -45,6 +49,9 @@ import java.util.stream.Collectors;
  * open rooms per host and {@value #MAX_INVITEES} invitees per room; a lobby idle for {@link #LOBBY_TTL} is abandoned;
  * a running room everyone left is abandoned; a match is settled exactly once (state check + optimistic
  * version on {@code game_room}), rating each player against the average of the others.
+ * <p>Computer players ({@link BotUsers}) take seats like anyone else ({@code bot} flag on the seat); a room with a
+ * bot is <em>casual</em>: no rating changes, and the ticker lets {@link BotPlayer} act for each bot seat when its move is due.
+ * {@code POST /rooms/solo} skips the lobby altogether: host + bots, started at once.
  */
 @Service
 public class RoomService implements AccountDataEraser {
@@ -54,18 +61,24 @@ public class RoomService implements AccountDataEraser {
     static final Duration QUEUE_TTL = Duration.ofMinutes(10);
     static final int MAX_OPEN_ROOMS_PER_HOST = 3;
     static final int MAX_INVITEES = 6;
+    static final int MAX_BOTS = 3;
     static final int PAGE_SIZE = 20;
     static final int RECENT = 10;
     static final String QUEUE_KEY = "games:queue:";
     private static final List<RoomState> OPEN = List.of(RoomState.LOBBY, RoomState.PLAYING);
     private static final SecureRandom SEEDS = new SecureRandom();
+    /** Match seed source; tests swap it for a fixed one so bot play replays exactly. */
+    private LongSupplier seeds = SEEDS::nextLong;
 
     /** A room plus its seats and invites, loaded once per request. */
     record Ctx(GameRoom room, List<GameRoomPlayer> players, List<GameRoomInvite> invites) {
         Optional<GameRoomPlayer> player(UUID userId) { return players.stream().filter(p -> p.getUserId().equals(userId)).findFirst(); }
         Optional<GameRoomInvite> invite(UUID userId) { return invites.stream().filter(i -> i.getUserId().equals(userId)).findFirst(); }
         List<GameRoomPlayer> seated() { return players.stream().filter(p -> !p.hasLeft()).toList(); }
-        List<UUID> playerIds() { return players.stream().map(GameRoomPlayer::getUserId).toList(); }
+        List<GameRoomPlayer> seatedHumans() { return players.stream().filter(p -> !p.hasLeft() && !p.isBot()).toList(); }
+        boolean casual() { return players.stream().anyMatch(GameRoomPlayer::isBot); }
+        /** Everyone to frame: humans at the table (bots have no devices). */
+        List<UUID> humanIds() { return players.stream().filter(p -> !p.isBot()).map(GameRoomPlayer::getUserId).toList(); }
         List<UUID> pendingInviteeIds() { return invites.stream().filter(GameRoomInvite::isPending).map(GameRoomInvite::getUserId).toList(); }
     }
 
@@ -75,6 +88,7 @@ public class RoomService implements AccountDataEraser {
     private final GameRepositories.Ratings ratings;
     private final GameRepositories.Challenges challenges;
     private final Map<GameType, RoomEngine> engines = new EnumMap<>(GameType.class);
+    private final BotPlayer bots;
     private final UserService users;
     private final DeviceRepository devices;
     private final CommunicationAuthorizationService authz;
@@ -86,11 +100,12 @@ public class RoomService implements AccountDataEraser {
     private final Set<UUID> active = ConcurrentHashMap.newKeySet();
 
     public RoomService(RoomRepositories.Rooms rooms, RoomRepositories.Players players, RoomRepositories.Invites invites,
-                       GameRepositories.Ratings ratings, GameRepositories.Challenges challenges, List<RoomEngine> engines,
+                       GameRepositories.Ratings ratings, GameRepositories.Challenges challenges, List<RoomEngine> engines, BotPlayer bots,
                        UserService users, DeviceRepository devices, CommunicationAuthorizationService authz, RateLimiter rateLimiter,
                        ApplicationEventPublisher events, StringRedisTemplate redis, Clock clock) {
         this.rooms = rooms; this.players = players; this.invites = invites; this.ratings = ratings; this.challenges = challenges;
         engines.forEach(e -> this.engines.put(e.type(), e));
+        this.bots = bots;
         this.users = users; this.devices = devices; this.authz = authz; this.rateLimiter = rateLimiter;
         this.events = events; this.redis = redis; this.clock = clock;
     }
@@ -107,17 +122,61 @@ public class RoomService implements AccountDataEraser {
         if (max < 2 || max > limit) throw ApiException.badRequest(game.name() + " rooms take 2 to " + limit + " players.");
         int min = 2;
         if (mode == RoomMode.TEAM) { max = 4; min = 4; }
+        int botCount = req.bots() == null ? 0 : req.bots();
+        boolean fill = Boolean.TRUE.equals(req.fillWithBots());
+        if (botCount < 0 || botCount > MAX_BOTS) throw ApiException.badRequest("A room takes 0 to " + MAX_BOTS + " computer players.");
+        BotDifficulty difficulty = botCount > 0 || fill || req.difficulty() != null ? BotDifficulty.parse(req.difficulty(), BotDifficulty.NORMAL) : null;
         List<UUID> invitees = distinctOthers(req.invitees(), me.userId());
         if (invitees.size() > MAX_INVITEES) throw ApiException.badRequest("You can invite at most " + MAX_INVITEES + " people.");
-        if (invitees.size() > max - 1) throw ApiException.badRequest("More invitees than free seats.");
+        if (invitees.size() + botCount > max - 1) throw ApiException.badRequest("More invitees than free seats.");
         if (rooms.countByHostIdAndStateIn(me.userId(), OPEN) >= MAX_OPEN_ROOMS_PER_HOST) throw ApiException.badRequest("You already have " + MAX_OPEN_ROOMS_PER_HOST + " open rooms.");
         checkInvitees(me.userId(), invitees);
         Instant now = clock.instant();
-        GameRoom room = rooms.save(new GameRoom(game, mode, visibility, me.userId(), min, max, null, now, now.plus(LOBBY_TTL)));
+        GameRoom room = new GameRoom(game, mode, visibility, me.userId(), min, max, null, now, now.plus(LOBBY_TTL));
+        room.setBots(difficulty, fill);
+        room = rooms.save(room);
         Ctx ctx = new Ctx(room, new ArrayList<>(), new ArrayList<>());
         ctx.players.add(players.save(new GameRoomPlayer(room.getId(), me.userId(), 0, teamFor(mode, 0), false, now)));
+        seatBots(ctx, botCount, now);
         addInvites(ctx, invitees, now, "invited");
         return view(ctx, me.userId());
+    }
+
+    /**
+     * A match against the computer, started at once: a PRIVATE room with me on seat 0 (host) and
+     * {@code bots} computer players; TEAM always takes three so I get a bot partner (seat 2) against two bots.
+     */
+    @Transactional
+    public RoomView solo(AuthenticatedUser me, SoloRequest req) {
+        GameType game = roomGame(req.game());
+        RoomMode mode = RoomMode.parse(game, req.mode());
+        int botCount = mode == RoomMode.TEAM ? 3 : req.bots() == null ? 1 : req.bots();
+        if (botCount < 1 || botCount > MAX_BOTS) throw ApiException.badRequest("Play against 1 to " + MAX_BOTS + " computer players.");
+        BotDifficulty difficulty = BotDifficulty.parse(req.difficulty(), BotDifficulty.NORMAL);
+        if (rooms.countByHostIdAndStateIn(me.userId(), OPEN) >= MAX_OPEN_ROOMS_PER_HOST) throw ApiException.badRequest("You already have " + MAX_OPEN_ROOMS_PER_HOST + " open rooms.");
+        Instant now = clock.instant();
+        int seats = botCount + 1;
+        GameRoom room = new GameRoom(game, mode, RoomVisibility.PRIVATE, me.userId(), seats, seats, null, now, now.plus(LOBBY_TTL));
+        room.setBots(difficulty, false);
+        room = rooms.save(room);
+        Ctx ctx = new Ctx(room, new ArrayList<>(), new ArrayList<>());
+        ctx.players.add(players.save(new GameRoomPlayer(room.getId(), me.userId(), 0, teamFor(mode, 0), true, now)));
+        seatBots(ctx, botCount, now);
+        startNow(ctx, now);
+        return view(ctx, me.userId());
+    }
+
+    /** Seats {@code n} computer players on the highest free seats (so invited friends keep the low ones), ready at once. */
+    private void seatBots(Ctx ctx, int n, Instant now) {
+        if (n <= 0) return;
+        Deque<UUID> pool = new ArrayDeque<>();
+        for (BotUsers.Bot b : BotUsers.ALL) if (ctx.player(b.id()).isEmpty()) pool.add(b.id());
+        Set<Integer> taken = ctx.seated().stream().map(GameRoomPlayer::getSeat).collect(Collectors.toSet());
+        for (int seat = ctx.room.getMaxPlayers() - 1; seat >= 0 && n > 0 && !pool.isEmpty(); seat--) {
+            if (taken.contains(seat)) continue;
+            ctx.players.add(players.save(new GameRoomPlayer(ctx.room.getId(), pool.poll(), seat, teamFor(ctx.room.getMode(), seat), true, true, now)));
+            n--;
+        }
     }
 
     /** Host adds invitees to an open lobby. */
@@ -157,7 +216,7 @@ public class RoomService implements AccountDataEraser {
         invite.ifPresent(i -> { i.setState(InviteState.ACCEPTED); invites.save(i); });
         room.touch(now.plus(LOBBY_TTL));
         rooms.save(room);
-        frame(ctx, "joined", ctx.playerIds());
+        frame(ctx, "joined", ctx.humanIds());
         return view(ctx, me.userId());
     }
 
@@ -167,7 +226,7 @@ public class RoomService implements AccountDataEraser {
         GameRoomInvite i = ctx.invite(me.userId()).filter(GameRoomInvite::isPending).orElseThrow(() -> ApiException.invalidState("No open invite for this room."));
         i.setState(InviteState.DECLINED);
         invites.save(i);
-        frame(ctx, "left", ctx.playerIds());
+        frame(ctx, "left", ctx.humanIds());
         return view(ctx, me.userId());
     }
 
@@ -179,7 +238,7 @@ public class RoomService implements AccountDataEraser {
         players.save(p);
         ctx.room.touch(clock.instant().plus(LOBBY_TTL));
         rooms.save(ctx.room);
-        frame(ctx, "ready", ctx.playerIds());
+        frame(ctx, "ready", ctx.humanIds());
         return view(ctx, me.userId());
     }
 
@@ -195,19 +254,20 @@ public class RoomService implements AccountDataEraser {
 
     private void startNow(Ctx ctx, Instant now) {
         GameRoom room = ctx.room;
+        if (room.isFillWithBots()) seatBots(ctx, room.getMaxPlayers() - ctx.seated().size(), now);
         List<Seat> seats = ctx.seated().stream().sorted(Comparator.comparingInt(GameRoomPlayer::getSeat))
                 .map(p -> new Seat(p.getSeat(), p.getUserId(), p.getTeam())).toList();
-        String state = engine(room).init(seats, room.getMode().name(), SEEDS.nextLong(), now);
+        String state = engine(room).init(seats, room.getMode().name(), seeds.getAsLong(), now);
         room.start(state, now);
         rooms.save(room);
         active.add(room.getId());
-        frame(ctx, "started", ctx.playerIds());
+        frame(ctx, "started", ctx.humanIds());
     }
 
-    /** Why the host can't start yet, or null when they can (enough seats taken and every guest ready). */
+    /** Why the host can't start yet, or null when they can (enough seats taken — or bots to fill them — and every guest ready). */
     String startBlocker(Ctx ctx) {
         List<GameRoomPlayer> seated = ctx.seated();
-        if (seated.size() < ctx.room.getMinPlayers()) return "Waiting for at least " + ctx.room.getMinPlayers() + " players.";
+        if (seated.size() < ctx.room.getMinPlayers() && !ctx.room.isFillWithBots()) return "Waiting for at least " + ctx.room.getMinPlayers() + " players.";
         if (seated.stream().anyMatch(p -> !p.isReady() && !p.getUserId().equals(ctx.room.getHostId()))) return "Not everyone is ready.";
         return null;
     }
@@ -223,13 +283,13 @@ public class RoomService implements AccountDataEraser {
                 if (p.hasLeft()) return view(ctx, me.userId());
                 players.delete(p);
                 ctx.players.remove(p);
-                if (ctx.seated().isEmpty()) {
+                if (ctx.seatedHumans().isEmpty()) {
                     abandon(ctx, now);
                 } else {
-                    if (room.isHost(me.userId())) room.transferHost(ctx.seated().get(0).getUserId());
+                    if (room.isHost(me.userId())) room.transferHost(ctx.seatedHumans().get(0).getUserId());
                     room.touch(now.plus(LOBBY_TTL));
                     rooms.save(room);
-                    List<UUID> to = new ArrayList<>(ctx.playerIds());
+                    List<UUID> to = new ArrayList<>(ctx.humanIds());
                     to.add(me.userId());
                     frame(ctx, "left", to);
                 }
@@ -240,11 +300,11 @@ public class RoomService implements AccountDataEraser {
                 players.save(p);
                 String next = engine(room).leave(room.getStateJson(), p.getSeat(), now);
                 room.updateState(next);
-                if (ctx.seated().isEmpty()) {
-                    abandon(ctx, now);
+                if (ctx.seatedHumans().isEmpty()) {
+                    abandon(ctx, now);               // bots don't play on by themselves
                 } else if (!settleIfFinished(ctx, now)) {
                     rooms.save(room);
-                    frame(ctx, "left", ctx.playerIds());
+                    frame(ctx, "left", ctx.humanIds());
                 }
             }
             default -> { }
@@ -272,13 +332,17 @@ public class RoomService implements AccountDataEraser {
             room.updateState(next);
             if (!settleIfFinished(ctx, now)) {
                 rooms.save(room);
-                frame(ctx, "state", ctx.playerIds());
+                frame(ctx, "state", ctx.humanIds());
             }
         }
         return view(ctx, me.userId());
     }
 
-    /** One timer step for a PLAYING room; returns whether it is still playing (the ticker drops it otherwise). */
+    /**
+     * One timer step for a PLAYING room: engine timers first, then every computer player whose move is
+     * due acts through the same {@code engine.apply} path as a human. Returns whether the room is still
+     * playing (the ticker drops it otherwise).
+     */
     @Transactional
     public boolean tick(UUID roomId, Instant now) {
         Optional<GameRoom> found = rooms.findById(roomId);
@@ -286,21 +350,44 @@ public class RoomService implements AccountDataEraser {
         GameRoom room = found.get();
         String before = room.getStateJson();
         String next = engine(room).tick(before, now);
+        Ctx ctx = null;
+        if (room.getDifficulty() != null) {
+            ctx = new Ctx(room, new ArrayList<>(players.findByIdRoomIdOrderBySeatAsc(roomId)), new ArrayList<>(invites.findByIdRoomId(roomId)));
+            next = botMoves(ctx, next, now);
+        }
         if (next.equals(before)) return true;
         room.updateState(next);
-        Ctx ctx = new Ctx(room, new ArrayList<>(players.findByIdRoomIdOrderBySeatAsc(roomId)), new ArrayList<>(invites.findByIdRoomId(roomId)));
+        if (ctx == null) ctx = new Ctx(room, new ArrayList<>(players.findByIdRoomIdOrderBySeatAsc(roomId)), new ArrayList<>(invites.findByIdRoomId(roomId)));
         if (!settleIfFinished(ctx, now)) {
             rooms.save(room);
-            frame(ctx, "state", ctx.playerIds());
+            frame(ctx, "state", ctx.humanIds());
             return true;
         }
         return false;
     }
 
+    /** Lets each bot at the table act once if its planned move is due by {@code now}. */
+    private String botMoves(Ctx ctx, String state, Instant now) {
+        GameRoom room = ctx.room;
+        for (GameRoomPlayer p : ctx.players) {
+            if (!p.isBot() || p.hasLeft()) continue;
+            if (engine(room).result(state).isPresent()) break;
+            Optional<BotPlayer.Move> move = bots.plan(room.getGame(), state, p.getSeat(), room.getDifficulty());
+            if (move.isEmpty() || now.isBefore(move.get().dueAt())) continue;
+            try {
+                state = engine(room).apply(state, p.getSeat(), move.get().payload(), now);
+            } catch (ApiException e) {
+                log.warn("game room {}: bot on seat {} could not act: {}", room.getId(), p.getSeat(), e.getMessage());
+            }
+        }
+        return state;
+    }
+
     /**
      * Settles the match if the engine reports a result: ranks, scores and rating deltas per player,
      * ELO against the average of the others (K per game), exactly once ({@link GameRoom#finish} refuses
-     * a second settlement and the optimistic version rejects a concurrent one).
+     * a second settlement and the optimistic version rejects a concurrent one). A casual room (a bot at
+     * the table) records ranks and scores but leaves every rating untouched (deltas 0).
      */
     boolean settleIfFinished(Ctx ctx, Instant now) {
         GameRoom room = ctx.room;
@@ -308,34 +395,40 @@ public class RoomService implements AccountDataEraser {
         if (result.isEmpty()) return false;
         room.finish(now);
         Result r = result.get();
+        boolean casual = ctx.casual();
         Map<Integer, GameRoomPlayer> bySeat = ctx.players.stream().collect(Collectors.toMap(GameRoomPlayer::getSeat, Function.identity(), (a, b) -> a));
         Map<Integer, GameRating> rating = new LinkedHashMap<>();
         Map<Integer, Integer> before = new LinkedHashMap<>();
-        for (GameRoomPlayer p : ctx.players) {
-            GameRating g = ratings.findById(new GameRating.Key(p.getUserId(), room.getGame())).orElseGet(() -> new GameRating(p.getUserId(), room.getGame(), now));
-            rating.put(p.getSeat(), g);
-            before.put(p.getSeat(), g.getRating());
-        }
         int n = ctx.players.size();
         Map<Integer, Integer> ranks = new LinkedHashMap<>();
         for (int seat : bySeat.keySet()) ranks.put(seat, r.ranks().getOrDefault(seat, n));
-        Map<Integer, Integer> deltas = MultiplayerElo.deltas(MultiplayerElo.kFor(room.getGame()), before, ranks);
+        Map<Integer, Integer> deltas = new LinkedHashMap<>();
+        if (!casual) {
+            for (GameRoomPlayer p : ctx.players) {
+                GameRating g = ratings.findById(new GameRating.Key(p.getUserId(), room.getGame())).orElseGet(() -> new GameRating(p.getUserId(), room.getGame(), now));
+                rating.put(p.getSeat(), g);
+                before.put(p.getSeat(), g.getRating());
+            }
+            deltas = MultiplayerElo.deltas(MultiplayerElo.kFor(room.getGame()), before, ranks);
+        }
         for (GameRoomPlayer p : ctx.players) {
             int rank = ranks.get(p.getSeat());
-            int delta = deltas.get(p.getSeat());
-            GameRating g = rating.get(p.getSeat());
-            g.record(delta, rank == 1 ? 1.0 : 0.0, now);
-            ratings.save(g);
+            int delta = deltas.getOrDefault(p.getSeat(), 0);
+            if (!casual) {
+                GameRating g = rating.get(p.getSeat());
+                g.record(delta, rank == 1 ? 1.0 : 0.0, now);
+                ratings.save(g);
+            }
             p.result(rank, r.scores().getOrDefault(p.getSeat(), 0), delta);
             players.save(p);
         }
         rooms.save(room);
         active.remove(room.getId());
-        frame(ctx, "finished", ctx.playerIds());
+        frame(ctx, "finished", ctx.humanIds());
         Map<String, String> data = Map.of("roomId", room.getId().toString(), "game", room.getGame().name(),
                 "winnerId", bySeat.get(r.winnerSeat()) == null ? "" : bySeat.get(r.winnerSeat()).getUserId().toString());
-        for (GameRoomPlayer p : ctx.players) {
-            events.publishEvent(new DomainEvents.PushRequested(p.getUserId(), null, "game.room.finished", "room:" + room.getId() + ":finished", data, false, false));
+        for (UUID u : ctx.humanIds()) {
+            events.publishEvent(new DomainEvents.PushRequested(u, null, "game.room.finished", "room:" + room.getId() + ":finished", data, false, false));
         }
         return true;
     }
@@ -349,13 +442,19 @@ public class RoomService implements AccountDataEraser {
         if (existing.isPresent()) return view(load(existing.get().getId()), me.userId());
         Instant now = clock.instant();
         GameRoom s = src.room;
-        GameRoom room = rooms.save(new GameRoom(s.getGame(), s.getMode(), s.getVisibility(), me.userId(), s.getMinPlayers(), s.getMaxPlayers(), roomId, now, now.plus(LOBBY_TTL)));
+        GameRoom room = new GameRoom(s.getGame(), s.getMode(), s.getVisibility(), me.userId(), s.getMinPlayers(), s.getMaxPlayers(), roomId, now, now.plus(LOBBY_TTL));
+        room.setBots(s.getDifficulty(), s.isFillWithBots());
+        room = rooms.save(room);
         Ctx ctx = new Ctx(room, new ArrayList<>(), new ArrayList<>());
-        ctx.players.add(players.save(new GameRoomPlayer(room.getId(), me.userId(), 0, teamFor(room.getMode(), 0), false, now)));
-        List<UUID> others = src.playerIds().stream().filter(u -> !u.equals(me.userId()))
+        int botCount = (int) src.players.stream().filter(GameRoomPlayer::isBot).count();
+        boolean solo = botCount > 0 && src.humanIds().size() == 1;
+        ctx.players.add(players.save(new GameRoomPlayer(room.getId(), me.userId(), 0, teamFor(room.getMode(), 0), solo, now)));
+        seatBots(ctx, botCount, now);
+        List<UUID> others = src.humanIds().stream().filter(u -> !u.equals(me.userId()))
                 .filter(users::existsActive)
                 .filter(u -> authz.authorize(me.userId(), u, Channel.MESSAGE).authorized()).toList();
         addInvites(ctx, others, now, "rematch");
+        if (solo) startNow(ctx, now);            // a rematch against the computer needs no lobby
         return view(ctx, me.userId());
     }
 
@@ -385,7 +484,8 @@ public class RoomService implements AccountDataEraser {
             out.add(new RoomSummary(r.getId(), r.getGame().name(), r.getMode().name(), r.getVisibility().name(), r.getHostId(), r.getState().name(),
                     (int) ps.stream().filter(p -> !p.hasLeft()).count(), r.getMaxPlayers(), r.getCreatedAt(), r.getStartedAt(), r.getFinishedAt(),
                     ps.stream().map(GameRoomPlayer::getUserId).toList(),
-                    mine == null ? null : mine.getResultRank(), mine == null ? null : mine.getScore(), mine == null ? null : mine.getRatingDelta()));
+                    mine == null ? null : mine.getResultRank(), mine == null ? null : mine.getScore(), mine == null ? null : mine.getRatingDelta(),
+                    ps.stream().anyMatch(GameRoomPlayer::isBot), r.getDifficulty() == null ? null : r.getDifficulty().name()));
         }
         return out;
     }
@@ -406,6 +506,7 @@ public class RoomService implements AccountDataEraser {
 
     @Transactional(readOnly = true)
     public ProfileView profile(UUID userId) {
+        if (BotUsers.isBot(userId)) throw ApiException.notFound("User");
         PublicProfile p = users.publicProfiles(List.of(userId)).get(userId);
         if (p == null) throw ApiException.notFound("User");
         Instant now = clock.instant();
@@ -428,17 +529,18 @@ public class RoomService implements AccountDataEraser {
         List<RecentResult> out = new ArrayList<>();
         List<GameRoom> finished = rooms.findFinishedOf(userId, PageRequest.of(0, 50));
         if (!finished.isEmpty()) {
-            Map<UUID, GameRoomPlayer> mine = players.findByIdRoomIdIn(finished.stream().map(GameRoom::getId).toList()).stream()
-                    .filter(p -> p.getUserId().equals(userId)).collect(Collectors.toMap(GameRoomPlayer::getRoomId, Function.identity(), (a, b) -> a));
+            Map<UUID, List<GameRoomPlayer>> byRoom = players.findByIdRoomIdIn(finished.stream().map(GameRoom::getId).toList()).stream()
+                    .collect(Collectors.groupingBy(GameRoomPlayer::getRoomId));
             for (GameRoom r : finished) {
-                GameRoomPlayer p = mine.get(r.getId());
+                List<GameRoomPlayer> ps = byRoom.getOrDefault(r.getId(), List.of());
+                GameRoomPlayer p = ps.stream().filter(x -> x.getUserId().equals(userId)).findFirst().orElse(null);
                 String outcome = p == null || p.getResultRank() == null ? "lost" : p.getResultRank() == 1 ? "won" : "lost";
-                out.add(new RecentResult(r.getId(), null, r.getGame().name(), outcome, r.getFinishedAt()));
+                out.add(new RecentResult(r.getId(), null, r.getGame().name(), outcome, r.getFinishedAt(), ps.stream().anyMatch(GameRoomPlayer::isBot)));
             }
         }
         for (GameChallenge c : challenges.findMineInStates(userId, List.of(ChallengeState.FINISHED), PageRequest.of(0, 50))) {
             String outcome = c.getWinnerId() == null ? "draw" : c.getWinnerId().equals(userId) ? "won" : "lost";
-            out.add(new RecentResult(null, c.getId(), c.getGame().name(), outcome, c.getFinishedAt()));
+            out.add(new RecentResult(null, c.getId(), c.getGame().name(), outcome, c.getFinishedAt(), false));
         }
         out.sort(Comparator.comparing(RecentResult::finishedAt, Comparator.nullsLast(Comparator.reverseOrder())));
         return out;
@@ -520,6 +622,8 @@ public class RoomService implements AccountDataEraser {
 
     public Set<UUID> activeRooms() { return active; }
 
+    void seedSource(LongSupplier seeds) { this.seeds = seeds; }
+
     /** Lobbies idle for {@link #LOBBY_TTL} are abandoned; players and pending invitees are told. */
     @Transactional
     public int expireLobbies() {
@@ -536,7 +640,7 @@ public class RoomService implements AccountDataEraser {
         ctx.room.abandon(now);
         rooms.save(ctx.room);
         active.remove(ctx.room.getId());
-        List<UUID> to = new ArrayList<>(ctx.playerIds());
+        List<UUID> to = new ArrayList<>(ctx.humanIds());
         for (GameRoomInvite i : ctx.invites) {
             if (i.isPending()) { i.setState(InviteState.EXPIRED); invites.save(i); }
             to.add(i.getUserId());
@@ -591,7 +695,7 @@ public class RoomService implements AccountDataEraser {
             invites.save(i);
         }
         frame(ctx, event, invitees);
-        List<UUID> others = ctx.playerIds().stream().filter(u -> !invitees.contains(u)).toList();
+        List<UUID> others = ctx.humanIds().stream().filter(u -> !invitees.contains(u)).toList();
         frame(ctx, event, others);
         Map<String, String> data = Map.of("roomId", ctx.room.getId().toString(), "game", ctx.room.getGame().name(), "hostId", ctx.room.getHostId().toString(),
                 "rematchOf", ctx.room.getRematchOf() == null ? "" : ctx.room.getRematchOf().toString());
@@ -626,9 +730,10 @@ public class RoomService implements AccountDataEraser {
         throw ApiException.invalidState("This room is full.");
     }
 
-    /** One frame per active device of each recipient, carrying that user's own view. */
+    /** One frame per active device of each recipient, carrying that user's own view (bots have no devices and are skipped). */
     private void frame(Ctx ctx, String event, Collection<UUID> recipients) {
         for (UUID u : new LinkedHashSet<>(recipients)) {
+            if (BotUsers.isBot(u)) continue;
             RoomFrame f = new RoomFrame(ctx.room.getId(), event, view(ctx, u));
             devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(u)
                     .forEach(d -> events.publishEvent(new DomainEvents.RealtimeFrame(u, d.getId(), FRAME_TYPE, f)));
@@ -654,8 +759,10 @@ public class RoomService implements AccountDataEraser {
         }
         return new RoomView(room.getId(), room.getGame().name(), room.getMode().name(), room.getVisibility().name(), room.getHostId(), room.getState().name(),
                 room.getMaxPlayers(), room.getMinPlayers(), room.getCreatedAt(), room.getStartedAt(), room.getFinishedAt(), room.getRematchOf(),
-                ps.stream().map(p -> new RoomPlayerView(p.getUserId(), p.getSeat(), p.getTeam(), p.isReady(), p.isConnected(), p.getResultRank(), p.getScore(), p.getRatingDelta(), p.hasLeft())).toList(),
+                ps.stream().map(p -> new RoomPlayerView(p.getUserId(), p.getSeat(), p.getTeam(), p.isReady(), p.isConnected(), p.getResultRank(), p.getScore(), p.getRatingDelta(), p.hasLeft(),
+                        p.isBot(), p.isBot() ? BotUsers.nameOf(p.getUserId()) : null)).toList(),
                 ctx.invites.stream().map(i -> new RoomInviteView(i.getUserId(), i.getState().name())).toList(),
-                mySeat, myTurn, canStart, match, result);
+                mySeat, myTurn, canStart, match, result,
+                room.getDifficulty() == null ? null : room.getDifficulty().name(), ctx.casual());
     }
 }

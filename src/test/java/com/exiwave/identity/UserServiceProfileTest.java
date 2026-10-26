@@ -1,12 +1,15 @@
 package com.exiwave.identity;
 
 import com.exiwave.common.error.ApiException;
+import com.exiwave.common.security.BotUsers;
 import com.exiwave.identity.dto.UserDtos.PublicProfile;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -42,5 +45,21 @@ class UserServiceProfileTest {
         u.anonymize(NOW);
         when(users.findById(u.getId())).thenReturn(Optional.of(u));
         assertThatThrownBy(() -> service.publicProfile(u.getId(), UUID.randomUUID())).isInstanceOf(ApiException.class);
+    }
+
+    /** The games' computer players are app_user rows but never "there" for anyone: not active, no profile, filtered from batches. */
+    @Test
+    void botAccountsAreUnreachable() {
+        UUID bot = BotUsers.ALL.get(0).id();
+        User row = new User("bot:1", null, NOW);
+        ReflectionTestUtils.setField(row, "id", bot);                                   // the seeded fixed id
+        when(users.findById(bot)).thenReturn(Optional.of(row));
+        when(users.findAllById(any())).thenReturn(List.of(row));
+        assertThat(BotUsers.isBot(bot)).isTrue();
+        assertThat(BotUsers.isBot(UUID.randomUUID())).isFalse();
+        assertThat(BotUsers.nameOf(bot)).isEqualTo("Exi Bot Nova");
+        assertThat(service.existsActive(bot)).isFalse();
+        assertThat(service.publicProfiles(List.of(bot))).isEmpty();
+        assertThatThrownBy(() -> service.publicProfile(bot, UUID.randomUUID())).isInstanceOf(ApiException.class).hasMessageContaining("User");
     }
 }

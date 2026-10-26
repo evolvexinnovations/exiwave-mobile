@@ -1,6 +1,7 @@
 package com.exiwave.games.room;
 
 import com.exiwave.games.GameType;
+import com.exiwave.games.room.engine.BotDifficulty;
 import jakarta.persistence.*;
 
 import java.time.Instant;
@@ -20,6 +21,10 @@ public class GameRoom {
     @Enumerated(EnumType.STRING) @Column(nullable = false, length = 16) private RoomState state;
     @Column(name = "state_json", columnDefinition = "text") private String stateJson;
     @Column(name = "rematch_of") private UUID rematchOf;
+    /** Bot strength; null for a human-only room. */
+    @Enumerated(EnumType.STRING) @Column(length = 8) private BotDifficulty difficulty;
+    /** Fill every empty seat with a bot when the host starts. */
+    @Column(name = "fill_with_bots", nullable = false) private boolean fillWithBots;
     @Column(name = "created_at", nullable = false) private Instant createdAt;
     @Column(name = "started_at") private Instant startedAt;
     @Column(name = "finished_at") private Instant finishedAt;
@@ -52,6 +57,8 @@ public class GameRoom {
     public RoomState getState() { return state; }
     public String getStateJson() { return stateJson; }
     public UUID getRematchOf() { return rematchOf; }
+    public BotDifficulty getDifficulty() { return difficulty; }
+    public boolean isFillWithBots() { return fillWithBots; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getStartedAt() { return startedAt; }
     public Instant getFinishedAt() { return finishedAt; }
@@ -59,6 +66,7 @@ public class GameRoom {
     public long getVersion() { return version; }
 
     public boolean isHost(UUID userId) { return hostId.equals(userId); }
+    public void setBots(BotDifficulty difficulty, boolean fillWithBots) { this.difficulty = difficulty; this.fillWithBots = fillWithBots; }
     public boolean isLobbyExpired(Instant now) { return state == RoomState.LOBBY && expiresAt != null && !now.isBefore(expiresAt); }
 
     public void touch(Instant expiresAt) { this.expiresAt = expiresAt; }

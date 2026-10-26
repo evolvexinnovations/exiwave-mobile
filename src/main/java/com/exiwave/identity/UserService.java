@@ -1,6 +1,7 @@
 package com.exiwave.identity;
 
 import com.exiwave.common.error.ApiException;
+import com.exiwave.common.security.BotUsers;
 import com.exiwave.common.security.AuthenticatedUser;
 import com.exiwave.identity.dto.UserDtos.*;
 import org.springframework.stereotype.Service;
@@ -45,6 +46,7 @@ public class UserService {
 
     @Transactional(readOnly = true)
     public PublicProfile publicProfile(UUID userId, UUID viewerId) {
+        if (BotUsers.isBot(userId)) throw ApiException.notFound("User");
         User u = require(userId);
         if (u.getState() == UserState.DELETED) throw ApiException.notFound("User");
         // Hide the cache-busting timestamp when the viewer may not see the photo, so the client never fetches it.
@@ -54,12 +56,14 @@ public class UserService {
 
     @Transactional(readOnly = true)
     public Map<UUID, PublicProfile> publicProfiles(List<UUID> ids) {
-        return users.findAllById(ids).stream().filter(u -> u.getState() != UserState.DELETED)
+        return users.findAllById(ids).stream().filter(u -> u.getState() != UserState.DELETED).filter(u -> !BotUsers.isBot(u.getId()))
                 .collect(Collectors.toMap(User::getId, u -> new PublicProfile(u.getId(), u.getDisplayName(), u.getAbout(), u.getPhoneE164(), u.getAvatarUpdatedAt())));
     }
 
+    /** Whether a human account exists and is ACTIVE; computer players ({@link BotUsers}) are never "there". */
     @Transactional(readOnly = true)
     public boolean existsActive(UUID userId) {
+        if (BotUsers.isBot(userId)) return false;
         return users.findById(userId).map(User::isActive).orElse(false);
     }
 

@@ -20,6 +20,7 @@ public class RoomController {
     public RoomController(RoomService rooms) { this.rooms = rooms; }
 
     @PostMapping("/rooms") public ApiResponse<RoomView> create(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody CreateRoom req) { return ApiResponse.ok(rooms.create(me, req)); }
+    @PostMapping("/rooms/solo") public ApiResponse<RoomView> solo(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody SoloRequest req) { return ApiResponse.ok(rooms.solo(me, req)); }
     @GetMapping("/rooms") public ApiResponse<List<RoomSummary>> list(@AuthenticationPrincipal AuthenticatedUser me, @RequestParam(defaultValue = "active") String state, @RequestParam(defaultValue = "0") int page) { return ApiResponse.ok(rooms.list(me, state, page)); }
     @GetMapping("/rooms/{id}") public ApiResponse<RoomView> get(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) { return ApiResponse.ok(rooms.get(me, id)); }
     @PostMapping("/rooms/{id}/invite") public ApiResponse<RoomView> invite(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id, @Valid @RequestBody InviteRequest req) { return ApiResponse.ok(rooms.invite(me, id, req)); }
