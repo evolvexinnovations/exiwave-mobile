@@ -44,6 +44,12 @@ public class CallController {
         return ApiResponse.ok(calls.iceConfig(me));
     }
 
+    @GetMapping("/livekit/selftest")
+    @Operation(summary = "Call diagnostics: a short-lived token for a private self-test room (Settings → Calls → Run test)")
+    public ApiResponse<LiveKitAccess> livekitSelfTest(@AuthenticationPrincipal AuthenticatedUser me) {
+        return ApiResponse.ok(calls.livekitSelfTest(me));
+    }
+
     @GetMapping("/{callId}/livekit")
     @Operation(summary = "LiveKit room access (url + scoped token) for a participant of this call")
     public ApiResponse<LiveKitAccess> livekit(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID callId) {

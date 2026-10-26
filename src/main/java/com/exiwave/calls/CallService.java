@@ -248,6 +248,13 @@ public class CallService implements AccountDataEraser {
         return mintLiveKit("call-" + c.getId(), me.userId().toString());
     }
 
+    /** Diagnostics: a token for a room only this user can be in (`selftest-<userId>`), 5-minute TTL. */
+    public LiveKitAccess livekitSelfTest(AuthenticatedUser me) {
+        rateLimiter.check("lk:selftest:" + me.userId(), 10, Duration.ofMinutes(10));
+        LiveKitAccess a = mintLiveKit("selftest-" + me.userId(), me.userId().toString());
+        return a;
+    }
+
     /** Mint a LiveKit access token scoped to one room. Used for 1:1 calls and group calls alike. */
     public LiveKitAccess mintLiveKit(String room, String identity) {
         if (!livekitEnabled()) throw new ApiException(ErrorCode.VALIDATION_FAILED, "Calls are not available right now.");
