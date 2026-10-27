@@ -285,6 +285,7 @@ locals {
     { name = "EXIWAVE_SMS_SENDER_ID", value = var.sms_sender_id },
     { name = "EXIWAVE_SMS_ENTITY_ID", value = var.sms_entity_id },
     { name = "EXIWAVE_SMS_TEMPLATE_ID", value = var.sms_template_id },
+    { name = "EXIWAVE_SMS_OTP_TEMPLATE", value = var.sms_otp_template },
     { name = "EXIWAVE_OTP_DEV_CODE", value = var.otp_dev_code },
     { name = "EXIWAVE_OTP_TEST_NUMBERS", value = var.otp_test_numbers },
   ]

@@ -164,6 +164,8 @@ exiwave:
     sender-id: ${EXIWAVE_SMS_SENDER_ID:}       # DLT-registered Sender ID / Header (India), e.g. EXIWVE
     entity-id: ${EXIWAVE_SMS_ENTITY_ID:}       # DLT Principal Entity ID (PEID) — required to deliver to India
     template-id: ${EXIWAVE_SMS_TEMPLATE_ID:}   # DLT Content Template ID for the OTP message — required for India
+    # Exact text of the approved DLT content template, with {#var#} where the code goes. Empty = built-in default.
+    otp-template: ${EXIWAVE_SMS_OTP_TEMPLATE:}
   push:
     provider: ${EXIWAVE_PUSH_PROVIDER:none}  # none | expo
     expo:

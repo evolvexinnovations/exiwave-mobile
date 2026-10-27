@@ -98,6 +98,12 @@ variable "sms_entity_id" {
   description = "DLT Principal Entity ID (PEID). Required to deliver SMS to Indian numbers via SNS."
 }
 
+variable "sms_otp_template" {
+  type        = string
+  default     = ""
+  description = "Exact text of the approved DLT OTP content template, with {#var#} where the code goes. Must match the DLT template character for character. Empty = backend default wording."
+}
+
 variable "sms_template_id" {
   type        = string
   default     = ""
