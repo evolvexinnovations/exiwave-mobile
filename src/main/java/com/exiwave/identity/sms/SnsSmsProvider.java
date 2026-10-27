@@ -29,8 +29,10 @@ public class SnsSmsProvider implements SmsProvider {
     private final String templateId;
     private final String otpTemplate;
 
-    /** DLT variable marker used in content templates; replaced by the code. */
+    /** Default DLT variable marker; any DLT placeholder such as {#number#} or {#alphanumeric#} also works. */
     public static final String VAR = "{#var#}";
+    /** A DLT template variable: {#var#}, {#number#}, {#alphanumeric#}, {#url#}, ... */
+    static final java.util.regex.Pattern DLT_VAR = java.util.regex.Pattern.compile("\\{#[a-zA-Z]+#\\}");
     public static final String DEFAULT_OTP_TEMPLATE = VAR + " is your ExiWave verification code. It expires in 5 minutes.";
 
     public SnsSmsProvider(SnsClient sns, String senderId, String entityId, String templateId) {
@@ -43,13 +45,13 @@ public class SnsSmsProvider implements SmsProvider {
         this.entityId = entityId;
         this.templateId = templateId;
         String t = otpTemplate == null || otpTemplate.isBlank() ? DEFAULT_OTP_TEMPLATE : otpTemplate.strip();
-        if (!t.contains(VAR)) throw new IllegalStateException("exiwave.sms.otp-template must contain " + VAR + " where the code goes");
+        if (!DLT_VAR.matcher(t).find()) throw new IllegalStateException("exiwave.sms.otp-template must contain a DLT variable such as {#number#} where the code goes");
         this.otpTemplate = t;
     }
 
-    /** The exact SMS body: the approved template with the code in the (first) variable slot. */
+    /** The exact SMS body: the approved template with the code in its (first) DLT variable slot. */
     String render(String code) {
-        return otpTemplate.replace(VAR, code);
+        return DLT_VAR.matcher(otpTemplate).replaceFirst(java.util.regex.Matcher.quoteReplacement(code));
     }
 
     @Override

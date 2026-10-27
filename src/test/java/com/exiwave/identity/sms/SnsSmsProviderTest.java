@@ -48,6 +48,23 @@ class SnsSmsProviderTest {
     }
 
     @Test
+    void approvedJioTemplate_withNumberVariable_rendersExactly() {
+        SnsClient sns = mock(SnsClient.class);
+        // The exact approved TrueConnect content (note the two spaces after the variable).
+        String approved = "{#number#}  is your ExiWave verification code. Valid for 5 minutes. Do not share it with anyone. - Evolve X Innovations";
+        var p = new SnsSmsProvider(sns, "EXIWVE", PE, TPL, approved);
+        PublishRequest r = send(p, "+919000000001", "482913", sns);
+        assertThat(r.message()).isEqualTo("482913  is your ExiWave verification code. Valid for 5 minutes. Do not share it with anyone. - Evolve X Innovations");
+    }
+
+    @Test
+    void codeWithDollarSign_isInsertedLiterally() {
+        SnsClient sns = mock(SnsClient.class);
+        var p = new SnsSmsProvider(sns, "", null, null, "Code {#alphanumeric#} ok");
+        assertThat(send(p, "+15550000000", "$1a", sns).message()).isEqualTo("Code $1a ok");
+    }
+
+    @Test
     void templateWithoutVariable_failsFastAtStartup() {
         assertThatThrownBy(() -> new SnsSmsProvider(mock(SnsClient.class), "EXIWVE", PE, TPL, "Your code is 123"))
                 .isInstanceOf(IllegalStateException.class);
