@@ -37,12 +37,9 @@ public record ExiWaveProperties(
         /** WhatsApp-style: one active phone + one active linked (web) device per account. */
         public record SingleDevice(boolean enabled) {}
     }
-    public record Sms(String provider, String senderId, String entityId, String templateId, String otpTemplate) {
-        /** Back-compat constructor (no custom OTP text: the provider's default wording is used). */
-        public Sms(String provider, String senderId, String entityId, String templateId) {
-            this(provider, senderId, entityId, templateId, null);
-        }
-    }
+    // Keep exactly ONE constructor: Spring Boot binds records through their sole (canonical) constructor;
+    // adding an overload makes the whole `exiwave.sms` block bind as null and the app fails to start.
+    public record Sms(String provider, String senderId, String entityId, String templateId, String otpTemplate) {}
     public record Push(String provider, Expo expo, int maxAttempts, int batchSize) {
         public record Expo(String url, String accessToken) {}
     }
