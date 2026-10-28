@@ -79,6 +79,17 @@ public class GroupController {
         return ApiResponse.ok();
     }
 
+    @GetMapping("/{groupId}/settings")
+    public ApiResponse<GroupSettingsView> settings(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID groupId) {
+        return ApiResponse.ok(groups.settings(me, groupId));
+    }
+
+    @PatchMapping("/{groupId}/settings")
+    public ApiResponse<GroupSettingsView> updateSettings(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID groupId,
+                                                         @Valid @RequestBody UpdateGroupSettings req) {
+        return ApiResponse.ok(groups.updateSettings(me, groupId, req));
+    }
+
     @GetMapping("/{groupId}/members")
     public ApiResponse<List<MemberView>> members(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID groupId) {
         return ApiResponse.ok(groups.listMembers(me, groupId));

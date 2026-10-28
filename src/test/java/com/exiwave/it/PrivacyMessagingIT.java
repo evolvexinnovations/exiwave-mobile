@@ -105,6 +105,12 @@ class PrivacyMessagingIT extends AbstractIT {
                 .andExpect(status(400)).andReturn());
     }
 
+    private static java.util.List<JsonNode> userEnvelopes(JsonNode envelopes) {
+        java.util.List<JsonNode> out = new java.util.ArrayList<>();
+        envelopes.forEach(e -> { if (!"group-event".equals(e.get("contentType").asText()) && !"receipt".equals(e.get("contentType").asText())) out.add(e); });
+        return out;
+    }
+
     @Test
     void groupMembershipDoesNotBypassBlocks() throws Exception {
         Session a = signUp();
@@ -122,8 +128,9 @@ class PrivacyMessagingIT extends AbstractIT {
         putJson("/api/v1/contacts/blocks/" + a.userId(), c, Map.of()).andExpect(status(200));   // C blocks A
         JsonNode sent = data(postJson("/api/v1/messages/group", a, Map.of("groupId", groupId, "clientMessageId", "g1", "contentType", "text", "ciphertext", CT)).andExpect(status(200)).andReturn());
         assertThat(sent.get("queuedDevices").asInt()).isEqualTo(1);   // only B
-        assertThat(data(getAs("/api/v1/messages/sync", b).andReturn()).get("envelopes")).hasSize(1);
-        assertThat(data(getAs("/api/v1/messages/sync", c).andReturn()).get("envelopes")).isEmpty();
+        // Count real messages only: members also (correctly) receive queued "group-event" system envelopes.
+        assertThat(userEnvelopes(data(getAs("/api/v1/messages/sync", b).andReturn()).get("envelopes"))).hasSize(1);
+        assertThat(userEnvelopes(data(getAs("/api/v1/messages/sync", c).andReturn()).get("envelopes"))).isEmpty();
         // non-member cannot post
         Session d = signUp();
         postJson("/api/v1/messages/group", d, Map.of("groupId", groupId, "clientMessageId", "g2", "contentType", "text", "ciphertext", CT)).andExpect(status(403));

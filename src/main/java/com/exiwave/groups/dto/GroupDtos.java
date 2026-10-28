@@ -29,4 +29,23 @@ public final class GroupDtos {
     public record InviteView(UUID id, UUID groupId, String groupName, UUID inviterId, String state, Instant createdAt, Instant expiresAt) {}
 
     public record SetRole(@NotNull GroupMember.Role role) {}
+
+    /** Who may do something in a group. Only values the backend can enforce are offered. */
+    public enum Audience { ALL_MEMBERS, ADMINS_ONLY }
+
+    /**
+     * Group settings as seen by a member. {@code canEdit} tells the client whether to render editable
+     * controls (owner/admin) or a read-only summary. Fixed policies are reported so the UI can show them.
+     */
+    public record GroupSettingsView(UUID groupId,
+                                    boolean showReadReceipts, boolean trackReadReceipts, boolean showReadTimestamps, boolean showDeliveryInfo,
+                                    boolean showTypingIndicators, boolean showRecordingIndicators,
+                                    Audience whoCanSendMessages, Audience whoCanAddMembers, Audience whoCanEditGroupInfo,
+                                    String lastSeenPolicy, String onlineStatusPolicy,
+                                    boolean canEdit, UUID updatedBy, Instant updatedAt) {}
+
+    /** Partial update; null = unchanged. Admin-only (validated on the server). */
+    public record UpdateGroupSettings(Boolean showReadReceipts, Boolean trackReadReceipts, Boolean showReadTimestamps, Boolean showDeliveryInfo,
+                                      Boolean showTypingIndicators, Boolean showRecordingIndicators,
+                                      Audience whoCanSendMessages, Audience whoCanAddMembers) {}
 }

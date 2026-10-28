@@ -26,8 +26,11 @@ public class AuditService {
     public void record(UUID actorUserId, UUID actorDeviceId, String action, String targetType, String targetId,
                        String outcome, String metadata) {
         try {
-            repo.save(new AuditEvent(actorUserId, actorDeviceId, action, targetType, targetId, outcome,
-                    MDC.get("requestId"), metadata == null ? null : truncate(metadata), clock.instant()));
+            // Fit every value to its column (64/64/64/16/64/1024) and flush INSIDE the try: before, an
+            // over-long target id ("groupId:userId" = 73 chars) failed at commit, after this catch, and
+            // took the whole request down with a 409.
+            repo.saveAndFlush(new AuditEvent(actorUserId, actorDeviceId, cut(action, 64), cut(targetType, 64), cut(targetId, 64), cut(outcome, 16),
+                    cut(MDC.get("requestId"), 64), metadata == null ? null : truncate(metadata), clock.instant()));
         } catch (RuntimeException e) {
             // Auditing must not take the request down, but its failure is itself notable.
             log.error("audit-write-failed action={} outcome={}", action, outcome, e);
@@ -35,12 +38,22 @@ public class AuditService {
         log.info("audit action={} outcome={} actor={} target={}:{}", action, outcome, actorUserId, targetType, targetId);
     }
 
+    // REQUIRES_NEW here too: success()/denied() call record() on `this`, which bypasses the proxy, so the
+    // annotation on record() alone never applied (audit rows were lost inside read-only transactions).
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void success(UUID actor, UUID device, String action, String targetType, String targetId) {
         record(actor, device, action, targetType, targetId, "SUCCESS", null);
     }
 
+    // REQUIRES_NEW here too: success()/denied() call record() on `this`, which bypasses the proxy, so the
+    // annotation on record() alone never applied (audit rows were lost inside read-only transactions).
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void denied(UUID actor, UUID device, String action, String targetType, String targetId, String reason) {
         record(actor, device, action, targetType, targetId, "DENIED", reason);
+    }
+
+    static String cut(String s, int max) {
+        return s == null || s.length() <= max ? s : s.substring(0, max);
     }
 
     private static String truncate(String s) {

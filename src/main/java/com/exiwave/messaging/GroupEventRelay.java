@@ -2,6 +2,8 @@ package com.exiwave.messaging;
 
 import com.exiwave.common.events.DomainEvents;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 
@@ -18,7 +20,10 @@ public class GroupEventRelay {
         this.messaging = messaging;
     }
 
+    // AFTER_COMMIT runs when the business transaction is already committed; without a NEW transaction the
+    // queued "group-event" envelopes were never committed, so offline devices missed membership/settings changes.
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void on(DomainEvents.GroupEvent e) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("groupId", e.groupId().toString());

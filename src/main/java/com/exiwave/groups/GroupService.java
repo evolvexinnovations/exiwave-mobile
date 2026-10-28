@@ -112,6 +112,54 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
         events.publishEvent(new DomainEvents.GroupEvent(groupId, "group.deleted", me.userId(), null, ids));
     }
 
+    // ------------------------------------------------------------------ settings
+
+    /** Any member may read the settings (so the UI can explain them); only admins get {@code canEdit}. */
+    @Transactional(readOnly = true)
+    public GroupSettingsView settings(AuthenticatedUser me, UUID groupId) {
+        GroupChat g = active(groupId);
+        GroupMember m = requireMember(groupId, me.userId());
+        return settingsView(g, m.isAdmin());
+    }
+
+    /**
+     * Admin-only, validated on the server (role is looked up here, never taken from the client).
+     * Turning "show who read" on implies collecting reads; turning tracking off also stops showing them,
+     * so the stored pair can never say "show" while "track" is off.
+     */
+    @Transactional
+    public GroupSettingsView updateSettings(AuthenticatedUser me, UUID groupId, UpdateGroupSettings req) {
+        GroupChat g = active(groupId);
+        requireAdmin(groupId, me.userId());
+        rateLimiter.check("group:settings:" + me.userId(), 60, Duration.ofHours(1));
+        Boolean show = req.showReadReceipts();
+        Boolean track = req.trackReadReceipts();
+        if (Boolean.TRUE.equals(show) && track == null && !g.isTrackReadReceipts()) track = true;
+        if (Boolean.FALSE.equals(track) && show == null && g.isShowReadReceipts()) show = false;
+        if (Boolean.TRUE.equals(show) && Boolean.FALSE.equals(track)) throw ApiException.badRequest("Showing who read a message needs read receipt tracking on.");
+        Boolean timestamps = req.showReadTimestamps();
+        List<String> changed = g.applySettings(show, track, timestamps, req.showDeliveryInfo(), req.showTypingIndicators(), req.showRecordingIndicators(),
+                req.whoCanSendMessages() == null ? null : req.whoCanSendMessages() == Audience.ADMINS_ONLY,
+                req.whoCanAddMembers() == null ? null : req.whoCanAddMembers() == Audience.ADMINS_ONLY,
+                me.userId(), clock.instant());
+        if (!changed.isEmpty()) {
+            groups.save(g);
+            audit.record(me.userId(), me.deviceId(), "GROUP_SETTINGS_UPDATED", "group", groupId.toString(), "SUCCESS", "changed=" + String.join(",", changed));
+            emit(groupId, "group.settings-updated", me.userId(), null);
+        }
+        return settingsView(g, true);
+    }
+
+    private GroupSettingsView settingsView(GroupChat g, boolean canEdit) {
+        return new GroupSettingsView(g.getId(), g.isShowReadReceipts(), g.isTrackReadReceipts(), g.isShowReadTimestamps(), g.isShowDeliveryInfo(),
+                g.isShowTyping(), g.isShowRecording(),
+                g.isOnlyAdminsPost() ? Audience.ADMINS_ONLY : Audience.ALL_MEMBERS,
+                g.isOnlyAdminsInvite() ? Audience.ADMINS_ONLY : Audience.ALL_MEMBERS,
+                Audience.ADMINS_ONLY,
+                "PERSONAL", "PERSONAL",
+                canEdit, g.getSettingsUpdatedBy(), g.getSettingsUpdatedAt());
+    }
+
     // ------------------------------------------------------------------ membership
 
     @Transactional(readOnly = true)
@@ -258,6 +306,15 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
         GroupChat g = groups.findById(groupId).orElse(null);
         if (g == null || g.isDeleted()) return false;
         return members.findByGroupIdAndUserId(groupId, userId).map(m -> !g.isOnlyAdminsPost() || m.isAdmin()).orElse(false);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public GroupPrivacy privacy(UUID groupId) {
+        GroupChat g = groups.findById(groupId).orElse(null);
+        if (g == null || g.isDeleted()) return GroupPrivacy.CLOSED;
+        boolean report = g.readReceiptsReported();
+        return new GroupPrivacy(g.isTrackReadReceipts(), report, report && g.isShowReadTimestamps(), g.isShowDeliveryInfo(), g.isShowTyping(), g.isShowRecording());
     }
 
     // ------------------------------------------------------------------ helpers

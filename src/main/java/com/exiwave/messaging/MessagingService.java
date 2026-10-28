@@ -220,7 +220,16 @@ public class MessagingService implements AccountDataEraser {
             if (od.isEmpty()) continue;
             MessageDelivery d = od.get();
             DeliveryState before = d.getState();
-            if (d.advance(a.state(), now)) {
+            DeliveryState target = a.state();
+            // Group read-receipt tracking off: READ is not collected at all for that group's messages
+            // (recorded as PERSISTED so the queue still drains), so nothing can leak later.
+            if (target == DeliveryState.READ) {
+                MessageEnvelope ge = envelopes.findById(d.getEnvelopeId()).orElse(null);
+                if (ge != null && GROUP.equals(ge.getConversationType()) && ge.getGroupId() != null && !groups.privacy(ge.getGroupId()).collectReads()) {
+                    target = DeliveryState.PERSISTED;
+                }
+            }
+            if (d.advance(target, now)) {
                 deliveries.save(d);
                 applied++;
                 touched.add(d.getEnvelopeId());
@@ -238,24 +247,49 @@ public class MessagingService implements AccountDataEraser {
         return new AckResponse(applied);
     }
 
-    /** Receipts to the sender's devices: DELIVERED / PERSISTED on the first device, READ if the reader allows. */
+    /**
+     * Receipts to the sender's devices: DELIVERED / PERSISTED on the first device, READ if allowed.
+     * Direct chats: the reader's personal read-receipt setting decides. Groups additionally apply the
+     * group policy (see {@link #receiptFor}); nothing is sent when the policy hides it.
+     */
     private void notifySender(MessageDelivery d, DeliveryState before, Instant now) {
         MessageEnvelope env = envelopes.findById(d.getEnvelopeId()).orElse(null);
         if (env == null || SYSTEM_CONTENT_TYPES.contains(env.getContentType())) return;
         if (env.getSenderId().equals(d.getRecipientUserId())) return; // the sender's own device syncing
-        DeliveryState state = d.getState();
-        if (state == DeliveryState.READ && !policies.snapshot(d.getRecipientUserId()).readReceiptsEnabled()) {
+        boolean group = GROUP.equals(env.getConversationType()) && env.getGroupId() != null;
+        GroupMembershipQuery.GroupPrivacy gp = group ? groups.privacy(env.getGroupId()) : null;
+        Map<String, Object> payload = receiptFor(env, d.getRecipientUserId(), d.getState(), before, now,
+                policies.snapshot(d.getRecipientUserId()).readReceiptsEnabled(), gp);
+        if (payload != null) sendSystem(env.getSenderId(), RECEIPT, payload, "message.receipt");
+    }
+
+    /**
+     * The receipt the sender may see for one recipient transition, or null when nothing may be sent.
+     * Pure decision (package-private for tests):
+     * <ul>
+     *   <li>READ is downgraded to PERSISTED when the reader's personal receipts are off, or (groups) when
+     *       the group does not report reads; a downgrade that changes nothing sends nothing.</li>
+     *   <li>Groups with delivery information off send no per-recipient DELIVERED/PERSISTED receipts.</li>
+     *   <li>Group READ receipts carry {@code at} only if the group shows read timestamps.</li>
+     * </ul>
+     */
+    static Map<String, Object> receiptFor(MessageEnvelope env, UUID recipientId, DeliveryState state, DeliveryState before, Instant now,
+                                          boolean readerAllowsReceipts, GroupMembershipQuery.GroupPrivacy group) {
+        boolean isGroup = group != null;
+        if (state == DeliveryState.READ && (!readerAllowsReceipts || (isGroup && !group.reportReads()))) {
             state = DeliveryState.PERSISTED;
-            if (before == DeliveryState.PERSISTED) return;
+            if (before == DeliveryState.PERSISTED) return null;
         }
-        if (state == DeliveryState.DELIVERED && before != DeliveryState.QUEUED) return;
+        if (state == DeliveryState.DELIVERED && before != DeliveryState.QUEUED) return null;
+        if (isGroup && state != DeliveryState.READ && !group.deliveryInfo()) return null;
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("envelopeId", env.getId().toString());
         payload.put("clientMessageId", env.getClientMessageId());
-        payload.put("recipientId", d.getRecipientUserId().toString());
+        payload.put("recipientId", recipientId.toString());
         payload.put("state", state.name());
-        payload.put("at", now.toString());
-        sendSystem(env.getSenderId(), RECEIPT, payload, "message.receipt");
+        boolean timestamp = !isGroup || state != DeliveryState.READ || group.readTimestamps();
+        if (timestamp) payload.put("at", now.toString());
+        return payload;
     }
 
     // ------------------------------------------------------------------ keys

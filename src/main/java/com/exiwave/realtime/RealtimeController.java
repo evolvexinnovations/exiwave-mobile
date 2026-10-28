@@ -18,10 +18,18 @@ import java.security.Principal;
 public class RealtimeController {
     private final RealtimeRouter router;
     private final MessagingService messaging;
+    private final TypingService typing;
 
-    public RealtimeController(RealtimeRouter router, MessagingService messaging) {
+    public RealtimeController(RealtimeRouter router, MessagingService messaging, TypingService typing) {
         this.router = router;
         this.messaging = messaging;
+        this.typing = typing;
+    }
+
+    /** Ephemeral typing / recording indicator; all policy checks happen in {@link TypingService}. */
+    @MessageMapping("/typing")
+    public void typing(@Payload @Valid TypingService.TypingRequest req, Principal principal) {
+        typing.relay(user(principal), req);
     }
 
     @MessageMapping("/presence/ping")

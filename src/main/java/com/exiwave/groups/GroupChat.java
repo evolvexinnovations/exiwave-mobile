@@ -28,6 +28,23 @@ public class GroupChat {
     private Instant deletedAt;
     @Column(name = "avatar_updated_at")
     private Instant avatarUpdatedAt;
+    // ---- privacy / activity settings (defaults: see GroupSettingsDefaults) ----
+    @Column(name = "show_read_receipts", nullable = false)
+    private boolean showReadReceipts = GroupSettingsDefaults.SHOW_READ_RECEIPTS;
+    @Column(name = "track_read_receipts", nullable = false)
+    private boolean trackReadReceipts = GroupSettingsDefaults.TRACK_READ_RECEIPTS;
+    @Column(name = "show_read_timestamps", nullable = false)
+    private boolean showReadTimestamps = GroupSettingsDefaults.SHOW_READ_TIMESTAMPS;
+    @Column(name = "show_delivery_info", nullable = false)
+    private boolean showDeliveryInfo = GroupSettingsDefaults.SHOW_DELIVERY_INFO;
+    @Column(name = "show_typing", nullable = false)
+    private boolean showTyping = GroupSettingsDefaults.SHOW_TYPING;
+    @Column(name = "show_recording", nullable = false)
+    private boolean showRecording = GroupSettingsDefaults.SHOW_RECORDING;
+    @Column(name = "settings_updated_by")
+    private UUID settingsUpdatedBy;
+    @Column(name = "settings_updated_at")
+    private Instant settingsUpdatedAt;
     @Version
     private long version;
 
@@ -40,6 +57,8 @@ public class GroupChat {
         this.createdBy = createdBy;
         this.createdAt = now;
         this.updatedAt = now;
+        this.onlyAdminsPost = GroupSettingsDefaults.ONLY_ADMINS_POST;
+        this.onlyAdminsInvite = GroupSettingsDefaults.ONLY_ADMINS_ADD;
     }
 
     public UUID getId() { return id; }
@@ -54,6 +73,38 @@ public class GroupChat {
     public Instant getAvatarUpdatedAt() { return avatarUpdatedAt; }
     public long getVersion() { return version; }
     public boolean isDeleted() { return deletedAt != null; }
+    public boolean isShowReadReceipts() { return showReadReceipts; }
+    public boolean isTrackReadReceipts() { return trackReadReceipts; }
+    public boolean isShowReadTimestamps() { return showReadTimestamps; }
+    public boolean isShowDeliveryInfo() { return showDeliveryInfo; }
+    public boolean isShowTyping() { return showTyping; }
+    public boolean isShowRecording() { return showRecording; }
+    public UUID getSettingsUpdatedBy() { return settingsUpdatedBy; }
+    public Instant getSettingsUpdatedAt() { return settingsUpdatedAt; }
+
+    /** Apply a partial settings change (nulls = unchanged). Returns the names of the settings that changed. */
+    public java.util.List<String> applySettings(Boolean showReadReceipts, Boolean trackReadReceipts, Boolean showReadTimestamps,
+                                                Boolean showDeliveryInfo, Boolean showTyping, Boolean showRecording,
+                                                Boolean onlyAdminsPost, Boolean onlyAdminsAdd, UUID by, Instant now) {
+        java.util.List<String> changed = new java.util.ArrayList<>();
+        if (showReadReceipts != null && showReadReceipts != this.showReadReceipts) { this.showReadReceipts = showReadReceipts; changed.add("showReadReceipts"); }
+        if (trackReadReceipts != null && trackReadReceipts != this.trackReadReceipts) { this.trackReadReceipts = trackReadReceipts; changed.add("trackReadReceipts"); }
+        if (showReadTimestamps != null && showReadTimestamps != this.showReadTimestamps) { this.showReadTimestamps = showReadTimestamps; changed.add("showReadTimestamps"); }
+        if (showDeliveryInfo != null && showDeliveryInfo != this.showDeliveryInfo) { this.showDeliveryInfo = showDeliveryInfo; changed.add("showDeliveryInfo"); }
+        if (showTyping != null && showTyping != this.showTyping) { this.showTyping = showTyping; changed.add("showTyping"); }
+        if (showRecording != null && showRecording != this.showRecording) { this.showRecording = showRecording; changed.add("showRecording"); }
+        if (onlyAdminsPost != null && onlyAdminsPost != this.onlyAdminsPost) { this.onlyAdminsPost = onlyAdminsPost; changed.add("onlyAdminsPost"); }
+        if (onlyAdminsAdd != null && onlyAdminsAdd != this.onlyAdminsInvite) { this.onlyAdminsInvite = onlyAdminsAdd; changed.add("onlyAdminsAdd"); }
+        if (!changed.isEmpty()) { this.settingsUpdatedBy = by; this.settingsUpdatedAt = now; this.updatedAt = now; }
+        return changed;
+    }
+
+    /**
+     * Effective receipt rules for this group (single source of truth, used by messaging):
+     * READ receipts are only collected when tracking is on, and only reported to the sender when
+     * they are also shown. Timestamps are an additional opt-in on top of shown receipts.
+     */
+    public boolean readReceiptsReported() { return trackReadReceipts && showReadReceipts; }
 
     public void markAvatar(Instant now) { this.avatarUpdatedAt = now; this.updatedAt = now; }
     public void clearAvatar(Instant now) { this.avatarUpdatedAt = null; this.updatedAt = now; }
