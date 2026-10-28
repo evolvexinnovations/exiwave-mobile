@@ -35,6 +35,12 @@ public class CallSession {
     private Instant connectedAt;
     @Column(name = "ended_at")
     private Instant endedAt;
+    @Column(name = "alerted_at")
+    private Instant alertedAt;
+    @Column(name = "caller_captions_consent", nullable = false)
+    private boolean callerCaptionsConsent;
+    @Column(name = "callee_captions_consent", nullable = false)
+    private boolean calleeCaptionsConsent;
     @Version
     private long version;
 
@@ -62,6 +68,21 @@ public class CallSession {
     public Instant getAcceptedAt() { return acceptedAt; }
     public Instant getConnectedAt() { return connectedAt; }
     public Instant getEndedAt() { return endedAt; }
+
+    public Instant getAlertedAt() { return alertedAt; }
+    /** Whether {@code userId} agreed to have their own speech captioned/translated in this call. */
+    public boolean captionsConsentOf(UUID userId) { return callerId.equals(userId) ? callerCaptionsConsent : calleeId.equals(userId) && calleeCaptionsConsent; }
+
+    /** Remote alerting: first callee device that reports ringing. Returns false when already alerted. */
+    public boolean markAlerted(Instant now) {
+        if (alertedAt != null || state != CallState.RINGING) return false;
+        alertedAt = now.truncatedTo(java.time.temporal.ChronoUnit.MICROS); // same precision as the DB column
+        return true;
+    }
+    public void setCaptionsConsent(UUID userId, boolean share) {
+        if (callerId.equals(userId)) callerCaptionsConsent = share;
+        else if (calleeId.equals(userId)) calleeCaptionsConsent = share;
+    }
 
     public boolean isParticipant(UUID userId) { return callerId.equals(userId) || calleeId.equals(userId); }
     public UUID peerOf(UUID userId) { return callerId.equals(userId) ? calleeId : callerId; }

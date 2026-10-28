@@ -17,9 +17,11 @@ import java.util.UUID;
 @Tag(name = "Calls", description = "WebRTC call signalling (media is peer-to-peer / TURN)")
 public class CallController {
     private final CallService calls;
+    private final com.exiwave.assistant.AssistantService assistant;
 
-    public CallController(CallService calls) {
+    public CallController(CallService calls, com.exiwave.assistant.AssistantService assistant) {
         this.calls = calls;
+        this.assistant = assistant;
     }
 
     @PostMapping
@@ -69,6 +71,32 @@ public class CallController {
     @PostMapping("/{callId}/decline")
     public ApiResponse<CallView> decline(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID callId) {
         return ApiResponse.ok(calls.decline(me, callId));
+    }
+
+    @PostMapping("/{callId}/ringing")
+    @Operation(summary = "Callee device reports it is ringing (drives the caller's ringback)")
+    public ApiResponse<CallView> ringing(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID callId) {
+        return ApiResponse.ok(calls.ringing(me, callId));
+    }
+
+    @PutMapping("/{callId}/captions/consent")
+    @Operation(summary = "Allow or stop captioning/translation of MY speech in this call")
+    public ApiResponse<CallView> captionsConsent(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID callId, @Valid @RequestBody CaptionsConsent req) {
+        return ApiResponse.ok(calls.setCaptionsConsent(me, callId, req.share()));
+    }
+
+    @PostMapping("/{callId}/captions/translate")
+    @Operation(summary = "Translate one finalized caption of the other participant (requires their consent)")
+    public ApiResponse<CaptionTranslateResult> translateCaption(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID callId,
+                                                                @Valid @RequestBody CaptionTranslateRequest req) {
+        return ApiResponse.ok(calls.translateCaption(me, callId, req, r -> assistant.translateText(r.text(), r.to(), r.from())));
+    }
+
+    @PostMapping("/{callId}/quality")
+    @Operation(summary = "Aggregate media statistics for this call leg (metrics only; no content)")
+    public ApiResponse<Void> quality(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID callId, @Valid @RequestBody QualityReport req) {
+        calls.reportQuality(me, callId, req);
+        return ApiResponse.ok();
     }
 
     @PostMapping("/{callId}/connected")

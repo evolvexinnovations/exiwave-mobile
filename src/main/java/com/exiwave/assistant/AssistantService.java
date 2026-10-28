@@ -102,20 +102,30 @@ public class AssistantService implements AccountDataEraser {
 
     /** Live-caption translation during calls: short utterances, target = the listener's app language. */
     public record TranslateRequest(@NotBlank @Size(max = 600) String text, @NotBlank @Size(max = 8) String to, @Size(max = 8) String from) {}
-    public record TranslateResult(String text, String to) {}
+    /** {@code translated=false} means the translation service was unavailable and {@code text} is the original. */
+    public record TranslateResult(String text, String to, boolean translated) {}
 
     private static final Map<String, String> LANG_NAMES = Map.of("en", "English", "te", "Telugu", "ta", "Tamil", "hi", "Hindi",
             "kn", "Kannada", "ml", "Malayalam", "mr", "Marathi", "bn", "Bengali", "gu", "Gujarati", "pa", "Punjabi");
 
+    /** Language codes the translator is prompted for by name (others are passed through as given). */
+    public static java.util.Set<String> translatableLanguages() { return LANG_NAMES.keySet(); }
+
     @Transactional(readOnly = true)
     public TranslateResult translate(AuthenticatedUser me, TranslateRequest req) {
         rateLimiter.check("exi:tr:" + me.userId(), 240, Duration.ofMinutes(1)); // captions fire every few seconds
-        String to = LANG_NAMES.getOrDefault(req.to().toLowerCase(), req.to());
-        String from = req.from() == null ? null : LANG_NAMES.getOrDefault(req.from().toLowerCase(), req.from());
+        Optional<String> out = translateText(req.text(), req.to(), req.from());
+        return new TranslateResult(out.orElse(req.text()), req.to(), out.isPresent());
+    }
+
+    /** One spoken sentence → target language. Empty when the model is unavailable. The text is never logged or stored. */
+    public Optional<String> translateText(String text, String toCode, String fromCode) {
+        String to = LANG_NAMES.getOrDefault(toCode.toLowerCase(), toCode);
+        String from = fromCode == null ? null : LANG_NAMES.getOrDefault(fromCode.toLowerCase(), fromCode);
         String prompt = "Translate the following spoken sentence" + (from == null ? "" : " from " + from) + " into " + to
-                + ". Output ONLY the translation, no quotes, no explanation. Keep names and numbers as they are.\n\n" + req.text();
-        String out = answerer.answer(new AssistantAnswerer.AnswerContext(prompt, null, List.of(), List.of())).orElse(req.text());
-        return new TranslateResult(out.trim(), req.to());
+                + ". Output ONLY the translation, no quotes, no explanation. Keep names and numbers as they are.\n\n" + text;
+        return answerer.answer(new AssistantAnswerer.AnswerContext(prompt, null, List.of(), List.of()))
+                .map(String::trim).filter(x -> !x.isEmpty());
     }
     /**
      * @param actions    what really happened server-side this turn, in order (empty for plain answers)

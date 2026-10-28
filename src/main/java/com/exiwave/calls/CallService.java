@@ -115,6 +115,85 @@ public class CallService implements AccountDataEraser {
         return view(call, me.userId());
     }
 
+    /**
+     * Remote alerting: a callee device reports that it is actually ringing (incoming screen shown /
+     * ringtone started). Only then does the caller's phone switch from "Calling…" to "Ringing" and
+     * play ringback, so the caller never hears ringback for a phone that was never reached.
+     * Idempotent: only the first report notifies the caller.
+     */
+    @Transactional
+    public CallView ringing(AuthenticatedUser me, UUID callId) {
+        CallSession call = live(callId);
+        if (!call.getCalleeId().equals(me.userId())) throw ApiException.forbidden("Not your call.");
+        if (call.markAlerted(clock.instant())) {
+            calls.save(call);
+            metrics.timer("exiwave.calls.alert_time").record(Duration.between(call.getCreatedAt(), call.getAlertedAt()));
+            events.publishEvent(new DomainEvents.RealtimeFrame(call.getCallerId(), call.getCallerDeviceId(), "call.ringing",
+                    Map.of("callId", callId.toString())));
+        }
+        return view(call, me.userId());
+    }
+
+    /** A participant opts in/out of having THEIR OWN speech captioned and translated for the other person. */
+    @Transactional
+    public CallView setCaptionsConsent(AuthenticatedUser me, UUID callId, boolean share) {
+        CallSession call = live(callId);
+        requireParticipantDevice(call, me);
+        call.setCaptionsConsent(me.userId(), share);
+        calls.save(call);
+        audit.record(me.userId(), me.deviceId(), "CALL_CAPTIONS_CONSENT", "call", callId.toString(), "SUCCESS", share ? "share=on" : "share=off");
+        metrics.counter("exiwave.calls.captions.consent", "share", String.valueOf(share)).increment();
+        UUID peer = call.peerOf(me.userId());
+        Map<String, String> data = Map.of("callId", callId.toString(), "userId", me.userId().toString(), "share", String.valueOf(share));
+        UUID peerDevice = peer.equals(call.getCallerId()) ? call.getCallerDeviceId() : call.getCalleeDeviceId();
+        if (peerDevice != null) events.publishEvent(new DomainEvents.RealtimeFrame(peer, peerDevice, "call.captions-consent", data));
+        return view(call, me.userId());
+    }
+
+    /**
+     * Translate a finalized caption of the OTHER participant's speech. Allowed only to a participant
+     * device of a connected call, and only while the speaker has consented to captioning — so nobody
+     * can push someone's words through the translation service without their agreement. The text is
+     * neither stored nor logged; only latency and outcome are measured.
+     */
+    @Transactional(readOnly = true)
+    public CaptionTranslateResult translateCaption(AuthenticatedUser me, UUID callId, CaptionTranslateRequest req,
+                                                   java.util.function.Function<CaptionTranslateRequest, Optional<String>> translator) {
+        rateLimiter.check("call:caption:" + me.deviceId(), 120, Duration.ofMinutes(1));
+        CallSession call = live(callId);
+        requireParticipantDevice(call, me);
+        if (call.getState() != CallState.CONNECTED && call.getState() != CallState.ACCEPTED)
+            throw ApiException.invalidState("Captions are available once the call is connected.");
+        if (!call.captionsConsentOf(call.peerOf(me.userId()))) {
+            metrics.counter("exiwave.calls.captions.translate", "outcome", "no_consent").increment();
+            throw new ApiException(ErrorCode.PERMISSION_DENIED, "The other person has not turned on captions for their speech.");
+        }
+        long t0 = System.nanoTime();
+        Optional<String> out;
+        try { out = translator.apply(req); } catch (RuntimeException e) { out = Optional.empty(); }
+        metrics.timer("exiwave.calls.captions.translate_latency").record(Duration.ofNanos(System.nanoTime() - t0));
+        metrics.counter("exiwave.calls.captions.translate", "outcome", out.isPresent() ? "ok" : "unavailable").increment();
+        return new CaptionTranslateResult(out.orElse(req.text()), req.to(), out.isPresent());
+    }
+
+    /** Aggregate media quality for one call leg (no content). Recorded as metrics only. */
+    @Transactional(readOnly = true)
+    public void reportQuality(AuthenticatedUser me, UUID callId, QualityReport r) {
+        rateLimiter.check("call:quality:" + me.deviceId(), 20, Duration.ofMinutes(10));
+        CallSession call = calls.findById(callId).orElseThrow(() -> ApiException.notFound("Call"));
+        if (!call.isParticipant(me.userId())) throw ApiException.notFound("Call");
+        String transport = r.transport() == null ? "unknown" : r.transport();
+        String cand = r.candidateType() == null ? "unknown" : r.candidateType();
+        String codec = r.codec() == null ? "unknown" : r.codec();
+        metrics.counter("exiwave.calls.quality.reports", "transport", transport, "candidate", cand, "codec", codec).increment();
+        if (r.rttMs() != null) metrics.summary("exiwave.calls.quality.rtt_ms", "transport", transport).record(r.rttMs());
+        if (r.jitterMs() != null) metrics.summary("exiwave.calls.quality.jitter_ms", "transport", transport).record(r.jitterMs());
+        if (r.packetLossPct() != null) metrics.summary("exiwave.calls.quality.loss_pct", "transport", transport).record(r.packetLossPct());
+        if (r.bitrateKbps() != null) metrics.summary("exiwave.calls.quality.bitrate_kbps", "transport", transport).record(r.bitrateKbps());
+        if (r.reconnects() != null && r.reconnects() > 0) metrics.counter("exiwave.calls.quality.reconnects", "transport", transport).increment(r.reconnects());
+        if (r.setupMs() != null) metrics.timer("exiwave.calls.quality.client_setup", "transport", transport).record(Duration.ofMillis(r.setupMs()));
+    }
+
     @Transactional
     public CallView connected(AuthenticatedUser me, UUID callId) {
         CallSession call = live(callId);
@@ -324,7 +403,8 @@ public class CallService implements AccountDataEraser {
 
     private static CallView view(CallSession c, UUID viewer) {
         return new CallView(c.getId(), c.getCallerId(), c.getCalleeId(), c.getMedia(), c.isScreenShare(), c.getState(), c.getEndReason(),
-                c.getCreatedAt(), c.getAcceptedAt(), c.getConnectedAt(), c.getEndedAt(), c.getCallerId().equals(viewer));
+                c.getCreatedAt(), c.getAcceptedAt(), c.getConnectedAt(), c.getEndedAt(), c.getCallerId().equals(viewer),
+                c.getAlertedAt(), c.captionsConsentOf(viewer), c.isParticipant(viewer) && c.captionsConsentOf(c.peerOf(viewer)));
     }
 
     @Override

@@ -17,7 +17,30 @@ public final class CallDtos {
 
     public record CallView(UUID id, UUID callerId, UUID calleeId, String media, boolean screenShare, CallState state,
                            String endReason, Instant createdAt, Instant acceptedAt, Instant connectedAt, Instant endedAt,
-                           boolean outgoing) {}
+                           boolean outgoing, Instant alertedAt, boolean myCaptionsConsent, boolean peerCaptionsConsent) {}
+
+    /** A participant's own consent to have their speech captioned / translated during this call. */
+    public record CaptionsConsent(@NotNull Boolean share) {}
+
+    /** Translate one finalized caption segment of the OTHER participant's speech. Text is never stored or logged. */
+    public record CaptionTranslateRequest(@NotBlank @Size(max = 600) String text, @NotBlank @Pattern(regexp = "[a-z]{2,3}") String to,
+                                          @Pattern(regexp = "[a-z]{2,3}") String from) {}
+    /** {@code translated=false}: the translation service was unavailable and {@code text} is the original. */
+    public record CaptionTranslateResult(String text, String to, boolean translated) {}
+
+    /**
+     * Aggregate media statistics a participant measured for this call (no audio, no content).
+     * Unknown values are null. Only whitelisted enumerations are accepted so metric tags stay bounded.
+     */
+    public record QualityReport(@Pattern(regexp = "livekit|p2p") String transport,
+                                @Pattern(regexp = "opus|pcmu|pcma|g722|other") String codec,
+                                @Pattern(regexp = "host|srflx|prflx|relay|unknown") String candidateType,
+                                @jakarta.validation.constraints.PositiveOrZero @jakarta.validation.constraints.Max(60_000) Double rttMs,
+                                @jakarta.validation.constraints.PositiveOrZero @jakarta.validation.constraints.Max(10_000) Double jitterMs,
+                                @jakarta.validation.constraints.PositiveOrZero @jakarta.validation.constraints.Max(100) Double packetLossPct,
+                                @jakarta.validation.constraints.PositiveOrZero @jakarta.validation.constraints.Max(10_000) Double bitrateKbps,
+                                @jakarta.validation.constraints.PositiveOrZero @jakarta.validation.constraints.Max(1_000) Integer reconnects,
+                                @jakarta.validation.constraints.PositiveOrZero @jakarta.validation.constraints.Max(600_000) Long setupMs) {}
 
     /** Opaque signalling payload (SDP offer/answer, ICE candidate, screen-share toggle); relayed, never parsed. */
     public record Signal(@NotBlank @Pattern(regexp = "offer|answer|ice-candidate|screen-share|renegotiate|mute") String kind,
