@@ -1,17 +1,17 @@
-# ExiWave Web (chat client + Connect / Admin Console) at https://www.exiwave.org
+# Public ExiWave website (marketing / product pages) at https://www.exiwave.org (+ exiwave.org → www).
+# The web APP (chat companion, device linking, Connect / Admin Console) is separate: see app.tf
+# (https://web.exiwave.org).
 #
 #   Browser ──► CloudFront (TLS, HTTP/2+3, security headers, apex→www redirect)
 #                  └──► S3 (private bucket, read only through Origin Access Control)
 #
 # Enabled when var.web_domain is set AND Terraform manages DNS (var.domain_name, Route 53 zone).
-# The SPA uses hash routes (#/admin, #/connect/...), so no server rewrites are needed; 403/404 still
-# fall back to index.html for safety. Deploys: `aws s3 sync dist/ s3://<bucket>` + invalidation
-# (see exiwave-web/scripts/deploy-prod.ps1 and .github/workflows/deploy.yml).
+# Deploy: exiwave-web/scripts/deploy-site.ps1 (uploads exiwave-web/site/).
 
 variable "web_domain" {
   type        = string
   default     = ""
-  description = "Host name of the web app, e.g. \"www.exiwave.org\". Empty = no web hosting resources."
+  description = "Host name of the public website, e.g. \"www.exiwave.org\". Empty = no website resources."
 }
 
 variable "web_redirect_apex" {
@@ -203,7 +203,7 @@ resource "aws_cloudfront_response_headers_policy" "web" {
         "font-src 'self' data:",
         "img-src 'self' data: blob:",
         "media-src 'self' blob:",
-        "connect-src 'self' https://${local.web_api_origin} wss://${local.web_api_origin}",
+        "connect-src 'self'", # static website: no API calls
         "worker-src 'self' blob:",
         "frame-ancestors 'none'",
         "base-uri 'self'",
@@ -226,7 +226,7 @@ resource "aws_cloudfront_distribution" "web" {
   enabled             = true
   is_ipv6_enabled     = true
   http_version        = "http2and3"
-  comment             = "ExiWave Web (${var.web_domain})"
+  comment             = "ExiWave website (${var.web_domain})"
   default_root_object = "index.html"
   aliases             = local.web_aliases
   price_class         = "PriceClass_200" # includes India / Asia edge locations
@@ -254,7 +254,7 @@ resource "aws_cloudfront_distribution" "web" {
     }
   }
 
-  # SPA fallback (unknown paths and missing objects serve the app shell).
+  # Unknown paths serve the home page.
   custom_error_response {
     error_code            = 403
     response_code         = 200

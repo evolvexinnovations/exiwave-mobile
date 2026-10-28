@@ -21,7 +21,7 @@ provider "aws" {
   }
 }
 
-# CloudFront only accepts ACM certificates from us-east-1 (used by web.tf for www.exiwave.org).
+# CloudFront only accepts ACM certificates from us-east-1 (used by web.tf / app.tf).
 provider "aws" {
   alias  = "us_east_1"
   region = "us-east-1"
