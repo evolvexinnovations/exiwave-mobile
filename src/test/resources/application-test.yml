@@ -1,4 +1,12 @@
 exiwave:
+  connect:
+    secret-key: "dGVzdC1vbmx5LWNvbm5lY3Qta2V5LTMyLWJ5dGVzISE="
+    platform-admin-phones: "+919000000001"
+    allow-private-network: true
+    allow-http: true
+    public-base-url: http://localhost
+    engine:
+      poll-interval: PT0.2S
   security:
     jwt-secret: test-secret-test-secret-test-secret-test-secret-0123456789
     hash-pepper: test-pepper-test-pepper

@@ -38,6 +38,19 @@ public class AuditService {
         log.info("audit action={} outcome={} actor={} target={}:{}", action, outcome, actorUserId, targetType, targetId);
     }
 
+    /** Organization-scoped audit record (ExiWave Connect / Admin Console). */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void recordOrg(UUID orgId, UUID actorUserId, UUID actorDeviceId, String action, String targetType, String targetId,
+                          String outcome, String metadata) {
+        try {
+            repo.saveAndFlush(new AuditEvent(actorUserId, actorDeviceId, cut(action, 64), cut(targetType, 64), cut(targetId, 64), cut(outcome, 16),
+                    cut(MDC.get("requestId"), 64), metadata == null ? null : truncate(metadata), clock.instant()).withOrg(orgId));
+        } catch (RuntimeException e) {
+            log.error("audit-write-failed action={} outcome={}", action, outcome, e);
+        }
+        log.info("audit action={} outcome={} actor={} org={} target={}:{}", action, outcome, actorUserId, orgId, targetType, targetId);
+    }
+
     // REQUIRES_NEW here too: success()/denied() call record() on `this`, which bypasses the proxy, so the
     // annotation on record() alone never applied (audit rows were lost inside read-only transactions).
     @Transactional(propagation = Propagation.REQUIRES_NEW)

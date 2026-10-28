@@ -26,6 +26,7 @@ Privacy-first communication platform backend for the ExiWave Android-first clien
 | `lists` | shopping lists (sharing, idempotent items) and reminders | implemented |
 | `memory` | opt-in personal memory | implemented |
 | `backup` | manifests of client-encrypted backups, restore validation | implemented (no content) |
+| `connect` | **ExiWave Connect + Admin Console**: organizations, RBAC, workflows (versioned), DB-backed execution engine, connectors, services catalog, API keys, webhooks, analytics — see `docs/exiwave/` | implemented |
 | `abuse`, `payments`, `ops` | reports, UPI QR validation (handoff only), retention jobs, internal API | implemented |
 
 See `docs/` for architecture, API contracts, privacy & retention, messaging semantics, calls, security, deployment and capacity.

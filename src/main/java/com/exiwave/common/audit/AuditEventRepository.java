@@ -9,7 +9,7 @@ import org.springframework.data.jpa.repository.Query;
 import java.time.Instant;
 import java.util.UUID;
 
-public interface AuditEventRepository extends JpaRepository<AuditEvent, UUID> {
+public interface AuditEventRepository extends JpaRepository<AuditEvent, UUID>, org.springframework.data.jpa.repository.JpaSpecificationExecutor<AuditEvent> {
     Page<AuditEvent> findByActorUserIdOrderByOccurredAtDesc(UUID actorUserId, Pageable pageable);
 
     @Modifying

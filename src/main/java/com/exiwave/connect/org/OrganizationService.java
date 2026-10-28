@@ -1,0 +1,151 @@
+package com.exiwave.connect.org;
+
+import com.exiwave.common.api.PageResponse;
+import com.exiwave.common.audit.AuditService;
+import com.exiwave.common.error.ApiException;
+import com.exiwave.common.security.AuthenticatedUser;
+import com.exiwave.connect.access.ConnectAccess;
+import com.exiwave.connect.access.OrgContext;
+import com.exiwave.connect.access.Permission;
+import com.exiwave.connect.domain.ConnectEnums.*;
+import com.exiwave.connect.domain.ConnectRepositories;
+import com.exiwave.connect.domain.Organization;
+import com.exiwave.connect.support.Json;
+import com.exiwave.connect.web.ConnectDtos.*;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.*;
+
+/** Organization lifecycle (Admin Console) and organization settings (org admins). */
+@Service
+public class OrganizationService {
+    private static final Set<String> SETTING_KEYS = Set.of("timezone", "supportEmail", "supportPhone", "website", "brandColor", "defaultLanguage");
+
+    private final ConnectRepositories.Organizations orgs;
+    private final ConnectRepositories.Members members;
+    private final ConnectRepositories.Workflows workflows;
+    private final ConnectRepositories.Connectors connectors;
+    private final ConnectRepositories.Services services;
+    private final ConnectAccess access;
+    private final MemberService memberService;
+    private final AuditService audit;
+    private final Clock clock;
+
+    public OrganizationService(ConnectRepositories.Organizations orgs, ConnectRepositories.Members members, ConnectRepositories.Workflows workflows,
+                               ConnectRepositories.Connectors connectors, ConnectRepositories.Services services, ConnectAccess access,
+                               MemberService memberService, AuditService audit, Clock clock) {
+        this.orgs = orgs;
+        this.members = members;
+        this.workflows = workflows;
+        this.connectors = connectors;
+        this.services = services;
+        this.access = access;
+        this.memberService = memberService;
+        this.audit = audit;
+        this.clock = clock;
+    }
+
+    /** Platform admins create organizations; optionally inviting the first ORG_ADMIN by phone. */
+    @Transactional
+    public OrgView create(AuthenticatedUser me, CreateOrg req) {
+        access.requirePlatform(me);
+        Instant now = clock.instant();
+        Organization o = orgs.save(new Organization(req.name().trim(), uniqueSlug(req.name()), req.category(),
+                req.description() == null ? "" : req.description().trim(), me.userId(), now));
+        audit.recordOrg(o.getId(), me.userId(), me.deviceId(), "ORG_CREATED", "organization", o.getId().toString(), "SUCCESS", o.getName());
+        if (req.adminPhoneNumber() != null && !req.adminPhoneNumber().isBlank())
+            memberService.inviteAsPlatform(me, o, req.adminPhoneNumber(), OrgRole.ORG_ADMIN);
+        return view(o);
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<OrgView> list(AuthenticatedUser me, String q, OrgStatus status, OrgCategory category, int page, int size) {
+        access.requirePlatform(me);
+        Specification<Organization> spec = (root, cq, cb) -> {
+            List<jakarta.persistence.criteria.Predicate> p = new ArrayList<>();
+            if (q != null && !q.isBlank()) {
+                String like = "%" + q.trim().toLowerCase().replace("%", "") + "%";
+                p.add(cb.or(cb.like(cb.lower(root.get("name")), like), cb.like(cb.lower(root.get("slug")), like)));
+            }
+            if (status != null) p.add(cb.equal(root.get("status"), status));
+            if (category != null) p.add(cb.equal(root.get("category"), category));
+            return cb.and(p.toArray(new jakarta.persistence.criteria.Predicate[0]));
+        };
+        return PageResponse.from(orgs.findAll(spec, PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100), Sort.by(Sort.Direction.DESC, "createdAt"))), this::view);
+    }
+
+    @Transactional(readOnly = true)
+    public OrgView get(AuthenticatedUser me, UUID orgId) {
+        return view(access.require(me, orgId, Permission.ORG_VIEW).org());
+    }
+
+    @Transactional
+    public OrgView update(AuthenticatedUser me, UUID orgId, UpdateOrg req) {
+        OrgContext ctx = access.require(me, orgId, Permission.ORG_MANAGE);
+        Organization o = orgs.findById(ctx.orgId()).orElseThrow(() -> ApiException.notFound("Organization"));
+        Instant now = clock.instant();
+        o.update(req.name() == null ? null : req.name().trim(), req.category(), req.description(), now);
+        if (req.settings() != null) o.setSettings(Json.write(cleanSettings(req.settings()), 4000, "Settings"), now);
+        orgs.save(o);
+        audit.recordOrg(orgId, me.userId(), me.deviceId(), "ORG_UPDATED", "organization", orgId.toString(), "SUCCESS",
+                req.settings() != null ? "settings:" + String.join(",", req.settings().keySet()) : null);
+        return view(o);
+    }
+
+    @Transactional
+    public OrgView setStatus(AuthenticatedUser me, UUID orgId, OrgStatusChange req) {
+        access.requirePlatform(me);
+        Organization o = orgs.findById(orgId).orElseThrow(() -> ApiException.notFound("Organization"));
+        if (o.getStatus() == req.status()) return view(o);
+        o.setStatus(req.status(), clock.instant());
+        orgs.save(o);
+        audit.recordOrg(orgId, me.userId(), me.deviceId(), "ORG_STATUS_CHANGED", "organization", orgId.toString(), "SUCCESS",
+                req.status() + (req.reason() == null ? "" : ": " + req.reason()));
+        return view(o);
+    }
+
+    static Map<String, Object> cleanSettings(Map<String, Object> in) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> e : in.entrySet()) {
+            if (!SETTING_KEYS.contains(e.getKey())) throw ApiException.badRequest("Unknown setting: " + e.getKey());
+            String v = e.getValue() == null ? "" : String.valueOf(e.getValue()).trim();
+            if (v.length() > 200) throw ApiException.badRequest("Setting " + e.getKey() + " is too long.");
+            switch (e.getKey()) {
+                case "timezone" -> { if (!v.isEmpty()) { try { ZoneId.of(v); } catch (Exception ex) { throw ApiException.badRequest("Unknown timezone."); } } }
+                case "supportEmail" -> { if (!v.isEmpty() && !v.matches("[^@\\s]+@[^@\\s]+\\.[^@\\s]+")) throw ApiException.badRequest("Support email is not valid."); }
+                case "brandColor" -> { if (!v.isEmpty() && !v.matches("#[0-9a-fA-F]{6}")) throw ApiException.badRequest("Brand colour must look like #4F6BFF."); }
+                case "website" -> { if (!v.isEmpty() && !v.matches("https://[^\\s]+")) throw ApiException.badRequest("Website must start with https://"); }
+                default -> { }
+            }
+            out.put(e.getKey(), v);
+        }
+        return out;
+    }
+
+    public OrgView view(Organization o) {
+        UUID id = o.getId();
+        return new OrgView(id, o.getName(), o.getSlug(), o.getCategory(), o.getStatus(), o.getDescription(), Json.map(o.getSettings()),
+                members.countByOrgIdAndStatus(id, MemberStatus.ACTIVE),
+                workflows.count((r, q, cb) -> cb.and(cb.equal(r.get("orgId"), id), cb.notEqual(r.get("status"), WorkflowStatus.ARCHIVED))),
+                workflows.countByOrgIdAndStatus(id, WorkflowStatus.PUBLISHED),
+                connectors.count((r, q, cb) -> cb.equal(r.get("orgId"), id)),
+                services.count((r, q, cb) -> cb.equal(r.get("orgId"), id)),
+                o.getCreatedAt(), o.getUpdatedAt(), o.getVersion());
+    }
+
+    private String uniqueSlug(String name) {
+        String base = name.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-").replaceAll("(^-|-$)", "");
+        if (base.isEmpty()) base = "org";
+        if (base.length() > 50) base = base.substring(0, 50);
+        String slug = base;
+        for (int i = 2; orgs.existsBySlug(slug); i++) slug = base + "-" + i;
+        return slug;
+    }
+}

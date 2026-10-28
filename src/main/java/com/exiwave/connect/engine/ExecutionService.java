@@ -1,0 +1,262 @@
+package com.exiwave.connect.engine;
+
+import com.exiwave.common.api.PageResponse;
+import com.exiwave.common.audit.AuditService;
+import com.exiwave.common.error.ApiException;
+import com.exiwave.common.error.ErrorCode;
+import com.exiwave.common.security.AuthenticatedUser;
+import com.exiwave.connect.ConnectProperties;
+import com.exiwave.connect.access.ConnectAccess;
+import com.exiwave.connect.access.OrgContext;
+import com.exiwave.connect.access.Permission;
+import com.exiwave.connect.access.UserDirectory;
+import com.exiwave.connect.domain.*;
+import com.exiwave.connect.domain.ConnectEnums.*;
+import com.exiwave.connect.support.Json;
+import com.exiwave.connect.web.ConnectDtos.*;
+import com.exiwave.connect.workflow.WorkflowDefinition;
+import com.exiwave.connect.workflow.WorkflowService;
+import com.exiwave.connect.workflow.WorkflowValidator;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.util.*;
+
+/**
+ * Starting executions (manual, test, API, webhook, schedule, form) and reading/operating on them.
+ * Only published versions run, except explicit test runs (dry-run of the draft, side effects simulated).
+ */
+@Service
+public class ExecutionService {
+    private static final int MAX_INPUT_CHARS = 64_000;
+    private static final List<ExecutionStatus> ACTIVE = List.of(ExecutionStatus.QUEUED, ExecutionStatus.RUNNING);
+
+    private final ConnectRepositories.Executions executions;
+    private final ConnectRepositories.NodeExecutions nodeRuns;
+    private final ConnectRepositories.Workflows workflows;
+    private final ConnectRepositories.Versions versions;
+    private final ConnectRepositories.Organizations orgs;
+    private final ConnectRepositories.Requests requests;
+    private final ConnectAccess access;
+    private final WorkflowService workflowService;
+    private final UserDirectory directory;
+    private final ConnectProperties props;
+    private final AuditService audit;
+    private final Clock clock;
+
+    public ExecutionService(ConnectRepositories.Executions executions, ConnectRepositories.NodeExecutions nodeRuns, ConnectRepositories.Workflows workflows,
+                            ConnectRepositories.Versions versions, ConnectRepositories.Organizations orgs, ConnectRepositories.Requests requests,
+                            ConnectAccess access, WorkflowService workflowService, UserDirectory directory, ConnectProperties props, AuditService audit, Clock clock) {
+        this.executions = executions;
+        this.nodeRuns = nodeRuns;
+        this.workflows = workflows;
+        this.versions = versions;
+        this.orgs = orgs;
+        this.requests = requests;
+        this.access = access;
+        this.workflowService = workflowService;
+        this.directory = directory;
+        this.props = props;
+        this.audit = audit;
+        this.clock = clock;
+    }
+
+    // ---------------------------------------------------------------- starting
+    /** "Run now" from the console: runs the current published version. */
+    @Transactional
+    public ExecutionView run(AuthenticatedUser me, UUID orgId, UUID workflowId, RunRequest req) {
+        OrgContext ctx = access.require(me, orgId, Permission.WORKFLOW_RUN);
+        Workflow w = workflowService.load(ctx, workflowId);
+        WorkflowExecution e = startInternal(w, "TRIGGER_MANUAL", req == null || req.input() == null ? Map.of() : req.input(),
+                req == null ? null : req.idempotencyKey(), me.userId());
+        audit.recordOrg(orgId, me.userId(), me.deviceId(), "WORKFLOW_RUN", "execution", e.getId().toString(), "SUCCESS", null);
+        return view(e, w.getName(), directory.ref(me.userId()));
+    }
+
+    /** Test run of the current draft. Side-effecting steps are simulated; conditions/validation run for real. */
+    @Transactional
+    public ExecutionView test(AuthenticatedUser me, UUID orgId, UUID workflowId, RunRequest req) {
+        OrgContext ctx = access.require(me, orgId, Permission.WORKFLOW_EDIT);
+        Workflow w = workflowService.load(ctx, workflowId);
+        WorkflowDefinition def = WorkflowService.definition(w.getDraftDefinition());
+        WorkflowValidator.Result v = workflowService.validate(ctx.orgId(), def);
+        if (!v.valid()) throw new ApiException(ErrorCode.VALIDATION_FAILED, "Fix the workflow's errors before testing it.");
+        Map<String, Object> input = req != null && req.input() != null ? req.input() : sampleInput(def);
+        backpressure(ctx.orgId());
+        Instant now = clock.instant();
+        WorkflowExecution e = WorkflowExecution.create().setOrgId(ctx.orgId()).setWorkflowId(w.getId()).setVersionNo(w.getCurrentVersionNo())
+                .setTriggerType(def.trigger().type()).setStatus(ExecutionStatus.QUEUED).setTestRun(true)
+                .setInput(Json.write(input, MAX_INPUT_CHARS, "Input")).setDefinition(w.getDraftDefinition()).setTriggeredBy(me.userId()).setCreatedAt(now);
+        executions.save(e);
+        return view(e, w.getName(), directory.ref(me.userId()));
+    }
+
+    /**
+     * Core start used by every trigger. The workflow must be runnable (a published version, not disabled or archived)
+     * and the organization ACTIVE. Duplicate idempotency keys return the existing execution.
+     */
+    @Transactional(noRollbackFor = ApiException.class)
+    public WorkflowExecution startInternal(Workflow w, String trigger, Map<String, Object> input, String idempotencyKey, UUID triggeredBy) {
+        if (w.getCurrentVersionId() == null || !(w.getStatus() == WorkflowStatus.PUBLISHED || w.getStatus() == WorkflowStatus.PENDING_APPROVAL))
+            throw ApiException.invalidState("Only published, enabled workflows can run.");
+        Organization org = orgs.findById(w.getOrgId()).orElseThrow(() -> ApiException.notFound("Organization"));
+        if (org.getStatus() != OrgStatus.ACTIVE) throw ApiException.invalidState("The organization is not active.");
+        String key = idempotencyKey == null || idempotencyKey.isBlank() ? null : idempotencyKey.trim();
+        if (key != null) {
+            Optional<WorkflowExecution> dup = executions.findByWorkflowIdAndIdempotencyKey(w.getId(), key);
+            if (dup.isPresent()) return dup.get();
+        }
+        backpressure(w.getOrgId());
+        WorkflowVersion v = versions.findById(w.getCurrentVersionId()).orElseThrow(() -> ApiException.notFound("Version"));
+        WorkflowExecution e = WorkflowExecution.create().setOrgId(w.getOrgId()).setWorkflowId(w.getId()).setVersionId(v.getId()).setVersionNo(v.getVersionNo())
+                .setTriggerType(trigger).setStatus(ExecutionStatus.QUEUED).setTestRun(false).setIdempotencyKey(key)
+                .setInput(Json.write(input == null ? Map.of() : input, MAX_INPUT_CHARS, "Input")).setTriggeredBy(triggeredBy).setCreatedAt(clock.instant());
+        try {
+            return executions.saveAndFlush(e);
+        } catch (DataIntegrityViolationException race) {
+            return executions.findByWorkflowIdAndIdempotencyKey(w.getId(), key).orElseThrow(() -> race);
+        }
+    }
+
+    private void backpressure(UUID orgId) {
+        if (executions.countByOrgIdAndStatusIn(orgId, ACTIVE) >= props.engine().maxQueued())
+            throw new ApiException(ErrorCode.QUOTA_EXCEEDED, "Too many executions are waiting. Try again shortly.");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> sampleInput(WorkflowDefinition def) {
+        Object s = def.trigger() == null ? null : def.trigger().cfg().get("sampleInput");
+        if (s instanceof Map<?, ?> m) return (Map<String, Object>) m;
+        if (s instanceof String str && !str.isBlank() && Json.any(str) instanceof Map<?, ?> m) return (Map<String, Object>) m;
+        return Map.of();
+    }
+
+    // ---------------------------------------------------------------- operating
+    @Transactional
+    public ExecutionView retry(AuthenticatedUser me, UUID orgId, UUID executionId) {
+        OrgContext ctx = access.require(me, orgId, Permission.EXECUTION_MANAGE);
+        WorkflowExecution old = executions.findByIdAndOrgId(executionId, ctx.orgId()).orElseThrow(() -> ApiException.notFound("Execution"));
+        if (!(old.getStatus() == ExecutionStatus.FAILED || old.getStatus() == ExecutionStatus.TIMED_OUT || old.getStatus() == ExecutionStatus.CANCELLED))
+            throw ApiException.invalidState("Only failed, timed-out or cancelled executions can be retried.");
+        if (old.isTestRun()) throw ApiException.invalidState("Run the test again from the editor instead.");
+        Workflow w = workflows.findByIdAndOrgId(old.getWorkflowId(), ctx.orgId()).orElseThrow(() -> ApiException.notFound("Workflow"));
+        if (w.getStatus() == WorkflowStatus.DISABLED || w.getStatus() == WorkflowStatus.ARCHIVED) throw ApiException.invalidState("The workflow is disabled.");
+        backpressure(ctx.orgId());
+        WorkflowExecution e = WorkflowExecution.create().setOrgId(ctx.orgId()).setWorkflowId(w.getId()).setVersionId(old.getVersionId()).setVersionNo(old.getVersionNo())
+                .setTriggerType(old.getTriggerType()).setStatus(ExecutionStatus.QUEUED).setTestRun(false).setInput(old.getInput())
+                .setTriggeredBy(me.userId()).setRetryOf(old.getId()).setCreatedAt(clock.instant());
+        executions.save(e);
+        requests.findByExecutionId(old.getId()).ifPresent(r -> {
+            r.setExecutionId(e.getId()).setStatus(RequestStatus.SUBMITTED).setStatusNote("Reprocessing").setUpdatedAt(clock.instant());
+            requests.save(r);
+        });
+        audit.recordOrg(orgId, me.userId(), me.deviceId(), "EXECUTION_RETRIED", "execution", old.getId().toString(), "SUCCESS", "new " + e.getId());
+        return view(e, w.getName(), directory.ref(me.userId()));
+    }
+
+    @Transactional
+    public ExecutionView cancel(AuthenticatedUser me, UUID orgId, UUID executionId) {
+        OrgContext ctx = access.require(me, orgId, Permission.EXECUTION_MANAGE);
+        WorkflowExecution e = executions.findByIdAndOrgId(executionId, ctx.orgId()).orElseThrow(() -> ApiException.notFound("Execution"));
+        if (e.getStatus().terminal()) throw ApiException.invalidState("The execution has already finished.");
+        Instant now = clock.instant();
+        if (e.getStatus() == ExecutionStatus.QUEUED) e.setStatus(ExecutionStatus.CANCELLED).setFinishedAt(now).setErrorCode("CANCELLED").setErrorMessage("Cancelled before it started.");
+        else e.setCancelRequested(true);
+        executions.save(e);
+        audit.recordOrg(orgId, me.userId(), me.deviceId(), "EXECUTION_CANCELLED", "execution", executionId.toString(), "SUCCESS", null);
+        return view(e, workflowName(e.getWorkflowId()), directory.ref(e.getTriggeredBy()));
+    }
+
+    // ---------------------------------------------------------------- reading
+    public record Filter(UUID workflowId, ExecutionStatus status, Instant from, Instant to, String trigger, Boolean includeTests) {}
+
+    @Transactional(readOnly = true)
+    public PageResponse<ExecutionView> list(AuthenticatedUser me, UUID orgId, Filter f, int page, int size) {
+        OrgContext ctx = access.require(me, orgId, Permission.EXECUTION_VIEW);
+        return page(executions.findAll(spec(ctx.orgId(), f), PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100), Sort.by(Sort.Direction.DESC, "createdAt"))));
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<ExecutionView> adminList(AuthenticatedUser me, UUID orgId, Filter f, int page, int size) {
+        access.requirePlatform(me);
+        return page(executions.findAll(spec(orgId, f), PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100), Sort.by(Sort.Direction.DESC, "createdAt"))));
+    }
+
+    @Transactional(readOnly = true)
+    public ExecutionDetail get(AuthenticatedUser me, UUID orgId, UUID executionId) {
+        OrgContext ctx = access.require(me, orgId, Permission.EXECUTION_VIEW);
+        WorkflowExecution e = executions.findByIdAndOrgId(executionId, ctx.orgId()).orElseThrow(() -> ApiException.notFound("Execution"));
+        String defJson = e.getVersionId() != null ? versions.findById(e.getVersionId()).map(WorkflowVersion::getDefinition).orElse(null) : e.getDefinition();
+        List<NodeRunView> nodes = nodeRuns.findByExecutionIdOrderBySeq(e.getId()).stream().map(n -> new NodeRunView(n.getNodeId(), n.getNodeType(), n.getLabel(),
+                n.getStatus(), n.getAttempts(), n.getPort(), Json.any(n.getOutput()), n.getError(), n.getStartedAt(), n.getFinishedAt(), n.getDurationMs())).toList();
+        return new ExecutionDetail(view(e, workflowName(e.getWorkflowId()), directory.ref(e.getTriggeredBy())), Json.any(e.getInput()), Json.any(e.getOutput()), nodes,
+                defJson == null ? null : WorkflowService.definition(defJson), requests.findByExecutionId(e.getId()).map(ServiceRequest::getId).orElse(null));
+    }
+
+    /** CSV export (max 5000 rows, newest first). Values are neutralised against spreadsheet formula injection. */
+    @Transactional(readOnly = true)
+    public String exportCsv(AuthenticatedUser me, UUID orgId, Filter f) {
+        OrgContext ctx = access.require(me, orgId, Permission.EXECUTION_VIEW);
+        List<WorkflowExecution> rows = executions.findAll(spec(ctx.orgId(), f), PageRequest.of(0, 5000, Sort.by(Sort.Direction.DESC, "createdAt"))).getContent();
+        Map<UUID, String> names = names(rows);
+        StringBuilder sb = new StringBuilder("execution_id,workflow,version,trigger,status,test_run,created_at,started_at,finished_at,duration_ms,error_code,error_message\n");
+        for (WorkflowExecution e : rows) sb.append(String.join(",", e.getId().toString(), csv(names.get(e.getWorkflowId())), String.valueOf(e.getVersionNo()), csv(e.getTriggerType()),
+                e.getStatus().name(), String.valueOf(e.isTestRun()), str(e.getCreatedAt()), str(e.getStartedAt()), str(e.getFinishedAt()),
+                e.getDurationMs() == null ? "" : e.getDurationMs().toString(), csv(e.getErrorCode()), csv(e.getErrorMessage()))).append('\n');
+        audit.recordOrg(orgId, me.userId(), me.deviceId(), "EXECUTIONS_EXPORTED", "organization", orgId.toString(), "SUCCESS", rows.size() + " rows");
+        return sb.toString();
+    }
+
+    private PageResponse<ExecutionView> page(Page<WorkflowExecution> p) {
+        Map<UUID, String> names = names(p.getContent());
+        Map<UUID, UserRef> refs = directory.refs(p.getContent().stream().map(WorkflowExecution::getTriggeredBy).toList());
+        return PageResponse.from(p, e -> view(e, names.get(e.getWorkflowId()), refs.get(e.getTriggeredBy())));
+    }
+
+    private Map<UUID, String> names(List<WorkflowExecution> list) {
+        Map<UUID, String> names = new HashMap<>();
+        workflows.findByIdIn(list.stream().map(WorkflowExecution::getWorkflowId).distinct().toList()).forEach(w -> names.put(w.getId(), w.getName()));
+        return names;
+    }
+
+    private String workflowName(UUID id) {
+        return workflows.findById(id).map(Workflow::getName).orElse(null);
+    }
+
+    public static ExecutionView view(WorkflowExecution e, String workflowName, UserRef by) {
+        return new ExecutionView(e.getId(), e.getWorkflowId(), workflowName, e.getVersionNo(), e.getTriggerType(), e.getStatus(), e.isTestRun(), e.getErrorCode(),
+                e.getErrorMessage(), e.getCreatedAt(), e.getStartedAt(), e.getFinishedAt(), e.getDurationMs(), e.getNodeCount(), e.getRetryOf(), by);
+    }
+
+    public static Specification<WorkflowExecution> spec(UUID orgId, Filter f) {
+        return (r, q, cb) -> {
+            List<jakarta.persistence.criteria.Predicate> p = new ArrayList<>();
+            if (orgId != null) p.add(cb.equal(r.get("orgId"), orgId));
+            if (f != null) {
+                if (f.workflowId() != null) p.add(cb.equal(r.get("workflowId"), f.workflowId()));
+                if (f.status() != null) p.add(cb.equal(r.get("status"), f.status()));
+                if (f.from() != null) p.add(cb.greaterThanOrEqualTo(r.get("createdAt"), f.from()));
+                if (f.to() != null) p.add(cb.lessThan(r.get("createdAt"), f.to()));
+                if (f.trigger() != null && !f.trigger().isBlank()) p.add(cb.equal(r.get("triggerType"), f.trigger()));
+                if (!Boolean.TRUE.equals(f.includeTests())) p.add(cb.isFalse(r.get("testRun")));
+            }
+            return cb.and(p.toArray(new jakarta.persistence.criteria.Predicate[0]));
+        };
+    }
+
+    private static String str(Instant i) { return i == null ? "" : i.toString(); }
+
+    static String csv(String s) {
+        if (s == null) return "";
+        String v = s;
+        if (!v.isEmpty() && "=+-@\t\r".indexOf(v.charAt(0)) >= 0) v = "'" + v;
+        return "\"" + v.replace("\"", "\"\"").replace("\n", " ") + "\"";
+    }
+}

@@ -1,0 +1,92 @@
+package com.exiwave.connect.ops;
+
+import com.exiwave.common.audit.AuditService;
+import com.exiwave.common.crypto.Hashing;
+import com.exiwave.common.error.ApiException;
+import com.exiwave.common.error.ErrorCode;
+import com.exiwave.common.ratelimit.RateLimiter;
+import com.exiwave.connect.domain.ApiCredential;
+import com.exiwave.connect.domain.ConnectRepositories;
+import com.exiwave.connect.domain.Workflow;
+import com.exiwave.connect.domain.WorkflowExecution;
+import com.exiwave.connect.engine.ExecutionService;
+import com.exiwave.connect.integration.SecretCipher;
+import com.exiwave.connect.support.Json;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * Unauthenticated-by-JWT entry points: API trigger (organization API key) and webhooks (HMAC signature).
+ * A key or webhook can only start workflows of its own organization; failures are audited.
+ */
+@Service
+public class PublicTriggerService {
+    public record Accepted(UUID executionId, String status, boolean duplicate) {}
+
+    private final ApiCredentialService credentials;
+    private final ConnectRepositories.Workflows workflows;
+    private final ExecutionService executions;
+    private final SecretCipher cipher;
+    private final RateLimiter rateLimiter;
+    private final AuditService audit;
+    private final ConnectRepositories.Executions executionRepo;
+
+    public PublicTriggerService(ApiCredentialService credentials, ConnectRepositories.Workflows workflows, ExecutionService executions,
+                                SecretCipher cipher, RateLimiter rateLimiter, AuditService audit, ConnectRepositories.Executions executionRepo) {
+        this.executionRepo = executionRepo;
+        this.credentials = credentials;
+        this.workflows = workflows;
+        this.executions = executions;
+        this.cipher = cipher;
+        this.rateLimiter = rateLimiter;
+        this.audit = audit;
+    }
+
+    @Transactional(noRollbackFor = ApiException.class)
+    public Accepted apiRun(String apiKey, UUID workflowId, String rawBody, String idempotencyKey) {
+        ApiCredential key = credentials.authenticate(apiKey);
+        Workflow w = workflows.findByIdAndOrgId(workflowId, key.getOrgId()).orElse(null);
+        if (w == null) {
+            audit.recordOrg(key.getOrgId(), null, null, "API_TRIGGER_DENIED", "workflow", workflowId.toString(), "DENIED", "workflow not in key's organization");
+            throw ApiException.notFound("Workflow");
+        }
+        if (!"TRIGGER_API".equals(w.getTriggerType())) throw ApiException.invalidState("This workflow is not started by API requests.");
+        return start(w, rawBody, idempotencyKey, "TRIGGER_API");
+    }
+
+    @Transactional(noRollbackFor = ApiException.class)
+    public Accepted webhook(String token, String signature, String rawBody, String idempotencyKey) {
+        if (token == null || !token.matches("[A-Za-z0-9]{8,64}")) throw ApiException.notFound("Webhook");
+        rateLimiter.check("connect:webhook:" + token, 120, Duration.ofMinutes(1));
+        Workflow w = workflows.findByWebhookToken(token).orElseThrow(() -> ApiException.notFound("Webhook"));
+        if (!"TRIGGER_WEBHOOK".equals(w.getTriggerType()) || w.getWebhookSecretCt() == null) throw ApiException.notFound("Webhook");
+        String expected = "sha256=" + Hashing.hmacSha256Hex(cipher.decrypt(w.getWebhookSecretCt()), rawBody == null ? "" : rawBody);
+        if (signature == null || !Hashing.constantTimeEquals(expected, signature.trim().toLowerCase())) {
+            audit.recordOrg(w.getOrgId(), null, null, "WEBHOOK_SIGNATURE_INVALID", "workflow", w.getId().toString(), "DENIED", null);
+            throw new ApiException(ErrorCode.UNAUTHENTICATED, "Invalid webhook signature.");
+        }
+        return start(w, rawBody, idempotencyKey, "TRIGGER_WEBHOOK");
+    }
+
+    private Accepted start(Workflow w, String rawBody, String idempotencyKey, String trigger) {
+        Map<String, Object> input = parse(rawBody);
+        boolean duplicate = idempotencyKey != null && !idempotencyKey.isBlank()
+                && executionRepo.findByWorkflowIdAndIdempotencyKey(w.getId(), idempotencyKey.trim()).isPresent();
+        WorkflowExecution e = executions.startInternal(w, trigger, input, idempotencyKey, null);
+        return new Accepted(e.getId(), e.getStatus().name(), duplicate);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> parse(String raw) {
+        if (raw == null || raw.isBlank()) return new LinkedHashMap<>();
+        if (raw.length() > 64_000) throw new ApiException(ErrorCode.PAYLOAD_TOO_LARGE, "The request body is too large (max 64 KB).");
+        Object o = Json.any(raw);
+        if (!(o instanceof Map<?, ?> m)) throw ApiException.badRequest("The request body must be a JSON object.");
+        return (Map<String, Object>) m;
+    }
+}

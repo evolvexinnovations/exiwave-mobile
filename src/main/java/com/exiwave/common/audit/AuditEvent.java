@@ -32,6 +32,9 @@ public class AuditEvent {
     private String requestId;
     @Column(name = "metadata", length = 1024)
     private String metadata;
+    /** Owning organization for ExiWave Connect events (null for platform / messaging events). */
+    @Column(name = "org_id")
+    private UUID orgId;
 
     protected AuditEvent() {}
 
@@ -57,4 +60,8 @@ public class AuditEvent {
     public String getTargetId() { return targetId; }
     public String getOutcome() { return outcome; }
     public String getMetadata() { return metadata; }
+    public UUID getActorDeviceId() { return actorDeviceId; }
+    public String getRequestId() { return requestId; }
+    public UUID getOrgId() { return orgId; }
+    public AuditEvent withOrg(UUID orgId) { this.orgId = orgId; return this; }
 }

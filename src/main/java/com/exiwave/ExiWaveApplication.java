@@ -18,7 +18,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 @SpringBootApplication
 @EnableJpaRepositories(basePackages = "com.exiwave", considerNestedRepositories = true)
 @EntityScan(basePackages = "com.exiwave")
-@EnableConfigurationProperties(ExiWaveProperties.class)
+@EnableConfigurationProperties({ExiWaveProperties.class, com.exiwave.connect.ConnectProperties.class})
 @EnableScheduling
 @EnableAsync
 public class ExiWaveApplication {

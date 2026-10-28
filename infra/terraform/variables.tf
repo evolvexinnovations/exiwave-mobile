@@ -174,3 +174,22 @@ variable "livekit_url" {
   type        = string
   default     = "wss://exiwave-0mo8jkpa.livekit.cloud"
 }
+
+# ------------------------------------------------------------------ ExiWave Connect / Admin Console
+variable "platform_admin_phones" {
+  type        = string
+  default     = ""
+  description = "Comma-separated E.164 numbers granted SUPER_ADMIN of the Admin Console once their ExiWave account exists."
+}
+
+variable "public_base_url" {
+  type        = string
+  default     = "https://api.exiwave.org"
+  description = "Public API base used to display webhook and API-trigger URLs."
+}
+
+variable "connect_secret_enabled" {
+  type        = bool
+  default     = false
+  description = "Set true after storing a base64 32-byte key in <name>/connect-secret-key (openssl rand -base64 32). Enables connector credentials and webhook secrets."
+}

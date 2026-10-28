@@ -16,7 +16,7 @@ resource "aws_ecr_lifecycle_policy" "backend" {
 
 # Values are set out-of-band (console/CLI), never in Terraform state or source.
 resource "aws_secretsmanager_secret" "app" {
-  for_each = toset(["jwt-secret", "hash-pepper", "internal-api-token", "db-password", "redis-auth", "turn-secret", "expo-push-token", "ai-api-key", "livekit-api-key", "livekit-api-secret"])
+  for_each = toset(["jwt-secret", "hash-pepper", "internal-api-token", "db-password", "redis-auth", "turn-secret", "expo-push-token", "ai-api-key", "livekit-api-key", "livekit-api-secret", "connect-secret-key"])
   name     = "${local.name}/${each.key}"
 }
 
@@ -288,8 +288,10 @@ locals {
     { name = "EXIWAVE_SMS_OTP_TEMPLATE", value = var.sms_otp_template },
     { name = "EXIWAVE_OTP_DEV_CODE", value = var.otp_dev_code },
     { name = "EXIWAVE_OTP_TEST_NUMBERS", value = var.otp_test_numbers },
+    { name = "EXIWAVE_PLATFORM_ADMIN_PHONES", value = var.platform_admin_phones },  # ExiWave Connect: bootstrap Super admins
+    { name = "EXIWAVE_PUBLIC_BASE_URL", value = var.public_base_url },              # shown in webhook / API trigger URLs
   ]
-  container_secrets = [
+  container_secrets = concat([
     { name = "EXIWAVE_JWT_SECRET", valueFrom = aws_secretsmanager_secret.app["jwt-secret"].arn },
     { name = "EXIWAVE_HASH_PEPPER", valueFrom = aws_secretsmanager_secret.app["hash-pepper"].arn },
     { name = "EXIWAVE_INTERNAL_API_TOKEN", valueFrom = aws_secretsmanager_secret.app["internal-api-token"].arn },
@@ -300,7 +302,10 @@ locals {
     { name = "EXPO_PUSH_ACCESS_TOKEN", valueFrom = aws_secretsmanager_secret.app["expo-push-token"].arn },
     # Redis is a no-auth sidecar; TURN and Expo push are not enabled in the minimal deploy, so those
     # secrets are omitted here to avoid empty-secret task-start failures. Add them back when enabled.
-  ]
+  ],
+  # ExiWave Connect credential-encryption key. Only referenced once its value exists in Secrets Manager
+  # (an empty secret blocks task start) — set connect_secret_enabled = true after storing it.
+  var.connect_secret_enabled ? [{ name = "EXIWAVE_CONNECT_SECRET_KEY", valueFrom = aws_secretsmanager_secret.app["connect-secret-key"].arn }] : [])
 }
 
 resource "aws_ecs_task_definition" "app" {

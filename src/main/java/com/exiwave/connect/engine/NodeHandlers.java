@@ -1,0 +1,319 @@
+package com.exiwave.connect.engine;
+
+import com.exiwave.connect.domain.*;
+import com.exiwave.connect.domain.ConnectEnums.*;
+import com.exiwave.connect.integration.IntegrationGateway;
+import com.exiwave.connect.support.Json;
+import com.exiwave.connect.workflow.Conditions;
+import com.exiwave.connect.workflow.NodeType;
+import com.exiwave.connect.workflow.Templates;
+import com.exiwave.connect.workflow.WorkflowDefinition.Node;
+import com.exiwave.identity.UserRepository;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.stereotype.Component;
+
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Implements each node type's contract (see {@link NodeType}). Side-effecting nodes are idempotent per
+ * (execution, node): a retried node never sends a second email/SMS/notification or opens a second task,
+ * and outbound API calls carry {@code Idempotency-Key: <executionId>:<nodeId>}. In test runs (dry run)
+ * side effects are simulated and recorded as such.
+ */
+@Component
+public class NodeHandlers {
+    public record NodeResult(String port, Object output) {}
+
+    private static final Pattern EMAIL = Pattern.compile("[^@\\s]{1,64}@[^@\\s]{1,255}\\.[A-Za-z]{2,}");
+    private static final Pattern PHONE = Pattern.compile("\\+?[0-9]{8,15}");
+    private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{\\s*([A-Za-z0-9_.\\-\\[\\]]{1,200})\\s*}}");
+
+    private final IntegrationGateway gateway;
+    private final ConnectRepositories.Connectors connectors;
+    private final ConnectRepositories.Notifications notifications;
+    private final ConnectRepositories.Tasks tasks;
+    private final ConnectRepositories.Requests requests;
+    private final UserRepository users;
+    private final Clock clock;
+
+    public NodeHandlers(IntegrationGateway gateway, ConnectRepositories.Connectors connectors, ConnectRepositories.Notifications notifications,
+                        ConnectRepositories.Tasks tasks, ConnectRepositories.Requests requests, UserRepository users, Clock clock) {
+        this.gateway = gateway;
+        this.connectors = connectors;
+        this.notifications = notifications;
+        this.tasks = tasks;
+        this.requests = requests;
+        this.users = users;
+        this.clock = clock;
+    }
+
+    public NodeResult execute(Node node, NodeType type, ExecutionContext ctx) {
+        Map<String, Object> vars = ctx.vars();
+        Map<String, Object> c = node.cfg();
+        return switch (type) {
+            case TRIGGER_MANUAL, TRIGGER_API, TRIGGER_WEBHOOK, TRIGGER_SCHEDULE, TRIGGER_FORM -> new NodeResult("out", vars.get("input"));
+            case CONDITION -> {
+                boolean r = Conditions.evaluate(list(c.get("conditions")), String.valueOf(c.getOrDefault("match", "ALL")), vars);
+                yield new NodeResult(r ? "true" : "false", Map.of("result", r));
+            }
+            case VALIDATE -> {
+                List<String> errors = Conditions.validate(list(c.get("rules")), vars);
+                yield new NodeResult(errors.isEmpty() ? "valid" : "invalid", Map.of("valid", errors.isEmpty(), "errors", errors));
+            }
+            case TRANSFORM -> {
+                Map<String, Object> set = new LinkedHashMap<>();
+                for (Map.Entry<String, Object> e : pairs(c.get("set")).entrySet()) {
+                    if (!e.getKey().matches("[A-Za-z][A-Za-z0-9_]{0,40}")) throw new NodeFailure("INVALID_CONFIG", "Variable name '" + e.getKey() + "' is invalid.", false);
+                    Object v = Templates.resolve(e.getValue(), vars);
+                    set.put(e.getKey(), v);
+                    ctx.userVars().put(e.getKey(), v);
+                }
+                yield new NodeResult("out", set);
+            }
+            case SEND_EMAIL -> email(node, ctx, vars);
+            case SEND_SMS -> sms(node, ctx, vars);
+            case SEND_NOTIFICATION -> inApp(node, ctx, vars);
+            case CALL_API -> callApi(node, ctx, vars);
+            case UPDATE_RECORD -> updateRecord(node, ctx, vars);
+            case CREATE_REVIEW_TASK -> task(node, ctx, vars, TaskKind.REVIEW);
+            case CREATE_SUPPORT_TICKET -> task(node, ctx, vars, TaskKind.SUPPORT_TICKET);
+        };
+    }
+
+    // ---------------------------------------------------------------- messaging
+    private NodeResult email(Node node, ExecutionContext ctx, Map<String, Object> vars) {
+        Optional<ConnectNotification> prior = notifications.findByExecutionIdAndNodeId(ctx.executionId(), node.id());
+        if (prior.isPresent() && prior.get().getStatus() != NotificationStatus.FAILED) return sent(prior.get());
+        String to = Templates.str(node.cfg().get("to"), vars), subject = Templates.str(node.cfg().get("subject"), vars), body = Templates.str(node.cfg().get("body"), vars);
+        if (to == null || !EMAIL.matcher(to.trim()).matches()) throw new NodeFailure("INVALID_RECIPIENT", "The email address '" + mask(to) + "' is not valid.", false);
+        ConnectNotification n = prior.orElseGet(ConnectNotification::create).setOrgId(ctx.orgId()).setChannel(NotificationChannel.EMAIL).setRecipient(to.trim())
+                .setSubject(cut(subject, 200)).setBody(cut(body == null ? "" : body, 2000)).setExecutionId(ctx.executionId()).setNodeId(node.id()).setCreatedAt(clock.instant());
+        if (ctx.dryRun()) return persist(n.setStatus(NotificationStatus.SIMULATED).setDetail("Test run — not sent."));
+        Connector conn = connector(node, ctx, true, "Email");
+        n.setConnectorId(conn.getId());
+        IntegrationGateway.CallResult r = conn.getType() == ConnectorType.SANDBOX || conn.getMode() == ConnectorMode.SANDBOX
+                ? gateway.http(conn, "POST", "/email", Map.of(), Json.write(Map.of("to", to, "subject", Objects.toString(subject, ""))), ctx.executionId(), node.id(), "WORKFLOW", ctx.attempt())
+                : gateway.sendEmail(conn, to.trim(), Objects.toString(subject, ""), Objects.toString(body, ""), ctx.executionId(), node.id());
+        return deliver(n, r);
+    }
+
+    private NodeResult sms(Node node, ExecutionContext ctx, Map<String, Object> vars) {
+        Optional<ConnectNotification> prior = notifications.findByExecutionIdAndNodeId(ctx.executionId(), node.id());
+        if (prior.isPresent() && prior.get().getStatus() != NotificationStatus.FAILED) return sent(prior.get());
+        String to = Templates.str(node.cfg().get("to"), vars), msg = Templates.str(node.cfg().get("message"), vars);
+        String digits = to == null ? "" : to.replaceAll("[\\s()-]", "");
+        if (!PHONE.matcher(digits).matches()) throw new NodeFailure("INVALID_RECIPIENT", "The phone number '" + mask(to) + "' is not valid.", false);
+        ConnectNotification n = prior.orElseGet(ConnectNotification::create).setOrgId(ctx.orgId()).setChannel(NotificationChannel.SMS).setRecipient(digits)
+                .setBody(cut(msg == null ? "" : msg, 2000)).setExecutionId(ctx.executionId()).setNodeId(node.id()).setCreatedAt(clock.instant());
+        if (ctx.dryRun()) return persist(n.setStatus(NotificationStatus.SIMULATED).setDetail("Test run — not sent."));
+        Connector conn = connector(node, ctx, true, "SMS");
+        n.setConnectorId(conn.getId());
+        Map<String, Object> cfg = Json.map(conn.getConfig());
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put(String.valueOf(cfg.getOrDefault("toField", "to")), digits);
+        payload.put(String.valueOf(cfg.getOrDefault("messageField", "message")), Objects.toString(msg, ""));
+        IntegrationGateway.CallResult r = gateway.http(conn, "POST", "", Map.of("Idempotency-Key", ctx.executionId() + ":" + node.id()), Json.write(payload),
+                ctx.executionId(), node.id(), "WORKFLOW", ctx.attempt());
+        return deliver(n, r);
+    }
+
+    private NodeResult inApp(Node node, ExecutionContext ctx, Map<String, Object> vars) {
+        Optional<ConnectNotification> prior = notifications.findByExecutionIdAndNodeId(ctx.executionId(), node.id());
+        if (prior.isPresent()) return sent(prior.get());
+        String recipient = Templates.str(node.cfg().get("recipient"), vars);
+        if ((recipient == null || recipient.isBlank()) && ctx.dryRun()) recipient = "(test run — no recipient)";
+        if (recipient == null || recipient.isBlank()) throw new NodeFailure("INVALID_RECIPIENT", "The notification has no recipient.", false);
+        UUID userId = null;
+        try {
+            UUID id = UUID.fromString(recipient.trim());
+            if (users.existsById(id)) userId = id;
+        } catch (IllegalArgumentException ignored) {
+            // not a user id: stored for the record only
+        }
+        ConnectNotification n = ConnectNotification.create().setOrgId(ctx.orgId()).setChannel(NotificationChannel.IN_APP).setRecipient(cut(recipient.trim(), 200))
+                .setRecipientUserId(ctx.dryRun() ? null : userId).setSubject(cut(Templates.str(node.cfg().get("title"), vars), 200))
+                .setBody(cut(Objects.toString(Templates.str(node.cfg().get("message"), vars), ""), 2000)).setExecutionId(ctx.executionId()).setNodeId(node.id())
+                .setCreatedAt(clock.instant());
+        if (ctx.dryRun()) n.setStatus(NotificationStatus.SIMULATED).setDetail("Test run — not delivered.");
+        else if (userId == null) n.setStatus(NotificationStatus.FAILED).setDetail("Recipient is not an ExiWave user.");
+        else n.setStatus(NotificationStatus.SENT).setDetail("Delivered to the recipient's ExiWave inbox.");
+        persist(n);
+        if (n.getStatus() == NotificationStatus.FAILED) throw new NodeFailure("RECIPIENT_NOT_FOUND", "The recipient is not an ExiWave user.", false, Map.of("notificationId", n.getId()));
+        return sent(n);
+    }
+
+    private NodeResult deliver(ConnectNotification n, IntegrationGateway.CallResult r) {
+        n.setStatus(r.simulated() && r.ok() ? NotificationStatus.SIMULATED : (r.ok() ? NotificationStatus.SENT : NotificationStatus.FAILED))
+                .setDetail(r.ok() ? (r.simulated() ? "Sandbox connector — simulated, not delivered." : "Accepted by the provider.") : cut(r.error(), 300));
+        persist(n);
+        if (!r.ok()) throw new NodeFailure("DELIVERY_FAILED", Objects.toString(r.error(), "Delivery failed."), r.retryable(), Map.of("notificationId", n.getId()));
+        return sent(n);
+    }
+
+    private NodeResult persist(ConnectNotification n) {
+        try {
+            notifications.save(n);
+        } catch (DataIntegrityViolationException e) {
+            // another attempt already recorded this node's message
+        }
+        return sent(n);
+    }
+
+    private static NodeResult sent(ConnectNotification n) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("notificationId", n.getId().toString());
+        out.put("status", n.getStatus().name());
+        out.put("channel", n.getChannel().name());
+        out.put("recipient", n.getChannel() == NotificationChannel.IN_APP ? n.getRecipient() : mask(n.getRecipient()));
+        out.put("delivered", n.getStatus() == NotificationStatus.SENT);
+        return new NodeResult("out", out);
+    }
+
+    // ---------------------------------------------------------------- integrations
+    private NodeResult callApi(Node node, ExecutionContext ctx, Map<String, Object> vars) {
+        Connector conn = connector(node, ctx, true, "API");
+        String method = String.valueOf(node.cfg().getOrDefault("method", "GET")).toUpperCase(Locale.ROOT);
+        String path = encodePath(Objects.toString(node.cfg().get("path"), ""), vars);
+        Map<String, String> headers = new LinkedHashMap<>();
+        pairs(node.cfg().get("headers")).forEach((k, v) -> headers.put(k, Objects.toString(Templates.str(v, vars), "")));
+        headers.put("Idempotency-Key", ctx.executionId() + ":" + node.id());
+        String body = null;
+        Object rawBody = node.cfg().get("body");
+        if (rawBody != null && !String.valueOf(rawBody).isBlank() && !method.equals("GET")) {
+            Object template = rawBody instanceof String s ? Json.any(s) : rawBody;
+            if (template instanceof String) throw new NodeFailure("INVALID_CONFIG", "The request body must be valid JSON.", false);
+            body = Json.write(Templates.resolve(template, vars));
+        }
+        boolean sandbox = conn.getType() == ConnectorType.SANDBOX || conn.getMode() == ConnectorMode.SANDBOX;
+        if (ctx.dryRun() && !sandbox) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("simulated", true);
+            out.put("method", method);
+            out.put("path", path);
+            out.put("note", "Test run — the live system was not called.");
+            return new NodeResult("out", out);
+        }
+        IntegrationGateway.CallResult r = gateway.http(conn, method, path, headers, body, ctx.executionId(), node.id(), "WORKFLOW", ctx.attempt());
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("status", r.status());
+        out.put("body", r.body());
+        if (r.simulated()) out.put("simulated", true);
+        out.put("durationMs", r.durationMs());
+        if (!r.ok()) throw new NodeFailure(code(r.outcome()), Objects.toString(r.error(), "The API call failed."), r.retryable(), out);
+        return new NodeResult("out", out);
+    }
+
+    private static String code(String outcome) {
+        return switch (outcome) {
+            case "TIMEOUT" -> "API_TIMEOUT";
+            case "BLOCKED" -> "DESTINATION_BLOCKED";
+            case "HTTP_ERROR" -> "API_ERROR";
+            default -> "API_UNAVAILABLE";
+        };
+    }
+
+    /** Placeholder values are URL-encoded so input data can never change the path structure (no ../ traversal). */
+    static String encodePath(String template, Map<String, Object> vars) {
+        Matcher m = PLACEHOLDER.matcher(template);
+        StringBuilder sb = new StringBuilder();
+        while (m.find()) {
+            Object v = Templates.lookup(vars, m.group(1));
+            String s = v == null ? "" : (v instanceof String str ? str : Json.write(v).replace("\"", ""));
+            m.appendReplacement(sb, Matcher.quoteReplacement(URLEncoder.encode(s, StandardCharsets.UTF_8).replace("+", "%20")));
+        }
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
+    private Connector connector(Node node, ExecutionContext ctx, boolean required, String what) {
+        Object id = node.cfg().get("connectorId");
+        if (id == null || String.valueOf(id).isBlank()) {
+            if (required) throw new NodeFailure("NOT_CONFIGURED", "No " + what + " connector is configured for this step.", false);
+            return null;
+        }
+        try {
+            return connectors.findByIdAndOrgId(UUID.fromString(String.valueOf(id)), ctx.orgId())
+                    .orElseThrow(() -> new NodeFailure("NOT_CONFIGURED", "The " + what + " connector no longer exists.", false));
+        } catch (IllegalArgumentException e) {
+            throw new NodeFailure("NOT_CONFIGURED", "The " + what + " connector id is invalid.", false);
+        }
+    }
+
+    // ---------------------------------------------------------------- records + tasks
+    private NodeResult updateRecord(Node node, ExecutionContext ctx, Map<String, Object> vars) {
+        ServiceRequest r = ctx.request();
+        if (r == null && ctx.dryRun()) return new NodeResult("out", Map.of("simulated", true, "status", String.valueOf(node.cfg().get("status")), "note", "Test run — no service request."));
+        if (r == null) throw new NodeFailure("NO_RECORD", "This execution was not started by a service request.", false);
+        RequestStatus status;
+        try {
+            status = RequestStatus.valueOf(String.valueOf(node.cfg().get("status")));
+        } catch (IllegalArgumentException e) {
+            throw new NodeFailure("INVALID_CONFIG", "Unknown record status.", false);
+        }
+        String note = cut(Templates.str(node.cfg().get("note"), vars), 300);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("requestId", r.getId().toString());
+        out.put("reference", r.getReference());
+        out.put("status", status.name());
+        if (ctx.dryRun()) { out.put("simulated", true); return new NodeResult("out", out); }
+        ServiceRequest fresh = requests.findByIdAndOrgId(r.getId(), ctx.orgId()).orElseThrow(() -> new NodeFailure("NO_RECORD", "The service request no longer exists.", false));
+        fresh.setStatus(status).setStatusNote(note).setUpdatedAt(clock.instant());
+        requests.save(fresh);
+        ctx.request(fresh);
+        return new NodeResult("out", out);
+    }
+
+    private NodeResult task(Node node, ExecutionContext ctx, Map<String, Object> vars, TaskKind kind) {
+        Optional<ConnectTask> prior = tasks.findByExecutionIdAndNodeId(ctx.executionId(), node.id());
+        if (prior.isPresent()) return new NodeResult("out", Map.of("taskId", prior.get().getId().toString(), "kind", kind.name()));
+        String title = cut(Templates.str(node.cfg().get("title"), vars), 200);
+        if (title == null || title.isBlank()) throw new NodeFailure("INVALID_CONFIG", "The task needs a title.", false);
+        if (ctx.dryRun()) return new NodeResult("out", Map.of("simulated", true, "kind", kind.name(), "title", title));
+        Instant now = clock.instant();
+        String priority = String.valueOf(node.cfg().getOrDefault("priority", "NORMAL"));
+        ConnectTask t = ConnectTask.create().setOrgId(ctx.orgId()).setKind(kind).setTitle(title)
+                .setDetails(Objects.toString(cut(Templates.str(node.cfg().get("details"), vars), 2000), "")).setPriority(List.of("LOW", "NORMAL", "HIGH").contains(priority) ? priority : "NORMAL")
+                .setStatus(TaskStatus.OPEN).setExecutionId(ctx.executionId()).setNodeId(node.id()).setRequestId(ctx.request() == null ? null : ctx.request().getId())
+                .setCreatedAt(now).setUpdatedAt(now);
+        try {
+            tasks.save(t);
+        } catch (DataIntegrityViolationException e) {
+            t = tasks.findByExecutionIdAndNodeId(ctx.executionId(), node.id()).orElseThrow(() -> e);
+        }
+        return new NodeResult("out", Map.of("taskId", t.getId().toString(), "kind", kind.name()));
+    }
+
+    // ---------------------------------------------------------------- helpers
+    @SuppressWarnings("unchecked")
+    static List<Map<String, Object>> list(Object o) {
+        if (!(o instanceof List<?> l)) return List.of();
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Object x : l) if (x instanceof Map<?, ?> m) out.add((Map<String, Object>) m);
+        return out;
+    }
+
+    /** KEYVALUE config: either an object {k: v} or a list of {key, value}. */
+    static Map<String, Object> pairs(Object o) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (o instanceof Map<?, ?> m) m.forEach((k, v) -> out.put(String.valueOf(k), v));
+        else if (o instanceof List<?> l) for (Object x : l) if (x instanceof Map<?, ?> m && m.get("key") != null && !String.valueOf(m.get("key")).isBlank())
+            out.put(String.valueOf(m.get("key")).trim(), m.get("value"));
+        return out;
+    }
+
+    static String cut(String s, int max) {
+        return s == null ? null : (s.length() > max ? s.substring(0, max) : s);
+    }
+
+    static String mask(String s) {
+        if (s == null) return "";
+        if (s.contains("@")) { int at = s.indexOf('@'); return (at > 1 ? s.charAt(0) + "***" : "***") + s.substring(at); }
+        return s.length() > 4 ? "••••" + s.substring(s.length() - 4) : "••••";
+    }
+}

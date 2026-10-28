@@ -216,6 +216,27 @@ exiwave:
       model: ${EXIWAVE_AI_MODEL:}
     timeout: PT8S
     daily-quota-per-user: 500
+  connect:
+    # base64 32-byte AES key for connector credentials / webhook secrets (Secrets Manager in prod)
+    secret-key: ${EXIWAVE_CONNECT_SECRET_KEY:}
+    # comma-separated E.164 numbers bootstrapped as SUPER_ADMIN of the Admin Console
+    platform-admin-phones: ${EXIWAVE_PLATFORM_ADMIN_PHONES:}
+    allow-private-network: false
+    allow-http: false
+    public-base-url: ${EXIWAVE_PUBLIC_BASE_URL:https://api.exiwave.org}
+    engine:
+      enabled: ${EXIWAVE_CONNECT_ENGINE_ENABLED:true}
+      workers: 2
+      poll-interval: PT1S
+      max-execution-time: PT5M
+      max-node-runs: 200
+      max-retry-attempts: 5
+      max-retry-backoff: PT30S
+      max-queued: 500
+    http:
+      connect-timeout: PT5S
+      request-timeout: PT15S
+      max-response-bytes: 262144
   retention:
     cleanup-interval: PT60S
     deletion-grace: P30D

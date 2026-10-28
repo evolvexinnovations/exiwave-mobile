@@ -1,5 +1,10 @@
 # Local development. Never deploy this profile.
 exiwave:
+  connect:
+    secret-key: "ZGV2LW9ubHktY29ubmVjdC1rZXktMzItYnl0ZXMhISE="
+    allow-private-network: true
+    allow-http: true
+    public-base-url: http://localhost:8080
   security:
     jwt-secret: dev-only-secret-change-me-dev-only-secret-change-me-0123456789
     hash-pepper: dev-only-pepper-change-me
