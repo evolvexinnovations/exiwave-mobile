@@ -87,6 +87,8 @@ public class AssistantTools {
             new ToolSpec("delete_important_date", "Delete a saved important date and its reminders.", obj(props("id", str("Date id.")), "id")),
             new ToolSpec("resolve_contact", "Find contacts matching a name or relation. Never guess between several matches: ask the user.", obj(props("query", str("Name, alias or relation as the user said it.")), "query")),
             new ToolSpec("start_call", "Start an in-app call with ONE resolved contact. The user will be asked to confirm.", obj(props("contactUserId", str("userId from resolve_contact."), "media", enm("Audio or video.", "audio", "video")), "contactUserId")),
+            new ToolSpec("play_media", "Play music or videos INSIDE ExiWave: YouTube (videos, songs) or Spotify (songs, artists, playlists, podcasts). Use for 'play …', 'put on …', 'I want to listen to …'. If the user names no service, use youtube. If they name nothing specific (\"play some songs\"), pick a sensible query from their words and language (e.g. 'latest Telugu hit songs') instead of asking.",
+                    obj(props("service", enm("Where to play.", "youtube", "spotify"), "query", str("What to search and play, e.g. 'Arijit Singh romantic songs', 'lo-fi study music', 'Naatu Naatu'.")), "service", "query")),
             new ToolSpec("ask_clarification", "Ask the user ONE short question when something essential is ambiguous (AM/PM, which contact, which date).", obj(props("question", str("The question."), "options", Map.of("type", "array", "items", Map.of("type", "string"), "description", "Optional quick-reply choices.")), "question")),
             new ToolSpec("final_answer", "Reply to the user. Use after tools have run, or directly for questions and chat.", obj(props("message", str("What to say.")), "message"))
     );
@@ -101,10 +103,19 @@ public class AssistantTools {
     private final AssistantConfirmationRepository confirmations;
     private final ObjectMapper mapper;
     private final Clock clock;
+    private final MediaSearch media;
 
     public AssistantTools(MemoryService memory, ConversationHistoryService conversations, ReminderService reminders, ImportantDateService dates,
                           ContactRepository contacts, UserService users, CommunicationAuthorizationService authz,
                           AssistantConfirmationRepository confirmations, ObjectMapper mapper, Clock clock) {
+        this(memory, conversations, reminders, dates, contacts, users, authz, confirmations, mapper, clock, MediaSearch.disabled());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public AssistantTools(MemoryService memory, ConversationHistoryService conversations, ReminderService reminders, ImportantDateService dates,
+                          ContactRepository contacts, UserService users, CommunicationAuthorizationService authz,
+                          AssistantConfirmationRepository confirmations, ObjectMapper mapper, Clock clock, MediaSearch media) {
+        this.media = media;
         this.memory = memory;
         this.conversations = conversations;
         this.reminders = reminders;
@@ -182,6 +193,7 @@ public class AssistantTools {
                     yield ok(tool, c.size() + " matches", c, Map.of("candidates", c));
                 }
                 case "start_call" -> startCall(ctx, a);
+                case "play_media" -> new Finish(playMedia(text(a, "service", "youtube"), text(a, "query", null)));
                 default -> failed(tool, "Unknown tool.");
             };
         } catch (ApiException e) {
@@ -223,6 +235,20 @@ public class AssistantTools {
         AssistantConfirmation conf = confirmations.save(new AssistantConfirmation(ctx.me().userId(), "CALL", json(Map.of("calleeId", target.toString(), "media", media)), now, now.plus(AssistantService.CONFIRM_TTL)));
         return new Finish(new Result(Status.NEEDS_CONFIRMATION, "call", "Call " + name + (media.equals("VIDEO") ? " on video?" : "?"),
                 Map.of("calleeId", target, "name", name, "media", media), conf.getId(), List.of(), null));
+    }
+
+    /**
+     * The in-app player handoff. Ends the turn: the app shows a play card and opens its player inside ExiWave.
+     * The message never claims something is already playing — the app starts it.
+     */
+    Result playMedia(String service, String query) {
+        String svc = "spotify".equalsIgnoreCase(service) ? "spotify" : "youtube";
+        String q = MediaSearch.clean(query);
+        if (q.isEmpty()) return Result.of(Status.NEEDS_CLARIFICATION, svc + ".handoff", "What would you like me to play?", Map.of());
+        Map<String, Object> data = media.data(svc, q);
+        String title = data.get("title") instanceof String t && !t.isBlank() ? t : q;
+        String msg = svc.equals("spotify") ? "Opening \"" + q + "\" in Spotify here — tap to play." : "Here's \"" + title + "\" on YouTube — tap to play.";
+        return Result.of(Status.DONE, svc + ".handoff", msg, data);
     }
 
     /** Contact candidates for a name/alias/relation; exact matches win when there is exactly one. */

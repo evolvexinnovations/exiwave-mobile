@@ -93,6 +93,8 @@ public class ExpoPushProvider implements PushProvider {
             case "circle.added" -> "Added to a circle";
             case "status.new" -> "New status";
             case "circle.event" -> "Circle update";
+            case "circle.verification" -> "Community verification";
+            case "verification.queue" -> "Verification review";
             case "reminder.due" -> data.getOrDefault("title", "").isBlank() ? "Reminder" : data.get("title");
             case "reminder.alarm" -> data.getOrDefault("title", "").isBlank() ? "Alarm" : "Alarm: " + data.get("title");
             case "security.event" -> "Security alert";
@@ -115,6 +117,8 @@ public class ExpoPushProvider implements PushProvider {
             case "game.challenge" -> "A friend challenged you to a game. Tap to play.";
             case "game.accepted" -> "Your challenge was accepted. It's game on!";
             case "game.finished" -> "Your match has finished. See how you did.";
+            case "circle.verification" -> "There's an update on your community's verification.";
+            case "verification.queue" -> "A community verification request needs review.";
             default -> "Open ExiWave to see what's new.";
         };
     }

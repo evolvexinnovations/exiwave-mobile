@@ -33,14 +33,19 @@ public class OrganizationService {
     private final ConnectRepositories.Workflows workflows;
     private final ConnectRepositories.Connectors connectors;
     private final ConnectRepositories.Services services;
+    private final ConnectRepositories.BusinessAccounts businessAccounts;
+    private final ConnectRepositories.CatalogItems catalogItems;
     private final ConnectAccess access;
     private final MemberService memberService;
     private final AuditService audit;
     private final Clock clock;
 
     public OrganizationService(ConnectRepositories.Organizations orgs, ConnectRepositories.Members members, ConnectRepositories.Workflows workflows,
-                               ConnectRepositories.Connectors connectors, ConnectRepositories.Services services, ConnectAccess access,
+                               ConnectRepositories.Connectors connectors, ConnectRepositories.Services services,
+                               ConnectRepositories.BusinessAccounts businessAccounts, ConnectRepositories.CatalogItems catalogItems, ConnectAccess access,
                                MemberService memberService, AuditService audit, Clock clock) {
+        this.businessAccounts = businessAccounts;
+        this.catalogItems = catalogItems;
         this.orgs = orgs;
         this.members = members;
         this.workflows = workflows;
@@ -93,11 +98,28 @@ public class OrganizationService {
         Instant now = clock.instant();
         o.update(req.name() == null ? null : req.name().trim(), req.category(), req.description(), now);
         if (req.settings() != null) o.setSettings(Json.write(cleanSettings(req.settings()), 4000, "Settings"), now);
+        if (req.profile() != null) applyProfile(o, req.profile(), now);
         orgs.save(o);
         audit.recordOrg(orgId, me.userId(), me.deviceId(), "ORG_UPDATED", "organization", orgId.toString(), "SUCCESS",
-                req.settings() != null ? "settings:" + String.join(",", req.settings().keySet()) : null);
+                req.settings() != null ? "settings:" + String.join(",", req.settings().keySet()) : (req.profile() != null ? "profile" : null));
         return view(o);
     }
+
+    private static void applyProfile(Organization o, OrgProfileUpdate p, Instant now) {
+        String logo = p.logoUrl() == null ? o.getLogoUrl() : blankToNull(p.logoUrl());
+        String website = p.website() == null ? o.getWebsite() : blankToNull(p.website());
+        List<String> domains = p.allowedLinkDomains() == null ? o.getAllowedLinkDomains() : com.exiwave.connect.support.LinkPolicy.normalizeDomains(p.allowedLinkDomains());
+        // The logo and website are shown to customers in the app, so they obey the same https + allow-list rule as catalog links.
+        com.exiwave.connect.support.LinkPolicy.requireAllowed(logo, domains, "Logo URL");
+        com.exiwave.connect.support.LinkPolicy.requireAllowed(website, domains, "Website");
+        String phone = p.contactPhone() == null ? o.getContactPhone() : blankToNull(p.contactPhone());
+        if (phone != null && !phone.matches("^\\+[1-9][0-9]{6,14}$")) throw ApiException.badRequest("Contact phone must be in international format, e.g. +919876543210.");
+        o.setProfile(p.industry() == null ? o.getIndustry() : p.industry(), logo, website,
+                p.contactEmail() == null ? o.getContactEmail() : blankToNull(p.contactEmail()), phone, now);
+        o.setAllowedLinkDomains(domains, now);
+    }
+
+    private static String blankToNull(String s) { return s == null || s.isBlank() ? null : s.trim(); }
 
     @Transactional
     public OrgView setStatus(AuthenticatedUser me, UUID orgId, OrgStatusChange req) {
@@ -137,7 +159,9 @@ public class OrganizationService {
                 workflows.countByOrgIdAndStatus(id, WorkflowStatus.PUBLISHED),
                 connectors.count((r, q, cb) -> cb.equal(r.get("orgId"), id)),
                 services.count((r, q, cb) -> cb.equal(r.get("orgId"), id)),
-                o.getCreatedAt(), o.getUpdatedAt(), o.getVersion());
+                o.getCreatedAt(), o.getUpdatedAt(), o.getVersion(),
+                new OrgProfile(o.getIndustry(), o.getLogoUrl(), o.getWebsite(), o.getContactEmail(), o.getContactPhone(), o.getAllowedLinkDomains()),
+                businessAccounts.countByOrgId(id), catalogItems.countByOrgId(id));
     }
 
     private String uniqueSlug(String name) {

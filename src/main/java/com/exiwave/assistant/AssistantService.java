@@ -27,8 +27,6 @@ import jakarta.validation.constraints.Size;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.time.*;
 import java.util.*;
 
@@ -244,15 +242,8 @@ public class AssistantService implements AccountDataEraser {
                 case CALL_CONTACT -> planCall(me, intent);
                 case ADD_SHOPPING_ITEM -> addItem(me, intent);
                 case CREATE_REMINDER -> createReminder(me, intent, zone);
-                case SEARCH_YOUTUBE -> Result.of(Status.DONE, "youtube.handoff", "Here's what I found on YouTube.", Map.of(
-                        "query", intent.slot("query"),
-                        "url", "https://www.youtube.com/results?search_query=" + enc(intent.slot("query")),
-                        "note", "Opens the official YouTube app or site; playback stays within YouTube."));
-                case SEARCH_SPOTIFY -> Result.of(Status.DONE, "spotify.handoff", "Here's a Spotify search for that.", Map.of(
-                        "query", intent.slot("query"),
-                        "uri", "spotify:search:" + enc(intent.slot("query")),
-                        "url", "https://open.spotify.com/search/" + enc(intent.slot("query")),
-                        "note", "Opens the official Spotify app; playback is controlled there."));
+                case SEARCH_YOUTUBE -> tools.playMedia("youtube", intent.slot("query"));
+                case SEARCH_SPOTIFY -> tools.playMedia("spotify", intent.slot("query"));
                 case REMEMBER -> remember(me, intent, req);
                 case UNSUPPORTED -> Result.of(Status.UNSUPPORTED, null, answerer.enabled()
                                 // Provider configured but unreachable (key/model/quota/network) — say so instead of pretending.
@@ -346,9 +337,6 @@ public class AssistantService implements AccountDataEraser {
         try { return tz == null || tz.isBlank() ? ZoneOffset.UTC : ZoneId.of(tz); } catch (DateTimeException e) { throw ApiException.badRequest("Unknown timezone."); }
     }
 
-    private static String enc(String s) {
-        return URLEncoder.encode(s == null ? "" : s, StandardCharsets.UTF_8);
-    }
 
     private String json(Map<String, String> m) {
         try { return mapper.writeValueAsString(m); } catch (Exception e) { throw new IllegalStateException(e); }

@@ -137,6 +137,14 @@
       <scope>runtime</scope>
     </dependency>
 
+    <!-- ExiWave Connect business agent: X25519 / Ed25519 / XSalsa20-Poly1305, byte-compatible with the
+         mobile client's tweetnacl construction (see connect/business/Nacl.java) -->
+    <dependency>
+      <groupId>org.bouncycastle</groupId>
+      <artifactId>bcprov-jdk18on</artifactId>
+      <version>1.80</version>
+    </dependency>
+
     <!-- Phone number validation (E.164) -->
     <dependency>
       <groupId>com.googlecode.libphonenumber</groupId>
@@ -148,6 +156,11 @@
     <dependency>
       <groupId>software.amazon.awssdk</groupId>
       <artifactId>sns</artifactId>
+    </dependency>
+    <!-- Amazon SES for transactional email (work-email verification codes) -->
+    <dependency>
+      <groupId>software.amazon.awssdk</groupId>
+      <artifactId>sesv2</artifactId>
     </dependency>
 
     <!-- Tests -->

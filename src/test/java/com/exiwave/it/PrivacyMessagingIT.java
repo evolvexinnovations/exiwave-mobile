@@ -87,8 +87,8 @@ class PrivacyMessagingIT extends AbstractIT {
         assertThat(receipts.get("envelopes").get(0).get("contentType").asText()).isEqualTo("receipt");
         String receiptJson = new String(Base64.getDecoder().decode(receipts.get("envelopes").get(0).get("ciphertext").asText()));
         assertThat(receiptJson).contains("\"state\":\"PERSISTED\"").contains(envelopeId);
-        // After the recipient persisted it, a replay of the same clientMessageId is still a duplicate?  The envelope was deleted
-        // once fully acknowledged, so the server no longer knows the id and treats the retry as new: documented limitation.
+        // Saved but not yet read: the (metadata) record stays until it is read or expires, so the read
+        // receipt can still reach the sender (see ReadAfterSaveIT).
     }
 
     @Test

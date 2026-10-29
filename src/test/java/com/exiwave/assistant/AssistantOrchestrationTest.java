@@ -106,6 +106,34 @@ class AssistantOrchestrationTest {
     }
 
     @Test
+    void playMediaToolHandsOffToTheInAppPlayer() {
+        model.then(tools(call("play_media", "{\"service\":\"spotify\",\"query\":\"latest telugu hits\"}")));
+        var res = service.handle(me, new AssistantService.Request("put on some telugu songs on spotify for me", "Asia/Kolkata"));
+        assertThat(res.status()).isEqualTo(AssistantService.Status.DONE);
+        assertThat(res.action()).isEqualTo("spotify.handoff");
+        assertThat(res.data()).containsEntry("query", "latest telugu hits").containsEntry("url", "https://open.spotify.com/search/latest%20telugu%20hits");
+        assertThat(res.message()).doesNotContainIgnoringCase("can't");
+    }
+
+    @Test
+    void theModelIsToldItCanPlayMusic() {
+        model.then(tools(call("play_media", "{\"service\":\"youtube\",\"query\":\"lo-fi study music\"}")));
+        var res = service.handle(me, new AssistantService.Request("i want to listen to something calm", "Asia/Kolkata"));
+        assertThat(res.action()).isEqualTo("youtube.handoff");
+        assertThat(res.data().get("url")).isEqualTo("https://m.youtube.com/results?search_query=lo-fi%20study%20music");
+        String system = String.valueOf(model.seen.get(0).get(0).get("content"));
+        assertThat(system).contains("play_media").contains("YouTube and Spotify");
+    }
+
+    @Test
+    void ruleParsedMusicSkipsTheModelAndStillPlays() {
+        var res = service.handle(me, new AssistantService.Request("play songs in YouTube", "Asia/Kolkata"));
+        assertThat(res.action()).isEqualTo("youtube.handoff");
+        assertThat(res.data()).containsEntry("query", "songs");
+        assertThat(model.seen).isEmpty();
+    }
+
+    @Test
     void reminderToolRoundTripPersistsWithTimezoneRecurrenceAndKind() {
         model.then(tools(call("create_reminder", "{\"title\":\"Review schedule\",\"when\":\"2026-10-26T09:00\",\"recurrence\":\"weekly\",\"kind\":\"alarm\"}")))
              .then(say("Done — every Monday at 9:00 AM I'll ring an alarm to review your schedule."));

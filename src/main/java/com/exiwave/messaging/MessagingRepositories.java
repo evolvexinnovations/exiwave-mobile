@@ -23,9 +23,15 @@ public final class MessagingRepositories {
         @Query("select e.id from MessageEnvelope e where e.expiresAt < :now")
         List<UUID> findExpiredIds(Instant now, Pageable pageable);
 
-        /** Envelopes with no non-terminal deliveries left (everything acknowledged or dead). */
-        @Query("select e.id from MessageEnvelope e where e.id in :candidates and not exists (select d from MessageDelivery d where d.envelopeId = e.id and d.state in (com.exiwave.messaging.DeliveryState.QUEUED, com.exiwave.messaging.DeliveryState.DELIVERED))")
+        /**
+         * Envelopes nothing is waiting on any more: every delivery is READ or dead, except the sender's own
+         * other devices, which only ever save (PERSISTED). A recipient that has SAVED but not yet READ keeps
+         * the (ciphertext-free) record, so the read receipt can still reach the sender when they open the
+         * chat; expiry removes it either way.
+         */
+        @Query("select e.id from MessageEnvelope e where e.id in :candidates and not exists (select d from MessageDelivery d where d.envelopeId = e.id and (d.state in (com.exiwave.messaging.DeliveryState.QUEUED, com.exiwave.messaging.DeliveryState.DELIVERED) or (d.state = com.exiwave.messaging.DeliveryState.PERSISTED and d.recipientUserId <> e.senderId)))")
         List<UUID> findFullyAcknowledged(Collection<UUID> candidates);
+
 
         @Modifying @Query("delete from MessageEnvelope e where e.id in :ids")
         int deleteByIds(Collection<UUID> ids);

@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 import java.time.Instant;
 import java.util.Collection;
@@ -144,4 +145,23 @@ public final class ConnectRepositories {
     }
 
     public interface Heartbeats extends JpaRepository<EngineHeartbeat, String> {}
+
+    public interface BusinessAccounts extends JpaRepository<BusinessAccount, UUID>, JpaSpecificationExecutor<BusinessAccount> {
+        List<BusinessAccount> findByOrgIdOrderByDisplayNameAsc(UUID orgId);
+        Optional<BusinessAccount> findByIdAndOrgId(UUID id, UUID orgId);
+        Optional<BusinessAccount> findByUserId(UUID userId);
+        @Query("select b from BusinessAccount b where lower(b.handle) = lower(:handle)")
+        Optional<BusinessAccount> findByHandleIgnoreCase(@Param("handle") String handle);
+        long countByOrgId(UUID orgId);
+    }
+
+    public interface AgentKeys extends JpaRepository<BusinessAgentKey, BusinessAgentKey.Key> {
+        List<BusinessAgentKey> findByBusinessAccountIdOrderByKeyVersionDesc(UUID businessAccountId);
+    }
+
+    public interface CatalogItems extends JpaRepository<CatalogItem, UUID>, JpaSpecificationExecutor<CatalogItem> {
+        Optional<CatalogItem> findByIdAndOrgId(UUID id, UUID orgId);
+        boolean existsByOrgIdAndExternalIdAndIdNot(UUID orgId, String externalId, UUID id);
+        long countByOrgId(UUID orgId);
+    }
 }

@@ -24,6 +24,14 @@ public final class Hashing {
         }
     }
 
+    public static String sha256Hex(byte[] input) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(input));
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     public static String hmacSha256Hex(String key, String input) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");

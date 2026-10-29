@@ -32,6 +32,13 @@ public class CircleController {
         return ApiResponse.ok(circles.mine(me, state, page, size));
     }
 
+    @GetMapping("/search")
+    public ApiResponse<PageResponse<CircleView>> search(@AuthenticationPrincipal AuthenticatedUser me, @RequestParam(required = false) String q,
+                                                        @RequestParam(required = false) String sector, @RequestParam(defaultValue = "all") String verified,
+                                                        @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "50") int size) {
+        return ApiResponse.ok(circles.search(me, q, sector, verified, page, size));
+    }
+
     @GetMapping("/{circleId}")
     public ApiResponse<CircleView> get(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID circleId) { return ApiResponse.ok(circles.get(me, circleId)); }
 

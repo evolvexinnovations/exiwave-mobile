@@ -24,11 +24,21 @@ public class InternalController {
     private final AccountLifecycleService lifecycle;
     private final AbuseService abuse;
     private final PresenceService presence;
+    private final com.exiwave.circles.verification.CommunityVerificationService verification;
 
-    public InternalController(AccountLifecycleService lifecycle, AbuseService abuse, PresenceService presence) {
+    public InternalController(AccountLifecycleService lifecycle, AbuseService abuse, PresenceService presence,
+                              com.exiwave.circles.verification.CommunityVerificationService verification) {
         this.lifecycle = lifecycle;
         this.abuse = abuse;
         this.presence = presence;
+        this.verification = verification;
+    }
+
+    /** Grant or remove a verification reviewer / administrator role (operators only; audited). */
+    @PostMapping("/platform-roles")
+    public ApiResponse<Void> platformRole(@jakarta.validation.Valid @RequestBody com.exiwave.circles.verification.VerificationDtos.GrantRole req) {
+        verification.setRole(req);
+        return ApiResponse.ok();
     }
 
     public record SuspendRequest(boolean suspended, @NotBlank @Size(max = 500) String reason) {}

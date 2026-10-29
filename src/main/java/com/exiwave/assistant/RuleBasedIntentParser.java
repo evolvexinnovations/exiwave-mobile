@@ -12,8 +12,12 @@ public class RuleBasedIntentParser implements IntentParser {
     private static final Pattern VIDEO_CALL = Pattern.compile("^(?:please\\s+)?(?:video\\s*call|facetime)\\s+(?<who>.+?)[.!]?$", Pattern.CASE_INSENSITIVE);
     private static final Pattern ADD = Pattern.compile("^(?:please\\s+)?(?:add|put)\\s+(?<item>.+?)\\s+(?:to|on)\\s+(?:my\\s+)?(?:(?<list>[\\w ]+?)\\s+)?(?:shopping\\s+)?list[.!]?$", Pattern.CASE_INSENSITIVE);
     private static final Pattern REMIND = Pattern.compile("^(?:please\\s+)?remind\\s+me\\s+(?:to\\s+(?<task>.+?)\\s+)?(?<when>(?:at|in|on|tomorrow|today|tonight).+?)(?:\\s+to\\s+(?<task2>.+?))?[.!]?$", Pattern.CASE_INSENSITIVE);
-    private static final Pattern YT = Pattern.compile("^(?:please\\s+)?(?:play|find|search|watch)\\s+(?<q>.+?)\\s+on\\s+youtube[.!]?$", Pattern.CASE_INSENSITIVE);
-    private static final Pattern SP = Pattern.compile("^(?:please\\s+)?(?:play|find|search)\\s+(?<q>.+?)\\s+on\\s+spotify[.!]?$", Pattern.CASE_INSENSITIVE);
+    // "play X on/in YouTube", "play X youtube", "youtube play X", "can you play X on spotify", "open spotify and play X"
+    private static final String LEAD = "^(?:(?:please|hey exi|exi)[,\\s]+)?(?:can you\\s+|could you\\s+|pls\\s+)?";
+    private static final Pattern YT = Pattern.compile(LEAD + "(?:play|find|search(?:\\s+for)?|watch|put on)\\s+(?<q>.+?)\\s+(?:(?:on|in|from|using)\\s+)?youtube(?:\\s+please)?[.!?]*$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern YT_FIRST = Pattern.compile(LEAD + "(?:open\\s+)?youtube(?:\\s+and)?\\s+(?:play|search(?:\\s+for)?)\\s+(?<q>.+?)[.!?]*$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SP = Pattern.compile(LEAD + "(?:play|find|search(?:\\s+for)?|put on)\\s+(?<q>.+?)\\s+(?:(?:on|in|from|using)\\s+)?spotify(?:\\s+please)?[.!?]*$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SP_FIRST = Pattern.compile(LEAD + "(?:open\\s+)?spotify(?:\\s+and)?\\s+(?:play|search(?:\\s+for)?)\\s+(?<q>.+?)[.!?]*$", Pattern.CASE_INSENSITIVE);
     private static final Pattern REMEMBER = Pattern.compile("^(?:please\\s+)?remember\\s+(?:that\\s+)?(?<fact>.+?)[.!]?$", Pattern.CASE_INSENSITIVE);
 
     @Override
@@ -35,8 +39,8 @@ public class RuleBasedIntentParser implements IntentParser {
             s.put("task", task == null ? "Reminder" : task.trim());
             return intent(Intent.Type.CREATE_REMINDER, s);
         }
-        if ((m = YT.matcher(t)).matches()) return intent(Intent.Type.SEARCH_YOUTUBE, Map.of("query", m.group("q").trim()));
-        if ((m = SP.matcher(t)).matches()) return intent(Intent.Type.SEARCH_SPOTIFY, Map.of("query", m.group("q").trim()));
+        if ((m = YT.matcher(t)).matches() || (m = YT_FIRST.matcher(t)).matches()) return intent(Intent.Type.SEARCH_YOUTUBE, Map.of("query", m.group("q").trim()));
+        if ((m = SP.matcher(t)).matches() || (m = SP_FIRST.matcher(t)).matches()) return intent(Intent.Type.SEARCH_SPOTIFY, Map.of("query", m.group("q").trim()));
         if ((m = REMEMBER.matcher(t)).matches()) return intent(Intent.Type.REMEMBER, Map.of("fact", m.group("fact").trim()));
         return Intent.unsupported();
     }

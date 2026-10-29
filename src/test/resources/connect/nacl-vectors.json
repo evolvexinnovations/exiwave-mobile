@@ -1,0 +1,53 @@
+{
+  "agent": {
+    "ikBoxSk": "Nj1ES1JZYGdudXyDipGYn6attLvCydDX3uXs8/oBCA8=",
+    "ikSignSeed": "VVxjanF4f4aNlJuiqbC3vsXM09rh6O/2/QQLEhkgJy4=",
+    "spkSk": "dHuCiZCXnqWss7rByM/W3eTr8vkABw4VHCMqMTg/Rk0=",
+    "identityKey": "9AitsKOtm2WFSWZuHCJQXthxjLKatFK9yE0XBWaurXA=.BDMkX7Ox3x9wrs3GBINq+/D/nESfQ9Kzmy4ZRkkYhhk=",
+    "signedPrekey": "CA60+xTkOi2kWMUtJmYsew7jxiOMYoYKM4ZyG+C6ogA=.Zfwr3xDmvkBNtqAxe6qkNfsvhHzgICnKPQhCNa+xxsZFnk6MX2I+ElxfnpHrVAnBLWwGs3jNSWQup61iC/63Aw=="
+  },
+  "customer": {
+    "identityKey": "CMINTIo+Wupj6aGExsr+y0E/vYhUDKEdVwcTJajzBVI=.lHkqZfoVCCZxtXde5jsLdPAMvP40eaJ7PihhK8k2loA=",
+    "signedPrekey": "u61omH4MKQcYDKZErES4p2Dc0Q61vZQpgstMgx1Z0jU=.itj+dqka/23bsxYzQCtXrBKaZNAzYRilfdHpH9BOAuZueY22yPN4uZChQVrnuBgDGmEqYOMvbxbvx3Zi/DHlAw==",
+    "ikBoxSk": "bHN6gYiPlp2kq7K5wMfO1dzj6vH4/wYNFBsiKTA3PkU=",
+    "spkSk": "qrG4v8bN1Nvi6fD3/gUMExohKC82PURLUllgZ251fIM="
+  },
+  "toAgent": [
+    {
+      "plaintext": "{\"text\":\"Hi\",\"sentAt\":\"2026-10-29T10:00:00.000Z\"}",
+      "sealed": "eyJ2IjoxLCJpayI6IkNNSU5USW8rV3VwajZhR0V4c3IreTBFL3ZZaFVES0VkVndjVEphanpCVkk9IiwiZWsiOiJ6eDk4UjcwVGYwekNGTWNYdHh3L0U3TEhVZXhSMldpUStqSWduOTZwWWdzPSIsIm90ayI6bnVsbCwia3YiOjMsIm4iOiJEaFVjSXlveE9EOUdUVlJiWW1sd2QzNkZqSk9hb2FpdiIsImMiOiJ0Z2tSVlppYk1mWE9uQUhZUDF6N0pha0xSaVFjR3NRL1BDMWtSRlhWNkwraElSYnlXM24xR0V1MXdBT3RJTlR1dWdLVXJCSk4zNitCbHBzNVZTMldTMEk9In0="
+    },
+    {
+      "plaintext": "{\"text\":\"నమస్కారం 👋 வணக்கம் नमस्ते\",\"sentAt\":\"2026-10-29T10:00:01.000Z\"}",
+      "sealed": "eyJ2IjoxLCJpayI6IkNNSU5USW8rV3VwajZhR0V4c3IreTBFL3ZZaFVES0VkVndjVEphanpCVkk9IiwiZWsiOiJxUUNodUNWcHhKUHo4Q0ptUUdiVVdNQlBHdmdtM3J5NzZqQ2JEWTYwZWdNPSIsIm90ayI6bnVsbCwia3YiOjMsIm4iOiJMVFE3UWtsUVYxNWxiSE42Z1lpUGxwMmtxN0s1d01mTyIsImMiOiJDMW5NMFFSRHgwTjVkbTVJYjBUM1JBbk9WR0YzY0ROQ1Q3YmgrRFR3T0dRa3F2WEI2UFU2VWt5Z09nVlkwY1NyMHRRTTU2Rjd6SWcxSTN5cHEyb2wxclBocWtuUHJWeTZlYVNJMElGOVBFbGt6eE9NaG13YnJLNmJ4ZFE2TXVWcWtoanF4UlRzWDF6YTRqZDd5cTl4cVI0TUtaNUJHeHR5S0YvWHM3ZzYzcEUxT2FBNjd3PT0ifQ=="
+    },
+    {
+      "plaintext": "",
+      "sealed": "eyJ2IjoxLCJpayI6IkNNSU5USW8rV3VwajZhR0V4c3IreTBFL3ZZaFVES0VkVndjVEphanpCVkk9IiwiZWsiOiIxeFVlYUJDSWVkOHg5cTRNNm9iTytwTFFpWEpWTU95Q2xzY2U3RFgyMHhnPSIsIm90ayI6bnVsbCwia3YiOjMsIm4iOiJURk5hWVdodmRuMkVpNUtab0tldXRiekR5dEhZMytidCIsImMiOiJCSU52aTBZZmkxY3RudjZ1MVl6eGxnPT0ifQ=="
+    }
+  ],
+  "toCustomer": [
+    {
+      "plaintext": "{\"text\":\"Hi\",\"sentAt\":\"2026-10-29T10:00:00.000Z\"}",
+      "ephSk": "REtSWWBnbnV8g4qRmJ+mrbS7wsnQ197l7PP6AQgPFh0=",
+      "nonce": "eoGIj5adpKuyucDHztXc4+rx+P8GDRQb",
+      "keyVersion": 1,
+      "sealed": "eyJ2IjoxLCJpayI6IjlBaXRzS090bTJXRlNXWnVIQ0pRWHRoeGpMS2F0Rks5eUUwWEJXYXVyWEE9IiwiZWsiOiJoV2pnR0paR2RNWjBvTVRoME4wYTUyRldDdWhFTENQVllneVFDaC9jOFVVPSIsIm90ayI6bnVsbCwia3YiOjEsIm4iOiJlb0dJajVhZHBLdXl1Y0RIenRYYzQrcngrUDhHRFJRYiIsImMiOiJ4eWUzMnFFSDN0Z3pTRUk0YThzMVEwSFRUSjJac2JHeTZvUnc0VVRVQ20zU0VRQzl1eXlLSDVCU21nTk1INTVsU2FDZWlzSHdiQmhueVM4c2t2UnlCcE09In0="
+    },
+    {
+      "plaintext": "{\"text\":\"నమస్కారం 👋 வணக்கம் नमस्ते\",\"sentAt\":\"2026-10-29T10:00:01.000Z\"}",
+      "ephSk": "Y2pxeH+GjZSboqmwt77FzNPa4ejv9v0ECxIZICcuNTw=",
+      "nonce": "maCnrrW8w8rR2N/m7fT7AgkQFx4lLDM6",
+      "keyVersion": 1,
+      "sealed": "eyJ2IjoxLCJpayI6IjlBaXRzS090bTJXRlNXWnVIQ0pRWHRoeGpMS2F0Rks5eUUwWEJXYXVyWEE9IiwiZWsiOiJPMnBQeE1sdEFKMXNXT0lvY0Fsc0I3ZFd1N281ekZQVFpSaWV2akNJOVZnPSIsIm90ayI6bnVsbCwia3YiOjEsIm4iOiJtYUNucnJXOHc4clIyTi9tN2ZUN0Fna1FGeDRsTERNNiIsImMiOiIyK3ZpK3ljVDcrSGJMaVFaamVSWHg4R1EyWUdKbzRyNUs1M1grRzlHTnFjT1E4cjF3RUdCQS9TdzcrUEVuQThsM1E3alVGalQxWVRvUUpwdDdJdlJuQUhKWUZQU2xpdytGQnNYcXZ6amtkYW9tQnUwUnVITjJGcGNTdG1Yc3FiVGd2QmVRcHdRNUROcUVjUzYwQ1RxR2QyNVdPZXNyMUN0eFlkUGNYWGpRNnBJVGFkYVNRPT0ifQ=="
+    },
+    {
+      "plaintext": "",
+      "ephSk": "gomQl56lrLO6wcjP1t3k6/L5AAcOFRwjKjE4P0ZNVFs=",
+      "nonce": "uL/GzdTb4unw9/4FDBMaISgvNj1ES1JZ",
+      "keyVersion": 1,
+      "sealed": "eyJ2IjoxLCJpayI6IjlBaXRzS090bTJXRlNXWnVIQ0pRWHRoeGpMS2F0Rks5eUUwWEJXYXVyWEE9IiwiZWsiOiJVcmZ2L0E5cklCUEo3YTZIYTkwYXV4UmlhVmhyY2cxeG1qUWVaOTVHdzFnPSIsIm90ayI6bnVsbCwia3YiOjEsIm4iOiJ1TC9HemRUYjR1bnc5LzRGREJNYUlTZ3ZOajFFUzFKWiIsImMiOiJqZ3l4M2JRV00wRElBK3dMK09ycUtRPT0ifQ=="
+    }
+  ],
+  "tampered": "eyJ2IjoxLCJpayI6IkNNSU5USW8rV3VwajZhR0V4c3IreTBFL3ZZaFVES0VkVndjVEphanpCVkk9IiwiZWsiOiJ6eDk4UjcwVGYwekNGTWNYdHh3L0U3TEhVZXhSMldpUStqSWduOTZwWWdzPSIsIm90ayI6bnVsbCwia3YiOjMsIm4iOiJEaFVjSXlveE9EOUdUVlJiWW1sd2QzNkZqSk9hb2FpdiIsImMiOiJ0Z2tSVlppYk1mWE9uQUhZUDF6N0pha0xSaVFjR3NRL1BDMWtSRlhWNkwraElSYnlXM24xR0V1MXdBT3RJTlR1dWdLVXJCSk4zNitCbHBzNVZTMldTME09In0="
+}

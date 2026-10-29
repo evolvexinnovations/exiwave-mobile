@@ -27,6 +27,22 @@ class RuleBasedIntentParserTest {
     }
 
     @Test
+    void musicRequestsAsPeopleActuallyTypeThem() {
+        Intent yt = p.parse("play songs in YouTube", List.of());
+        assertThat(yt.type()).isEqualTo(Intent.Type.SEARCH_YOUTUBE);
+        assertThat(yt.slot("query")).isEqualTo("songs");
+        Intent sp = p.parse("can you play songs in spotify", List.of());
+        assertThat(sp.type()).isEqualTo(Intent.Type.SEARCH_SPOTIFY);
+        assertThat(sp.slot("query")).isEqualTo("songs");
+        assertThat(p.parse("play Naatu Naatu youtube", List.of()).slot("query")).isEqualTo("Naatu Naatu");
+        assertThat(p.parse("open youtube and play arijit singh songs", List.of()).slot("query")).isEqualTo("arijit singh songs");
+        assertThat(p.parse("spotify play lo-fi", List.of()).type()).isEqualTo(Intent.Type.SEARCH_SPOTIFY);
+        assertThat(p.parse("please play telugu hits on spotify please", List.of()).slot("query")).isEqualTo("telugu hits");
+        assertThat(p.parse("watch cricket highlights on youtube!", List.of()).slot("query")).isEqualTo("cricket highlights");
+        assertThat(p.parse("what is youtube", List.of()).type()).isEqualTo(Intent.Type.UNSUPPORTED);
+    }
+
+    @Test
     void callMediaDefaultsToAudioUnlessVideoRequested() {
         assertThat(p.parse("call Bob", List.of()).slot("media")).isEqualTo("AUDIO");       // no media → AUDIO
         assertThat(p.parse("call Bob on video", List.of()).slot("media")).isEqualTo("VIDEO");

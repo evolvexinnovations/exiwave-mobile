@@ -43,10 +43,13 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
     private final AuditService audit;
     private final ApplicationEventPublisher events;
     private final Clock clock;
+    private final com.exiwave.circles.verification.CommunityVerificationService verification;
 
     public CircleService(CircleRepositories.Circles circles, CircleRepositories.Members members, CircleRepositories.Items items,
                          UserService users, DeviceRepository devices, CommunicationAuthorizationService authz, RateLimiter rateLimiter,
-                         AuditService audit, ApplicationEventPublisher events, Clock clock) {
+                         AuditService audit, ApplicationEventPublisher events, Clock clock,
+                         com.exiwave.circles.verification.CommunityVerificationService verification) {
+        this.verification = verification;
         this.circles = circles;
         this.members = members;
         this.items = items;
@@ -63,7 +66,9 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
     public CircleView create(AuthenticatedUser me, CreateCircle req) {
         rateLimiter.check("circle:create:" + me.userId(), 20, Duration.ofHours(1));
         Instant now = clock.instant();
-        Circle c = circles.save(new Circle(req.name().trim(), req.kind(), req.description(), me.userId(), now));
+        Circle c = new Circle(req.name().trim(), req.kind(), req.description(), me.userId(), now);
+        if (req.sector() != null) c.setSector(req.sector(), now);   // classification only: verification stays UNVERIFIED
+        c = circles.save(c);
         members.save(new CircleMember(c.getId(), me.userId(), CircleMember.Role.OWNER, "ACTIVE", now));
         audit.success(me.userId(), me.deviceId(), "CIRCLE_CREATED", "circle", c.getId().toString());
         return view(c, me.userId());
@@ -73,6 +78,17 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
     public PageResponse<CircleView> mine(AuthenticatedUser me, String state, int page, int size) {
         var p = members.findByUserIdAndState(me.userId(), state == null ? "ACTIVE" : state, PageRequest.of(page, Math.min(size, 100)));
         return PageResponse.from(p, m -> view(circles.findById(m.getCircleId()).orElseThrow(), me.userId()));
+    }
+
+    /** Search the communities you belong to or are invited to, by name, sector and verification. */
+    @Transactional(readOnly = true)
+    public PageResponse<CircleView> search(AuthenticatedUser me, String q, String sector, String verified, int page, int size) {
+        if (sector != null && !java.util.Set.of("GOVERNMENT", "JOBS", "EDUCATION", "BUSINESS").contains(sector)) throw ApiException.badRequest("Unknown sector.");
+        String v = verified == null ? "all" : verified;
+        if (!java.util.Set.of("all", "verified", "unverified").contains(v)) throw ApiException.badRequest("verified must be all, verified or unverified.");
+        var p = circles.search(me.userId(), q == null || q.isBlank() ? null : q.trim(), sector, "verified".equals(v), "unverified".equals(v),
+                clock.instant(), PageRequest.of(page, Math.min(Math.max(size, 1), 100)));
+        return PageResponse.from(p, c -> view(c, me.userId()));
     }
 
     @Transactional(readOnly = true)
@@ -86,6 +102,12 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
         Circle c = active(circleId);
         requireModerator(circleId, me.userId());
         c.update(req.name() == null ? null : req.name().trim(), req.description(), clock.instant());
+        if (req.sector() != null && !req.sector().equals(c.getSector())) {
+            String old = c.getSector();
+            boolean review = c.setSector(req.sector(), clock.instant());
+            audit.record(me.userId(), me.deviceId(), "CIRCLE_SECTOR_CHANGED", "circle", circleId.toString(), "SUCCESS", (old == null ? "none" : old) + "->" + req.sector());
+            verification.onSectorChanged(c, old, me.userId(), review);
+        }
         notifyMembers(circleId, "circle.updated", me.userId());
         return view(circles.save(c), me.userId());
     }
@@ -274,7 +296,8 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
         Optional<CircleMember> m = members.findByCircleIdAndUserId(c.getId(), viewer);
         return new CircleView(c.getId(), c.getName(), c.getKind(), c.getDescription(), c.getCreatedBy(),
                 members.countByCircleIdAndState(c.getId(), "ACTIVE"), m.map(CircleMember::getRole).orElse(null),
-                m.map(CircleMember::getState).orElse(null), c.getCreatedAt(), c.getUpdatedAt());
+                m.map(CircleMember::getState).orElse(null), c.getCreatedAt(), c.getUpdatedAt(),
+                c.getSector(), com.exiwave.circles.verification.VerificationDtos.BadgeView.of(c, clock.instant()));
     }
 
     private static ItemView item(CircleItem i) {

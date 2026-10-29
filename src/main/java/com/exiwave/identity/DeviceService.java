@@ -110,10 +110,14 @@ public class DeviceService {
      * the caller (messaging). One one-time prekey is consumed per fetched device, if available.
      */
     @Transactional
-    public KeyBundles fetchKeyBundles(UUID targetUserId) {
+    public KeyBundles fetchKeyBundles(UUID targetUserId) { return fetchKeyBundles(targetUserId, null); }
+
+    /** As above, skipping {@code excludeDeviceId} entirely (its one-time prekeys are not consumed). */
+    @Transactional
+    public KeyBundles fetchKeyBundles(UUID targetUserId, UUID excludeDeviceId) {
         List<KeyBundle> out = new ArrayList<>();
         for (Device d : devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(targetUserId)) {
-            if (d.getIdentityKey() == null) continue;
+            if (d.getIdentityKey() == null || d.getId().equals(excludeDeviceId)) continue;
             List<String> otp = new ArrayList<>(readJson(d.getOneTimePrekeys()));
             String consumed = otp.isEmpty() ? null : otp.remove(0);
             if (consumed != null) {

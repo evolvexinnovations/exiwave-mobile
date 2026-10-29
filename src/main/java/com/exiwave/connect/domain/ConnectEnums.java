@@ -5,10 +5,16 @@ public final class ConnectEnums {
     private ConnectEnums() {}
 
     public enum PlatformRole { SUPER_ADMIN, PLATFORM_ADMIN }
-    public enum OrgCategory { GOVERNMENT, MUNICIPAL, PUBLIC_SERVICES, INSTITUTION, ENTERPRISE, OTHER }
+    public enum OrgCategory { GOVERNMENT, MUNICIPAL, PUBLIC_SERVICES, INSTITUTION, ENTERPRISE, BUSINESS, OTHER }
+    /** What the organization does; drives templates and defaults only, never engine behaviour. */
+    public enum Industry { RETAIL, RECRUITMENT, EDUCATION, CORPORATE, REAL_ESTATE, AUTOMOTIVE, LOGISTICS, HEALTHCARE, BANKING, GOVERNMENT, OTHER }
+    public enum BusinessStatus { ACTIVE, PAUSED, SUSPENDED }
+    public enum CatalogItemType { PRODUCT, SERVICE, SUPPORT, APPOINTMENT, INFO, LINK, WORKFLOW }
+    public enum CatalogStatus { DRAFT, PUBLISHED, HIDDEN }
+    public enum Availability { AVAILABLE, LIMITED, OUT_OF_STOCK, UNAVAILABLE }
     public enum OrgStatus { ACTIVE, SUSPENDED, ARCHIVED }
     /** Ordered from most to least privileged. */
-    public enum OrgRole { ORG_ADMIN, BUILDER, OPERATOR, VIEWER }
+    public enum OrgRole { ORG_OWNER, ORG_ADMIN, BUILDER, PUBLISHER, INTEGRATION_ADMIN, OPERATOR, SUPPORT_AGENT, AUDITOR, VIEWER }
     public enum MemberStatus { ACTIVE, REVOKED }
     public enum InvitationStatus { PENDING, ACCEPTED, REVOKED, EXPIRED }
 

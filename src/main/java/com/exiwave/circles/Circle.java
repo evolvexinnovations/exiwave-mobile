@@ -25,6 +25,26 @@ public class Circle {
     private Instant updatedAt;
     @Column(name = "deleted_at")
     private Instant deletedAt;
+    @Column(length = 16)
+    private String sector;
+    @Column(name = "verification_status", nullable = false, length = 16)
+    private String verificationStatus = "UNVERIFIED";
+    @Column(name = "verification_level", length = 24)
+    private String verificationLevel;
+    @Column(name = "verified_sector", length = 16)
+    private String verifiedSector;
+    @Column(name = "verified_org_name", length = 120)
+    private String verifiedOrgName;
+    @Column(name = "verified_at")
+    private Instant verifiedAt;
+    @Column(name = "verification_expires_at")
+    private Instant verificationExpiresAt;
+    @Column(name = "verified_by")
+    private UUID verifiedBy;
+    @Column(name = "verification_review_needed", nullable = false)
+    private boolean verificationReviewNeeded;
+    @Column(name = "expiry_notified_at")
+    private Instant expiryNotifiedAt;
     @Version
     private long version;
 
@@ -49,6 +69,62 @@ public class Circle {
     public Instant getUpdatedAt() { return updatedAt; }
     public long getVersion() { return version; }
     public boolean isDeleted() { return deletedAt != null; }
+
+    public String getSector() { return sector; }
+    public String getVerificationStatus() { return verificationStatus; }
+    public String getVerificationLevel() { return verificationLevel; }
+    public String getVerifiedSector() { return verifiedSector; }
+    public String getVerifiedOrgName() { return verifiedOrgName; }
+    public Instant getVerifiedAt() { return verifiedAt; }
+    public Instant getVerificationExpiresAt() { return verificationExpiresAt; }
+    public UUID getVerifiedBy() { return verifiedBy; }
+    public boolean isVerificationReviewNeeded() { return verificationReviewNeeded; }
+    public Instant getExpiryNotifiedAt() { return expiryNotifiedAt; }
+
+    /**
+     * Change the community's sector. Never grants anything; if the community is verified for a different
+     * sector it is flagged for review (and its badge stops showing as active until a reviewer reconfirms).
+     * Returns true when that flag was raised by this change.
+     */
+    public boolean setSector(String newSector, Instant now) {
+        this.sector = newSector;
+        this.updatedAt = now;
+        boolean flag = "VERIFIED".equals(verificationStatus) && verifiedSector != null && !verifiedSector.equals(newSector);
+        if (flag) this.verificationReviewNeeded = true;
+        else if ("VERIFIED".equals(verificationStatus) && verifiedSector != null && verifiedSector.equals(newSector)) this.verificationReviewNeeded = false;
+        return flag;
+    }
+
+    /** Only {@code CommunityVerificationService} calls these, after authorization and policy checks. */
+    public void markVerificationPending() { if (!"VERIFIED".equals(verificationStatus) && !"SUSPENDED".equals(verificationStatus)) verificationStatus = "PENDING"; }
+    public void markVerificationNotPending(String fallback) { if ("PENDING".equals(verificationStatus)) verificationStatus = fallback; }
+    public void grantVerification(String level, String orgName, UUID reviewer, Instant now, Instant expiresAt) {
+        this.verificationStatus = "VERIFIED";
+        this.verificationLevel = level;
+        this.verifiedSector = this.sector;
+        this.verifiedOrgName = orgName;
+        this.verifiedAt = now;
+        this.verifiedBy = reviewer;
+        this.verificationExpiresAt = expiresAt;
+        this.verificationReviewNeeded = false;
+        this.expiryNotifiedAt = null;
+        this.updatedAt = now;
+    }
+    public void reconfirmSector(UUID reviewer, Instant now) {
+        this.verifiedSector = this.sector;
+        this.verificationReviewNeeded = false;
+        this.verifiedBy = reviewer;
+        this.updatedAt = now;
+    }
+    /** SUSPENDED (reversible), REVOKED / EXPIRED (final until a new approved request), REJECTED (a request was refused). */
+    public void setVerificationStatus(String status, Instant now) {
+        this.verificationStatus = status;
+        if ("REVOKED".equals(status) || "REJECTED".equals(status) || "UNVERIFIED".equals(status)) {
+            this.verificationLevel = null; this.verifiedOrgName = null; this.verifiedSector = null; this.verificationExpiresAt = null; this.verificationReviewNeeded = false;
+        }
+        this.updatedAt = now;
+    }
+    public void markExpiryNotified(Instant now) { this.expiryNotifiedAt = now; }
 
     public void update(String name, String description, Instant now) {
         if (name != null) this.name = name;

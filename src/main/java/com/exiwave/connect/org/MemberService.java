@@ -95,6 +95,7 @@ public class MemberService {
     @Transactional
     public InviteResult invite(AuthenticatedUser me, UUID orgId, InviteMember req) {
         OrgContext ctx = access.require(me, orgId, Permission.MEMBERS_MANAGE);
+        requireOwnerFor(ctx, null, req.role());
         return doInvite(me, ctx.org(), req.phoneNumber(), req.role());
     }
 
@@ -172,7 +173,8 @@ public class MemberService {
     public MemberView changeRole(AuthenticatedUser me, UUID orgId, UUID userId, OrgRole role) {
         OrgContext ctx = access.require(me, orgId, Permission.MEMBERS_MANAGE);
         OrgMember m = members.findByOrgIdAndUserId(ctx.orgId(), userId).filter(OrgMember::isActive).orElseThrow(() -> ApiException.notFound("Member"));
-        if (m.getRole() == OrgRole.ORG_ADMIN && role != OrgRole.ORG_ADMIN) requireAnotherAdmin(ctx.orgId());
+        requireOwnerFor(ctx, m.getRole(), role);
+        if (isAdministrator(m.getRole()) && !isAdministrator(role)) requireAnotherAdmin(ctx.orgId());
         OrgRole before = m.getRole();
         m.setRole(role, clock.instant());
         members.save(m);
@@ -184,14 +186,26 @@ public class MemberService {
     public void revoke(AuthenticatedUser me, UUID orgId, UUID userId) {
         OrgContext ctx = access.require(me, orgId, Permission.MEMBERS_MANAGE);
         OrgMember m = members.findByOrgIdAndUserId(ctx.orgId(), userId).filter(OrgMember::isActive).orElseThrow(() -> ApiException.notFound("Member"));
-        if (m.getRole() == OrgRole.ORG_ADMIN) requireAnotherAdmin(ctx.orgId());
+        requireOwnerFor(ctx, m.getRole(), null);
+        if (isAdministrator(m.getRole())) requireAnotherAdmin(ctx.orgId());
         m.revoke(clock.instant());
         members.save(m);
         audit.recordOrg(orgId, me.userId(), me.deviceId(), "ORG_MEMBER_REVOKED", "user", userId.toString(), "SUCCESS", null);
     }
 
+    /** Owners and administrators both administer the organization; at least one must remain. */
+    static boolean isAdministrator(OrgRole role) { return role == OrgRole.ORG_OWNER || role == OrgRole.ORG_ADMIN; }
+
+    /** Only an owner (or a platform super admin) may grant, change or remove the owner role. */
+    private static void requireOwnerFor(OrgContext ctx, OrgRole current, OrgRole next) {
+        boolean touchesOwner = current == OrgRole.ORG_OWNER || next == OrgRole.ORG_OWNER;
+        if (touchesOwner && ctx.role() != OrgRole.ORG_OWNER && ctx.platformRole() != PlatformRole.SUPER_ADMIN)
+            throw new ApiException(com.exiwave.common.error.ErrorCode.FORBIDDEN, "Only an organization owner can grant or remove the owner role.");
+    }
+
     private void requireAnotherAdmin(UUID orgId) {
-        if (members.countByOrgIdAndStatusAndRole(orgId, MemberStatus.ACTIVE, OrgRole.ORG_ADMIN) <= 1)
+        if (members.countByOrgIdAndStatusAndRole(orgId, MemberStatus.ACTIVE, OrgRole.ORG_ADMIN)
+                + members.countByOrgIdAndStatusAndRole(orgId, MemberStatus.ACTIVE, OrgRole.ORG_OWNER) <= 1)
             throw new ApiException(com.exiwave.common.error.ErrorCode.BUSINESS_RULE_VIOLATION, "An organization must keep at least one administrator.");
     }
 

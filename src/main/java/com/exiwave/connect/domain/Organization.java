@@ -18,6 +18,12 @@ public class Organization {
     @Enumerated(EnumType.STRING) @Column(nullable = false, length = 16) private OrgStatus status;
     @Column(nullable = false, length = 500) private String description = "";
     @Column(nullable = false, columnDefinition = "text") private String settings = "{}";
+    @Enumerated(EnumType.STRING) @Column(length = 24) private ConnectEnums.Industry industry;
+    @Column(name = "logo_url", length = 500) private String logoUrl;
+    @Column(length = 300) private String website;
+    @Column(name = "contact_email", length = 255) private String contactEmail;
+    @Column(name = "contact_phone", length = 24) private String contactPhone;
+    @Column(name = "allowed_link_domains", nullable = false, length = 1000) private String allowedLinkDomains = "";
     @Column(name = "created_by") private UUID createdBy;
     @Column(name = "created_at", nullable = false) private Instant createdAt;
     @Column(name = "updated_at", nullable = false) private Instant updatedAt;
@@ -55,6 +61,24 @@ public class Organization {
         if (description != null) this.description = description;
         this.updatedAt = now;
     }
+    public ConnectEnums.Industry getIndustry() { return industry; }
+    public String getLogoUrl() { return logoUrl; }
+    public String getWebsite() { return website; }
+    public String getContactEmail() { return contactEmail; }
+    public String getContactPhone() { return contactPhone; }
+    /** Lower-case host names catalog links and checkout URLs may point to. */
+    public java.util.List<String> getAllowedLinkDomains() {
+        return allowedLinkDomains == null || allowedLinkDomains.isBlank() ? java.util.List.of() : java.util.List.of(allowedLinkDomains.split(","));
+    }
+    public void setProfile(ConnectEnums.Industry industry, String logoUrl, String website, String contactEmail, String contactPhone, Instant now) {
+        this.industry = industry;
+        this.logoUrl = logoUrl;
+        this.website = website;
+        this.contactEmail = contactEmail;
+        this.contactPhone = contactPhone;
+        this.updatedAt = now;
+    }
+    public void setAllowedLinkDomains(java.util.List<String> domains, Instant now) { this.allowedLinkDomains = String.join(",", domains); this.updatedAt = now; }
     public void setSettings(String settings, Instant now) { this.settings = settings; this.updatedAt = now; }
     public void setStatus(OrgStatus status, Instant now) { this.status = status; this.updatedAt = now; }
 }

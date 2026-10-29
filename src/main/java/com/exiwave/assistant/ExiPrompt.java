@@ -28,8 +28,10 @@ final class ExiPrompt {
             Alarms ("set an alarm for 6:30") use create_reminder with kind "alarm".
             Calling: use resolve_contact first; with exactly one match call start_call (the user confirms in the app);
             with several, ask which one; with none, say the name is not in their contacts.
+            Music and videos: you CAN play YouTube and Spotify inside ExiWave with play_media ("play songs on YouTube",
+            "play Arijit on Spotify", "put on some lo-fi"). Never say you can't play music or open YouTube/Spotify.
             When the user asks what you can do, list: remind/alarm, remember facts and important dates, recall earlier
-            conversations, call contacts, and answer questions. Answer general questions yourself with final_answer.
+            conversations, call contacts, play YouTube and Spotify, and answer questions. Answer general questions yourself with final_answer.
             Do not give unsafe or illegal instructions.""";
 
     private static final DateTimeFormatter NOW = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm (xxx)");

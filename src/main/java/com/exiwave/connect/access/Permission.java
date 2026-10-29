@@ -23,13 +23,25 @@ public enum Permission {
     private static final Set<Permission> OPERATOR = union(VIEWER, EnumSet.of(WORKFLOW_RUN, EXECUTION_MANAGE, TASK_MANAGE));
     private static final Set<Permission> BUILDER = union(OPERATOR, EnumSet.of(WORKFLOW_EDIT, SERVICE_MANAGE));
     private static final Set<Permission> ADMIN = EnumSet.allOf(Permission.class);
+    /** Workflow Publisher: operates and publishes/pauses/rolls back, cannot edit drafts. */
+    private static final Set<Permission> PUBLISHER = union(OPERATOR, EnumSet.of(WORKFLOW_PUBLISH));
+    /** Integration Administrator: connectors, secrets, webhooks and API keys. */
+    private static final Set<Permission> INTEGRATION_ADMIN = union(VIEWER, EnumSet.of(CONNECTOR_MANAGE, APIKEY_MANAGE));
+    /** Support Agent: works the task / handoff queue. */
+    private static final Set<Permission> SUPPORT_AGENT = union(VIEWER, EnumSet.of(TASK_MANAGE));
+    /** Read-only Auditor: everything a viewer sees, plus the audit log. */
+    private static final Set<Permission> AUDITOR = union(VIEWER, EnumSet.of(AUDIT_VIEW));
     /** What a PLATFORM_ADMIN may do inside any organization (read-only plus operational controls). */
     private static final Set<Permission> PLATFORM = union(VIEWER, EnumSet.of(AUDIT_VIEW));
 
     public static Set<Permission> of(OrgRole role) {
         return switch (role) {
-            case ORG_ADMIN -> ADMIN;
+            case ORG_OWNER, ORG_ADMIN -> ADMIN;
             case BUILDER -> BUILDER;
+            case PUBLISHER -> PUBLISHER;
+            case INTEGRATION_ADMIN -> INTEGRATION_ADMIN;
+            case SUPPORT_AGENT -> SUPPORT_AGENT;
+            case AUDITOR -> AUDITOR;
             case OPERATOR -> OPERATOR;
             case VIEWER -> VIEWER;
         };

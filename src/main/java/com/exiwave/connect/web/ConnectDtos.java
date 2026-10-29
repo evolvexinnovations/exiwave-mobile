@@ -21,10 +21,40 @@ public final class ConnectDtos {
 
     public record CreateOrg(@NotBlank @Size(max = 120) String name, @NotNull OrgCategory category, @Size(max = 500) String description,
                             @Size(max = 24) String adminPhoneNumber) {}
-    public record UpdateOrg(@Size(min = 1, max = 120) String name, OrgCategory category, @Size(max = 500) String description, Map<String, Object> settings) {}
+    public record UpdateOrg(@Size(min = 1, max = 120) String name, OrgCategory category, @Size(max = 500) String description, Map<String, Object> settings,
+                            @Valid OrgProfileUpdate profile) {}
+    /** Every field is optional; null = unchanged, "" = cleared. */
+    public record OrgProfileUpdate(Industry industry, @Size(max = 500) String logoUrl, @Size(max = 300) String website,
+                                   @Size(max = 255) @Email String contactEmail, @Size(max = 24) String contactPhone,
+                                   @Size(max = 20) List<@Size(max = 253) String> allowedLinkDomains) {}
+    public record OrgProfile(Industry industry, String logoUrl, String website, String contactEmail, String contactPhone, List<String> allowedLinkDomains) {}
     public record OrgStatusChange(@NotNull OrgStatus status, @Size(max = 300) String reason) {}
     public record OrgView(UUID id, String name, String slug, OrgCategory category, OrgStatus status, String description, Map<String, Object> settings,
-                          long members, long workflows, long activeWorkflows, long connectors, long services, Instant createdAt, Instant updatedAt, long version) {}
+                          long members, long workflows, long activeWorkflows, long connectors, long services, Instant createdAt, Instant updatedAt, long version,
+                          OrgProfile profile, long businessAccounts, long catalogItems) {}
+
+    // ---------------------------------------------------------------- business accounts (M1)
+    public record CreateBusinessAccount(@NotBlank @Size(max = 30) String handle, @NotBlank @Size(max = 80) String displayName, @Size(max = 200) String about) {}
+    public record UpdateBusinessAccount(@Size(min = 1, max = 80) String displayName, @Size(max = 200) String about, BusinessStatus status, Long expectedVersion) {}
+    public record BusinessAccountView(UUID id, UUID orgId, UUID userId, String handle, String displayName, String about, BusinessStatus status,
+                                      boolean verified, Instant verifiedAt, int keyVersion, Instant keyCreatedAt, Instant createdAt, Instant updatedAt, long version) {}
+    public record VerifyBusinessAccount(boolean verified) {}
+    /** What an app user sees when searching for a business. */
+    public record BusinessDirectoryEntry(UUID id, UUID userId, String handle, String displayName, String about, boolean verified,
+                                         String orgName, Industry industry, String logoUrl, String website) {}
+
+    // ---------------------------------------------------------------- catalog (M1)
+    public record SaveCatalogItem(@NotNull CatalogItemType type, @NotBlank @Size(max = 120) String name, @Size(max = 1000) String description,
+                                  @Size(max = 60) String category, @Size(max = 500) String imageUrl, @Min(-100000) @Max(100000) Integer displayOrder,
+                                  Availability availability, @PositiveOrZero @Max(100_000_000_000L) Long priceMinor, @Pattern(regexp = "^[A-Z]{3}$") String currency,
+                                  @Size(max = 120) String externalId, @Pattern(regexp = "NONE|OPEN_URL|START_WORKFLOW|SHOW_DETAILS") String actionType,
+                                  @Size(max = 500) String url, UUID workflowId, UUID serviceId,
+                                  @Size(max = 12) Map<@Pattern(regexp = "^[a-z]{2}(-[A-Z]{2})?$") String, Map<@Pattern(regexp = "name|description|category") String, @Size(max = 1000) String>> localized,
+                                  CatalogStatus status, Long expectedVersion) {}
+    public record CatalogItemView(UUID id, UUID orgId, CatalogItemType type, String name, String description, String category, String imageUrl,
+                                  int displayOrder, Availability availability, Long priceMinor, String currency, String externalId, String actionType,
+                                  String url, UUID workflowId, UUID serviceId, Map<String, Object> localized, CatalogStatus status,
+                                  Instant createdAt, Instant updatedAt, long version) {}
 
     public record UserRef(UUID userId, String displayName, String phoneHint) {}
     public record MemberView(UUID userId, String displayName, String phoneHint, OrgRole role, MemberStatus status, Instant joinedAt, UUID addedBy) {}

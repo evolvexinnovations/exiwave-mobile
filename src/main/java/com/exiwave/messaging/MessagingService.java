@@ -239,7 +239,7 @@ public class MessagingService implements AccountDataEraser {
         if (!touched.isEmpty()) {
             List<UUID> done = envelopes.findFullyAcknowledged(touched);
             if (!done.isEmpty()) {
-                // The server's copy is gone as soon as every device has it (or never will).
+                // The server's record is gone as soon as nothing is waiting on it (read, or will never be).
                 envelopes.deleteByIds(done);
                 metrics.counter("exiwave.messaging.envelopes_deleted", "reason", "acknowledged").increment(done.size());
             }
@@ -298,6 +298,11 @@ public class MessagingService implements AccountDataEraser {
     @Transactional
     public DeviceDtos.KeyBundles keyBundles(AuthenticatedUser me, UUID userId) {
         rateLimiter.check("keys:fetch:" + me.userId(), 120, Duration.ofMinutes(10));
+        if (userId.equals(me.userId())) {
+            // My own other devices (e.g. a linked web device): the phone encrypts its sent messages to them too,
+            // so they appear there. No contact authorization applies to yourself; never return the calling device.
+            return deviceService.fetchKeyBundles(userId, me.deviceId());
+        }
         Decision decision = authz.authorize(me.userId(), userId, Channel.MESSAGE);
         if (!decision.authorized()) throw new ApiException(ErrorCode.COMMUNICATION_NOT_ALLOWED, "You can't message this person right now.");
         return deviceService.fetchKeyBundles(userId);

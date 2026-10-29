@@ -52,6 +52,10 @@ public class User {
     private PhotoVisibility photoVisibility = PhotoVisibility.EVERYONE;
     @Column(name = "deletion_requested_at")
     private Instant deletionRequestedAt;
+    /** PERSON (signs in with a phone) or BUSINESS (an ExiWave Connect business account; never signs in). */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "account_type", nullable = false, length = 16)
+    private AccountType accountType = AccountType.PERSON;
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
     @Column(name = "updated_at", nullable = false)
@@ -68,6 +72,26 @@ public class User {
         this.createdAt = now;
         this.updatedAt = now;
     }
+
+    /**
+     * A business account owned by an ExiWave Connect organization. It has no phone number: the phone_hash column
+     * (NOT NULL UNIQUE) gets a value no HMAC can produce ("b:" + id), so phone sign-in and contact discovery never match it.
+     */
+    public static User business(String displayName, String about, Instant now) {
+        User u = new User();
+        u.id = UUID.randomUUID();
+        u.phoneHash = "b:" + u.id.toString().replace("-", "");
+        u.accountType = AccountType.BUSINESS;
+        u.displayName = displayName;
+        u.about = about == null ? "" : about;
+        u.photoVisibility = PhotoVisibility.EVERYONE;
+        u.createdAt = now;
+        u.updatedAt = now;
+        return u;
+    }
+
+    public AccountType getAccountType() { return accountType; }
+    public boolean isBusiness() { return accountType == AccountType.BUSINESS; }
 
     public UUID getId() { return id; }
     public String getPhoneHash() { return phoneHash; }
