@@ -10,7 +10,8 @@ import java.util.regex.Pattern;
 public class RuleBasedIntentParser implements IntentParser {
     private static final Pattern CALL = Pattern.compile("^(?:please\\s+)?(?:call|ring|phone|dial)\\s+(?<who>.+?)(?:\\s+(?:on|with)\\s+(?<media>video|audio))?[.!]?$", Pattern.CASE_INSENSITIVE);
     private static final Pattern VIDEO_CALL = Pattern.compile("^(?:please\\s+)?(?:video\\s*call|facetime)\\s+(?<who>.+?)[.!]?$", Pattern.CASE_INSENSITIVE);
-    private static final Pattern ADD = Pattern.compile("^(?:please\\s+)?(?:add|put)\\s+(?<item>.+?)\\s+(?:to|on)\\s+(?:my\\s+)?(?:(?<list>[\\w ]+?)\\s+)?(?:shopping\\s+)?list[.!]?$", Pattern.CASE_INSENSITIVE);
+    // "add curd and milk to my shopping list" — also the usual speech-to-text slips: "so/too/two the list", "in/into my list".
+    private static final Pattern ADD = Pattern.compile("^(?:(?:please|hey exi|exi)[,\\s]+)?(?:can you\\s+)?(?:add|put)\\s+(?<item>.+?)\\s+(?:to|on|in|into|so|too|two|tu|onto)\\s+(?:my\\s+|the\\s+)?(?:(?<list>[\\w ]+?)\\s+)?(?:shopping\\s+)?list[.!]?$", Pattern.CASE_INSENSITIVE);
     private static final Pattern REMIND = Pattern.compile("^(?:please\\s+)?remind\\s+me\\s+(?:to\\s+(?<task>.+?)\\s+)?(?<when>(?:at|in|on|tomorrow|today|tonight).+?)(?:\\s+to\\s+(?<task2>.+?))?[.!]?$", Pattern.CASE_INSENSITIVE);
     // "play X on/in YouTube", "play X youtube", "youtube play X", "can you play X on spotify", "open spotify and play X"
     private static final String LEAD = "^(?:(?:please|hey exi|exi)[,\\s]+)?(?:can you\\s+|could you\\s+|pls\\s+)?";
@@ -29,7 +30,9 @@ public class RuleBasedIntentParser implements IntentParser {
         if ((m = ADD.matcher(t)).matches()) {
             Map<String, String> s = new LinkedHashMap<>();
             s.put("item", m.group("item").trim());
-            if (m.group("list") != null) s.put("list", m.group("list").trim());
+            // "the shopping list" is the default list, not a list called "shopping".
+            String list = m.group("list") == null ? null : m.group("list").trim();
+            if (list != null && !list.matches("(?i)(?:my\\s+|the\\s+)?shopping")) s.put("list", list);
             return intent(Intent.Type.ADD_SHOPPING_ITEM, s);
         }
         if ((m = REMIND.matcher(t)).matches()) {

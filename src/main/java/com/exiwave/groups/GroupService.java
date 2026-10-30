@@ -10,10 +10,12 @@ import com.exiwave.common.lifecycle.AccountDataExporter;
 import com.exiwave.common.ratelimit.RateLimiter;
 import com.exiwave.common.security.AuthenticatedUser;
 import com.exiwave.groups.dto.GroupDtos.*;
+import com.exiwave.identity.ProfilePrivacyService;
 import com.exiwave.identity.UserService;
 import com.exiwave.identity.dto.UserDtos;
 import com.exiwave.privacy.Channel;
 import com.exiwave.privacy.CommunicationAuthorizationService;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -21,6 +23,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.*;
 
@@ -32,9 +35,10 @@ import java.util.*;
  */
 @Service
 public class GroupService implements GroupMembershipQuery, AccountDataEraser, AccountDataExporter {
-    private static final int MAX_MEMBERS = 256;
+    private static final int MAX_MEMBERS = 1024;
     private static final int MAX_GROUPS_PER_USER = 500;
     private static final Duration INVITE_TTL = Duration.ofDays(7);
+    static final String MANAGED = "This is the community's announcement group. Manage members in the community.";
 
     private final GroupRepositories.Groups groups;
     private final GroupRepositories.Members members;
@@ -45,10 +49,21 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
     private final AuditService audit;
     private final ApplicationEventPublisher events;
     private final Clock clock;
+    private final GroupRepositories.InviteLinks links;
+    private final GroupRepositories.JoinRequests requests;
+    private final ProfilePrivacyService profilePrivacy;
+    private final String inviteBaseUrl;
+    private static final SecureRandom RANDOM = new SecureRandom();
 
     public GroupService(GroupRepositories.Groups groups, GroupRepositories.Members members, GroupRepositories.Invites invites,
                         UserService users, CommunicationAuthorizationService authz, RateLimiter rateLimiter, AuditService audit,
-                        ApplicationEventPublisher events, Clock clock) {
+                        ApplicationEventPublisher events, Clock clock,
+                        GroupRepositories.InviteLinks links, GroupRepositories.JoinRequests requests, ProfilePrivacyService profilePrivacy,
+                        @Value("${exiwave.groups.invite-base-url:https://www.exiwave.org/g/}") String inviteBaseUrl) {
+        this.links = links;
+        this.requests = requests;
+        this.profilePrivacy = profilePrivacy;
+        this.inviteBaseUrl = inviteBaseUrl;
         this.groups = groups;
         this.members = members;
         this.invites = invites;
@@ -93,6 +108,7 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
         if (req.expectedVersion() != null && req.expectedVersion() != g.getVersion()) {
             throw new ApiException(ErrorCode.CONFLICT, "The group was changed by someone else. Refresh and try again.");
         }
+        if (g.isCommunityManaged() && (Boolean.FALSE.equals(req.onlyAdminsPost()) || Boolean.FALSE.equals(req.onlyAdminsInvite()))) throw ApiException.invalidState(MANAGED);
         g.update(req.name() == null ? null : req.name().trim(), req.description(), req.onlyAdminsPost(), req.onlyAdminsInvite(), clock.instant());
         groups.save(g);
         emit(g.getId(), "group.updated", me.userId(), null);
@@ -104,6 +120,7 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
         GroupChat g = active(groupId);
         GroupMember m = requireMember(groupId, me.userId());
         if (m.getRole() != GroupMember.Role.OWNER) throw ApiException.forbidden("Only the owner can delete the group.");
+        if (g.isCommunityManaged()) throw ApiException.invalidState(MANAGED);
         List<UUID> ids = memberIds(groupId);
         g.delete(clock.instant());
         groups.save(g);
@@ -132,6 +149,8 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
         GroupChat g = active(groupId);
         requireAdmin(groupId, me.userId());
         rateLimiter.check("group:settings:" + me.userId(), 60, Duration.ofHours(1));
+        if (g.isCommunityManaged() && (req.whoCanSendMessages() == Audience.ALL_MEMBERS || req.whoCanAddMembers() == Audience.ALL_MEMBERS
+                || Boolean.TRUE.equals(req.joinApproval()))) throw ApiException.invalidState(MANAGED);
         Boolean show = req.showReadReceipts();
         Boolean track = req.trackReadReceipts();
         if (Boolean.TRUE.equals(show) && track == null && !g.isTrackReadReceipts()) track = true;
@@ -142,6 +161,14 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
                 req.whoCanSendMessages() == null ? null : req.whoCanSendMessages() == Audience.ADMINS_ONLY,
                 req.whoCanAddMembers() == null ? null : req.whoCanAddMembers() == Audience.ADMINS_ONLY,
                 me.userId(), clock.instant());
+        if (g.setJoinApproval(req.joinApproval(), me.userId(), clock.instant())) {
+            changed = new ArrayList<>(changed);
+            changed.add("joinApproval");
+            // Turning approval off lets everyone who was waiting in.
+            if (Boolean.FALSE.equals(req.joinApproval())) {
+                for (GroupJoinRequest r : requests.findByGroupIdAndStateOrderByCreatedAtAsc(groupId, "PENDING")) approveInternal(g, r, me.userId());
+            }
+        }
         if (!changed.isEmpty()) {
             groups.save(g);
             audit.record(me.userId(), me.deviceId(), "GROUP_SETTINGS_UPDATED", "group", groupId.toString(), "SUCCESS", "changed=" + String.join(",", changed));
@@ -157,7 +184,8 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
                 g.isOnlyAdminsInvite() ? Audience.ADMINS_ONLY : Audience.ALL_MEMBERS,
                 Audience.ADMINS_ONLY,
                 "PERSONAL", "PERSONAL",
-                canEdit, g.getSettingsUpdatedBy(), g.getSettingsUpdatedAt());
+                canEdit, g.getSettingsUpdatedBy(), g.getSettingsUpdatedAt(),
+                g.isJoinApproval(), canEdit && requests != null ? requests.countByGroupIdAndState(g.getId(), "PENDING") : 0);
     }
 
     // ------------------------------------------------------------------ membership
@@ -176,10 +204,11 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
     public Map<String, Integer> invite(AuthenticatedUser me, UUID groupId, InviteRequest req) {
         GroupChat g = active(groupId);
         GroupMember inviter = requireMember(groupId, me.userId());
+        if (g.isCommunityManaged()) throw ApiException.invalidState(MANAGED);
         if (g.isOnlyAdminsInvite() && !inviter.isAdmin()) throw ApiException.forbidden("Only admins can invite to this group.");
         rateLimiter.check("group:invite:" + me.userId(), 200, Duration.ofHours(1));
         Instant now = clock.instant();
-        int sent = 0, skipped = 0;
+        int sent = 0, skipped = 0, invited = 0;
         long count = members.countByGroupId(groupId);
         for (UUID userId : new LinkedHashSet<>(req.userIds())) {
             if (userId.equals(me.userId()) || members.findByGroupIdAndUserId(groupId, userId).isPresent()
@@ -189,6 +218,15 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
             }
             if (count + sent >= MAX_MEMBERS) { skipped++; continue; }
             if (!authz.authorize(me.userId(), userId, Channel.MESSAGE).authorized()) { skipped++; continue; }
+            // "Who can add me to groups": when they don't allow this person to add them, send a private
+            // invite they can accept from their chats list instead (WhatsApp behaviour).
+            if (profilePrivacy != null && !profilePrivacy.canAddToGroups(userId, me.userId())) {
+                GroupInvite pending = invites.save(new GroupInvite(groupId, me.userId(), userId, now, now.plus(INVITE_TTL)));
+                invited++;
+                Map<String, String> idata = Map.of("inviteId", pending.getId().toString(), "groupId", groupId.toString(), "inviterId", me.userId().toString(), "groupName", g.getName());
+                events.publishEvent(new DomainEvents.PushRequested(userId, null, "group.invited", "ginv:" + groupId + ":" + userId, idata, false, false));
+                continue;
+            }
             // WhatsApp-style: people you're allowed to message are ADDED straight away (they can leave any time).
             // The invite row is kept (already ACCEPTED) as the audit trail of who added whom.
             GroupInvite inv = new GroupInvite(groupId, me.userId(), userId, now, now.plus(INVITE_TTL));
@@ -201,7 +239,7 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
             events.publishEvent(new DomainEvents.PushRequested(userId, null, "group.added", "gadd:" + groupId + ":" + userId, data, false, false));
             emit(groupId, "group.member-joined", me.userId(), userId);
         }
-        return Map.of("sent", sent, "skipped", skipped);
+        return Map.of("sent", sent, "skipped", skipped, "invited", invited);
     }
 
     @Transactional(readOnly = true)
@@ -238,6 +276,7 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
     public void leave(AuthenticatedUser me, UUID groupId) {
         GroupChat g = active(groupId);
         GroupMember m = requireMember(groupId, me.userId());
+        if (g.isCommunityManaged()) throw ApiException.invalidState("Leave the community to stop getting its announcements. You can mute them instead.");
         List<GroupMember> all = members.findByGroupId(groupId);
         if (m.getRole() == GroupMember.Role.OWNER) {
             // Hand ownership to the longest-standing admin, else member; delete when empty.
@@ -254,12 +293,16 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
             members.save(next.get());
         }
         members.delete(m);
-        emit(groupId, "group.member-left", me.userId(), me.userId());
+        // WhatsApp: leaving is quiet — only the admins (and your own devices) are told, not every member.
+        List<UUID> told = new ArrayList<>(members.findByGroupId(groupId).stream().filter(GroupMember::isAdmin).map(GroupMember::getUserId).toList());
+        told.add(me.userId());
+        events.publishEvent(new DomainEvents.GroupEvent(groupId, "group.member-left", me.userId(), me.userId(), told));
     }
 
     @Transactional
     public void removeMember(AuthenticatedUser me, UUID groupId, UUID userId) {
-        active(groupId);
+        GroupChat managed = active(groupId);
+        if (managed.isCommunityManaged()) throw ApiException.invalidState(MANAGED);
         GroupMember actor = requireAdmin(groupId, me.userId());
         GroupMember target = members.findByGroupIdAndUserId(groupId, userId).orElseThrow(() -> ApiException.notFound("Member"));
         if (target.getRole() == GroupMember.Role.OWNER) throw ApiException.forbidden("The owner cannot be removed.");
@@ -271,7 +314,7 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
 
     @Transactional
     public void setRole(AuthenticatedUser me, UUID groupId, UUID userId, SetRole req) {
-        active(groupId);
+        if (active(groupId).isCommunityManaged()) throw ApiException.invalidState(MANAGED);
         GroupMember actor = requireMember(groupId, me.userId());
         if (actor.getRole() != GroupMember.Role.OWNER) throw ApiException.forbidden("Only the owner can change roles.");
         GroupMember target = members.findByGroupIdAndUserId(groupId, userId).orElseThrow(() -> ApiException.notFound("Member"));
@@ -284,6 +327,186 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
         members.save(target);
         audit.success(me.userId(), me.deviceId(), "GROUP_ROLE_SET", "group", groupId + ":" + userId + ":" + req.role());
         emit(groupId, "group.role-changed", me.userId(), userId);
+    }
+
+    // ------------------------------------------------------------------ invite links & join requests
+
+    /** The group's link (created on first ask). Members may see it unless only admins may add people. */
+    @Transactional
+    public InviteLinkView inviteLink(AuthenticatedUser me, UUID groupId) {
+        GroupChat g = active(groupId);
+        GroupMember m = requireMember(groupId, me.userId());
+        if (g.isCommunityManaged()) throw ApiException.invalidState(MANAGED);
+        if (g.isOnlyAdminsInvite() && !m.isAdmin()) throw ApiException.forbidden("Only admins can share this group's link.");
+        GroupInviteLink link = links.findById(groupId).orElseGet(() -> links.save(new GroupInviteLink(groupId, newToken(), me.userId(), clock.instant())));
+        return linkView(link);
+    }
+
+    /** Reset the link: the old one stops working at once. Admins only. */
+    @Transactional
+    public InviteLinkView resetInviteLink(AuthenticatedUser me, UUID groupId) {
+        if (active(groupId).isCommunityManaged()) throw ApiException.invalidState(MANAGED);
+        requireAdmin(groupId, me.userId());
+        rateLimiter.check("group:link:" + me.userId(), 30, Duration.ofHours(1));
+        Instant now = clock.instant();
+        GroupInviteLink link = links.findById(groupId).orElse(null);
+        if (link == null) link = new GroupInviteLink(groupId, newToken(), me.userId(), now);
+        else link.reset(newToken(), me.userId(), now);
+        audit.success(me.userId(), me.deviceId(), "GROUP_LINK_RESET", "group", groupId.toString());
+        return linkView(links.save(link));
+    }
+
+    @Transactional(readOnly = true)
+    public GroupPreview preview(AuthenticatedUser me, String token) {
+        rateLimiter.check("group:preview:" + me.userId(), 120, Duration.ofHours(1));
+        GroupChat g = byToken(token);
+        boolean member = members.findByGroupIdAndUserId(g.getId(), me.userId()).isPresent();
+        boolean pending = requests.findByGroupIdAndUserIdAndState(g.getId(), me.userId(), "PENDING").isPresent();
+        return new GroupPreview(g.getId(), g.getName(), g.getDescription(), members.countByGroupId(g.getId()), g.getAvatarUpdatedAt(),
+                g.isJoinApproval(), member, pending);
+    }
+
+    /** Join through a link: straight in, or a request when the group approves new members. */
+    @Transactional
+    public JoinResult join(AuthenticatedUser me, String token) {
+        rateLimiter.check("group:join:" + me.userId(), 60, Duration.ofHours(1));
+        GroupChat g = byToken(token);
+        if (members.findByGroupIdAndUserId(g.getId(), me.userId()).isPresent()) return new JoinResult("JOINED", view(g, me.userId()));
+        if (members.countByGroupId(g.getId()) >= MAX_MEMBERS) throw ApiException.invalidState("The group is full.");
+        if (members.findByUserId(me.userId()).size() >= MAX_GROUPS_PER_USER) throw ApiException.badRequest("Group limit reached.");
+        Instant now = clock.instant();
+        if (g.isJoinApproval()) {
+            if (requests.findByGroupIdAndUserIdAndState(g.getId(), me.userId(), "PENDING").isEmpty()) {
+                requests.save(new GroupJoinRequest(g.getId(), me.userId(), now));
+                List<UUID> admins = members.findByGroupId(g.getId()).stream().filter(GroupMember::isAdmin).map(GroupMember::getUserId).toList();
+                events.publishEvent(new DomainEvents.GroupEvent(g.getId(), "group.join-requested", me.userId(), me.userId(), admins));
+                for (UUID a : admins) events.publishEvent(new DomainEvents.PushRequested(a, null, "group.join-requested", "gjr:" + g.getId() + ":" + me.userId(),
+                        Map.of("groupId", g.getId().toString(), "groupName", g.getName(), "userId", me.userId().toString()), false, false));
+            }
+            return new JoinResult("REQUESTED", null);
+        }
+        GroupInviteLink link = links.findByToken(token).orElseThrow();
+        members.save(new GroupMember(g.getId(), me.userId(), GroupMember.Role.MEMBER, link.getCreatedBy(), now));
+        audit.success(me.userId(), me.deviceId(), "GROUP_JOINED_BY_LINK", "group", g.getId().toString());
+        emit(g.getId(), "group.member-joined", me.userId(), me.userId());
+        return new JoinResult("JOINED", view(g, me.userId()));
+    }
+
+    /** Withdraw my own pending request. */
+    @Transactional
+    public void cancelJoinRequest(AuthenticatedUser me, String token) {
+        GroupChat g = byToken(token);
+        requests.findByGroupIdAndUserIdAndState(g.getId(), me.userId(), "PENDING").ifPresent(r -> { r.decide("CANCELLED", me.userId(), clock.instant()); requests.save(r); });
+    }
+
+    @Transactional(readOnly = true)
+    public List<JoinRequestView> joinRequests(AuthenticatedUser me, UUID groupId) {
+        active(groupId);
+        requireAdmin(groupId, me.userId());
+        List<GroupJoinRequest> rs = requests.findByGroupIdAndStateOrderByCreatedAtAsc(groupId, "PENDING");
+        Map<UUID, UserDtos.PublicProfile> profiles = users.publicProfiles(rs.stream().map(GroupJoinRequest::getUserId).toList());
+        return rs.stream().map(r -> new JoinRequestView(r.getUserId(), profiles.containsKey(r.getUserId()) ? profiles.get(r.getUserId()).displayName() : "", r.getCreatedAt())).toList();
+    }
+
+    @Transactional
+    public void decideJoinRequest(AuthenticatedUser me, UUID groupId, UUID userId, boolean approve) {
+        GroupChat g = active(groupId);
+        requireAdmin(groupId, me.userId());
+        GroupJoinRequest r = requests.findByGroupIdAndUserIdAndState(groupId, userId, "PENDING").orElseThrow(() -> ApiException.notFound("Request"));
+        if (approve) {
+            if (members.countByGroupId(groupId) >= MAX_MEMBERS) throw ApiException.invalidState("The group is full.");
+            approveInternal(g, r, me.userId());
+        } else {
+            r.decide("REJECTED", me.userId(), clock.instant());
+            requests.save(r);
+        }
+        audit.success(me.userId(), me.deviceId(), approve ? "GROUP_REQUEST_APPROVED" : "GROUP_REQUEST_REJECTED", "group", groupId + ":" + userId);
+    }
+
+    private void approveInternal(GroupChat g, GroupJoinRequest r, UUID by) {
+        Instant now = clock.instant();
+        r.decide("APPROVED", by, now);
+        requests.save(r);
+        if (members.findByGroupIdAndUserId(g.getId(), r.getUserId()).isEmpty() && members.countByGroupId(g.getId()) < MAX_MEMBERS) {
+            members.save(new GroupMember(g.getId(), r.getUserId(), GroupMember.Role.MEMBER, by, now));
+            emit(g.getId(), "group.member-joined", by, r.getUserId());
+            events.publishEvent(new DomainEvents.PushRequested(r.getUserId(), null, "group.added", "gadd:" + g.getId() + ":" + r.getUserId(),
+                    Map.of("groupId", g.getId().toString(), "inviterId", by.toString(), "groupName", g.getName()), false, false));
+        }
+    }
+
+    private GroupChat byToken(String token) {
+        if (token == null || token.length() < 10 || token.length() > 40) throw ApiException.notFound("Invite link");
+        GroupInviteLink link = links.findByToken(token).orElseThrow(() -> ApiException.notFound("Invite link"));
+        return active(link.getGroupId());
+    }
+
+    private InviteLinkView linkView(GroupInviteLink l) {
+        return new InviteLinkView(l.getGroupId(), l.getToken(), inviteBaseUrl + l.getToken(), l.getCreatedAt());
+    }
+
+    private static String newToken() {
+        byte[] b = new byte[18];
+        RANDOM.nextBytes(b);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(b); // 24 url-safe chars
+    }
+
+    // ------------------------------------------------------------------ community announcement groups
+    // Membership is driven by CircleService (join / leave / remove / role change); the member-facing
+    // endpoints above refuse to change it directly. Circles cap at 500 members, below MAX_MEMBERS.
+
+    /** Creates the announcement group for a community, with {@code ownerId} as its owner. */
+    @Transactional
+    public UUID createAnnouncementGroup(UUID communityId, String communityName, UUID ownerId) {
+        Instant now = clock.instant();
+        String name = communityName == null || communityName.isBlank() ? "Announcements" : communityName.trim();
+        GroupChat g = groups.save(GroupChat.announcements(communityId, name.length() > 100 ? name.substring(0, 100) : name, ownerId, now));
+        members.save(new GroupMember(g.getId(), ownerId, GroupMember.Role.OWNER, ownerId, now));
+        emit(g.getId(), "group.member-joined", ownerId, ownerId);
+        return g.getId();
+    }
+
+    /**
+     * Mirror one community member into the announcement group: {@code role} null removes them, otherwise
+     * they are added (or their role updated). Never fails the community action: someone already in the
+     * maximum number of groups is simply not added.
+     */
+    @Transactional
+    public void syncCommunityMember(UUID groupId, UUID userId, GroupMember.Role role, UUID actor) {
+        GroupChat g = groups.findById(groupId).filter(x -> !x.isDeleted() && x.isCommunityManaged()).orElse(null);
+        if (g == null) return;
+        Optional<GroupMember> existing = members.findByGroupIdAndUserId(groupId, userId);
+        if (role == null) {
+            if (existing.isEmpty()) return;
+            members.delete(existing.get());
+            List<UUID> told = new ArrayList<>(members.findByGroupId(groupId).stream().filter(GroupMember::isAdmin).map(GroupMember::getUserId).toList());
+            told.add(userId);
+            events.publishEvent(new DomainEvents.GroupEvent(groupId, "group.member-left", actor, userId, told));
+            return;
+        }
+        if (existing.isPresent()) {
+            if (existing.get().getRole() != role) {
+                existing.get().setRole(role);
+                members.save(existing.get());
+                emit(groupId, "group.role-changed", actor, userId);
+            }
+            return;
+        }
+        if (members.countByGroupId(groupId) >= MAX_MEMBERS || members.findByUserId(userId).size() >= MAX_GROUPS_PER_USER) return;
+        members.save(new GroupMember(groupId, userId, role, actor, clock.instant()));
+        emit(groupId, "group.member-joined", actor, userId);
+    }
+
+    /** The community was deleted: its announcement group goes with it. */
+    @Transactional
+    public void deleteAnnouncementGroup(UUID groupId, UUID actor) {
+        GroupChat g = groups.findById(groupId).filter(x -> !x.isDeleted() && x.isCommunityManaged()).orElse(null);
+        if (g == null) return;
+        List<UUID> ids = memberIds(groupId);
+        g.delete(clock.instant());
+        groups.save(g);
+        members.deleteAll(members.findByGroupId(groupId));
+        events.publishEvent(new DomainEvents.GroupEvent(groupId, "group.deleted", actor, null, ids));
     }
 
     // ------------------------------------------------------------------ GroupMembershipQuery
@@ -366,6 +589,7 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
         }
         members.deleteByUserId(userId);
         invites.deleteAllInvolving(userId);
+        if (requests != null) requests.deleteByUserId(userId);
     }
 
     @Override

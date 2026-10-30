@@ -21,6 +21,9 @@ public final class ExecutionContext {
     private final Instant deadline;
     private ServiceRequest request;
     private int attempt = 1;
+    /** Business chat: the conversation engine's template context and its live variables (see {@link #conversation}). */
+    private Map<String, Object> chatContext;
+    private Map<String, Object> chatVars;
 
     public ExecutionContext(WorkflowExecution execution, String workflowName, Map<String, Object> input, ServiceRequest request, Instant deadline) {
         this.execution = execution;
@@ -28,6 +31,15 @@ public final class ExecutionContext {
         this.input = input;
         this.request = request;
         this.deadline = deadline;
+    }
+
+    /** Context for a logic/action step inside a business chat: templates see input, vars, nodes, customer and business. */
+    public static ExecutionContext conversation(WorkflowExecution execution, String workflowName, Map<String, Object> chatContext,
+                                                Map<String, Object> chatVars, Instant deadline) {
+        ExecutionContext c = new ExecutionContext(execution, workflowName, Map.of(), null, deadline);
+        c.chatContext = chatContext;
+        c.chatVars = chatVars;
+        return c;
     }
 
     public WorkflowExecution execution() { return execution; }
@@ -39,7 +51,7 @@ public final class ExecutionContext {
     public void request(ServiceRequest r) { this.request = r; }
     public int attempt() { return attempt; }
     void attempt(int a) { this.attempt = a; }
-    public Map<String, Object> userVars() { return vars; }
+    public Map<String, Object> userVars() { return chatVars != null ? chatVars : vars; }
 
     public void nodeOutput(String nodeId, Object output) {
         Map<String, Object> m = new LinkedHashMap<>();
@@ -49,9 +61,12 @@ public final class ExecutionContext {
 
     public Map<String, Object> vars() {
         Map<String, Object> ctx = new LinkedHashMap<>();
-        ctx.put("input", input);
-        ctx.put("vars", vars);
-        ctx.put("nodes", nodes);
+        if (chatContext != null) ctx.putAll(chatContext);
+        else {
+            ctx.put("input", input);
+            ctx.put("vars", vars);
+            ctx.put("nodes", nodes);
+        }
         Map<String, Object> ex = new LinkedHashMap<>();
         ex.put("id", execution.getId().toString());
         ex.put("trigger", execution.getTriggerType());

@@ -42,7 +42,8 @@ public class ExpoPushProvider implements PushProvider {
             Map<String, Object> msg = new LinkedHashMap<>();
             msg.put("to", m.token());
             msg.put("title", title(m.type(), m.data()));
-            msg.put("body", bodyFor(m.type()));
+            // Channels are public broadcasts (not end-to-end encrypted), so the post preview can be shown.
+            msg.put("body", "channel.post".equals(m.type()) && !m.data().getOrDefault("preview", "").isBlank() ? m.data().get("preview") : bodyFor(m.type()));
             msg.put("priority", m.highPriority() ? "high" : "default");
             // Android: the channel decides the sound/vibration/lock-screen behaviour (set up by the app);
             // iOS: play the per-category sound bundled with the app (falls back to the system sound).
@@ -92,6 +93,7 @@ public class ExpoPushProvider implements PushProvider {
             case "group.added" -> data.getOrDefault("groupName", "").isBlank() ? "Added to a group" : "Added to " + data.get("groupName");
             case "circle.added" -> "Added to a circle";
             case "status.new" -> "New status";
+            case "channel.post" -> data.getOrDefault("channelName", "").isBlank() ? "Channel update" : data.get("channelName");
             case "circle.event" -> "Circle update";
             case "circle.verification" -> "Community verification";
             case "verification.queue" -> "Verification review";
@@ -119,6 +121,7 @@ public class ExpoPushProvider implements PushProvider {
             case "game.finished" -> "Your match has finished. See how you did.";
             case "circle.verification" -> "There's an update on your community's verification.";
             case "verification.queue" -> "A community verification request needs review.";
+            case "channel.post" -> "New update from a channel you follow.";
             default -> "Open ExiWave to see what's new.";
         };
     }
@@ -135,6 +138,7 @@ public class ExpoPushProvider implements PushProvider {
         if (type.startsWith("message.")) return "GROUP".equals(data.get("conversationType")) ? CH_GROUP : CH_PERSONAL;
         if (type.startsWith("group.")) return CH_GROUP;
         if (type.startsWith("circle.")) return CH_COMMUNITY;   // circles are ExiWave's communities
+        if (type.startsWith("channel.")) return CH_COMMUNITY;  // channel updates: the quieter community channel
         return CH_DEFAULT;
     }
 

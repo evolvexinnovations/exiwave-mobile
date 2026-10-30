@@ -13,6 +13,8 @@ import com.exiwave.identity.dto.UserDtos;
 import com.exiwave.lists.ListDtos;
 import com.exiwave.lists.Reminder;
 import com.exiwave.lists.ReminderService;
+import com.exiwave.lists.ShoppingList;
+import com.exiwave.lists.ShoppingListService;
 import com.exiwave.memory.ConversationHistoryService;
 import com.exiwave.memory.MemoryService;
 import com.exiwave.privacy.Channel;
@@ -89,6 +91,14 @@ public class AssistantTools {
             new ToolSpec("start_call", "Start an in-app call with ONE resolved contact. The user will be asked to confirm.", obj(props("contactUserId", str("userId from resolve_contact."), "media", enm("Audio or video.", "audio", "video")), "contactUserId")),
             new ToolSpec("play_media", "Play music or videos INSIDE ExiWave: YouTube (videos, songs) or Spotify (songs, artists, playlists, podcasts). Use for 'play …', 'put on …', 'I want to listen to …'. If the user names no service, use youtube. If they name nothing specific (\"play some songs\"), pick a sensible query from their words and language (e.g. 'latest Telugu hit songs') instead of asking.",
                     obj(props("service", enm("Where to play.", "youtube", "spotify"), "query", str("What to search and play, e.g. 'Arijit Singh romantic songs', 'lo-fi study music', 'Naatu Naatu'.")), "service", "query")),
+            new ToolSpec("add_to_shopping_list", "Add one or more items to the user's shopping list (creates a list called 'Shopping' if they have none). Split 'curd and milk' into two items. Use whenever the user wants to buy, get or pick up something, or says 'add … to my list'.",
+                    obj(props("items", Map.of("type", "array", "items", Map.of("type", "string"), "description", "Each item on its own, e.g. ['curd', 'milk']. Keep quantities in the text, e.g. '2 kg rice'."),
+                            "list", str("List name only if the user named one, e.g. 'groceries'.")), "items")),
+            new ToolSpec("show_shopping_list", "Read out what is on the user's shopping list (open items first).", obj(props("list", str("List name if the user named one.")))),
+            new ToolSpec("check_off_shopping_item", "Mark items as bought (or remove them when the user says remove/delete).", obj(props(
+                    "items", Map.of("type", "array", "items", Map.of("type", "string"), "description", "Items as the user said them."),
+                    "remove", Map.of("type", "boolean", "description", "true = delete from the list; false = tick as bought."),
+                    "list", str("List name if the user named one.")), "items")),
             new ToolSpec("ask_clarification", "Ask the user ONE short question when something essential is ambiguous (AM/PM, which contact, which date).", obj(props("question", str("The question."), "options", Map.of("type", "array", "items", Map.of("type", "string"), "description", "Optional quick-reply choices.")), "question")),
             new ToolSpec("final_answer", "Reply to the user. Use after tools have run, or directly for questions and chat.", obj(props("message", str("What to say.")), "message"))
     );
@@ -104,18 +114,27 @@ public class AssistantTools {
     private final ObjectMapper mapper;
     private final Clock clock;
     private final MediaSearch media;
+    private final ShoppingListService lists;
 
     public AssistantTools(MemoryService memory, ConversationHistoryService conversations, ReminderService reminders, ImportantDateService dates,
                           ContactRepository contacts, UserService users, CommunicationAuthorizationService authz,
                           AssistantConfirmationRepository confirmations, ObjectMapper mapper, Clock clock) {
-        this(memory, conversations, reminders, dates, contacts, users, authz, confirmations, mapper, clock, MediaSearch.disabled());
+        this(memory, conversations, reminders, dates, contacts, users, authz, confirmations, mapper, clock, MediaSearch.disabled(), null);
+    }
+
+    public AssistantTools(MemoryService memory, ConversationHistoryService conversations, ReminderService reminders, ImportantDateService dates,
+                          ContactRepository contacts, UserService users, CommunicationAuthorizationService authz,
+                          AssistantConfirmationRepository confirmations, ObjectMapper mapper, Clock clock, MediaSearch media) {
+        this(memory, conversations, reminders, dates, contacts, users, authz, confirmations, mapper, clock, media, null);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
     public AssistantTools(MemoryService memory, ConversationHistoryService conversations, ReminderService reminders, ImportantDateService dates,
                           ContactRepository contacts, UserService users, CommunicationAuthorizationService authz,
-                          AssistantConfirmationRepository confirmations, ObjectMapper mapper, Clock clock, MediaSearch media) {
+                          AssistantConfirmationRepository confirmations, ObjectMapper mapper, Clock clock, MediaSearch media,
+                          ShoppingListService lists) {
         this.media = media;
+        this.lists = lists;
         this.memory = memory;
         this.conversations = conversations;
         this.reminders = reminders;
@@ -194,6 +213,9 @@ public class AssistantTools {
                 }
                 case "start_call" -> startCall(ctx, a);
                 case "play_media" -> new Finish(playMedia(text(a, "service", "youtube"), text(a, "query", null)));
+                case "add_to_shopping_list" -> addToList(ctx, a);
+                case "show_shopping_list" -> showList(ctx, a);
+                case "check_off_shopping_item" -> checkOff(ctx, a);
                 default -> failed(tool, "Unknown tool.");
             };
         } catch (ApiException e) {
@@ -268,6 +290,92 @@ public class AssistantTools {
         }
         List<Map<String, Object>> exact = matches.stream().filter(m -> Boolean.TRUE.equals(m.get("exact"))).toList();
         return exact.size() == 1 ? exact : matches;
+    }
+
+    // ------------------------------------------------------------------ shopping lists
+
+    static List<String> items(JsonNode a) {
+        List<String> out = new ArrayList<>();
+        JsonNode n = a.path("items");
+        if (n.isArray()) n.forEach(x -> { String v = x.asText("").trim(); if (!v.isEmpty()) out.addAll(splitItems(v)); });
+        else if (n.isTextual()) out.addAll(splitItems(n.asText()));
+        return out.stream().map(v -> v.length() > 200 ? v.substring(0, 200) : v).distinct().limit(30).toList();
+    }
+
+    /** "curd, milk and 2 kg rice" -> [curd, milk, 2 kg rice]. */
+    static List<String> splitItems(String text) {
+        List<String> out = new ArrayList<>();
+        for (String part : text.split("\\s*(?:,|;|\\band\\b|&|\\+)\\s*")) {
+            String v = part.trim().replaceAll("^(?:some|a|an|the)\\s+", "").replaceAll("[.!?]+$", "").trim();
+            if (!v.isEmpty()) out.add(v);
+        }
+        return out;
+    }
+
+    private ShoppingList listFor(Ctx ctx, String name, boolean create) {
+        UUID me = ctx.me().userId();
+        String wanted = name == null || name.isBlank() ? null : name.trim();
+        ShoppingList l = lists.resolveForAssistant(me, wanted);
+        if (l != null && (wanted == null || l.getName().equalsIgnoreCase(wanted))) return l;
+        if (!create) return wanted == null ? l : null;
+        var created = lists.create(ctx.me(), new ListDtos.CreateList(wanted == null ? "Shopping" : wanted));
+        return lists.resolveForAssistant(me, created.name());
+    }
+
+    private Step addToList(Ctx ctx, JsonNode a) {
+        if (lists == null) return failed("add_to_shopping_list", "Shopping lists are not available.");
+        List<String> want = items(a);
+        if (want.isEmpty()) return new Finish(Result.of(Status.NEEDS_CLARIFICATION, "exi.tools", "What should I add to your list?", Map.of()));
+        ShoppingList l = listFor(ctx, text(a, "list", null), true);
+        List<String> added = new ArrayList<>();
+        for (String it : want) {
+            try { added.add(lists.addItemInternal(ctx.me().userId(), l.getId(), new ListDtos.AddItem(null, it, null)).getText()); }
+            catch (ApiException e) { return failed("add_to_shopping_list", e.getMessage()); }
+        }
+        String summary = "Added " + join(added) + " to " + l.getName() + ".";
+        return ok("add_to_shopping_list", summary, Map.of("listId", l.getId(), "listName", l.getName(), "items", added),
+                Map.of("list", l.getName(), "listId", l.getId().toString(), "added", added));
+    }
+
+    private Step showList(Ctx ctx, JsonNode a) {
+        if (lists == null) return failed("show_shopping_list", "Shopping lists are not available.");
+        ShoppingList l = listFor(ctx, text(a, "list", null), false);
+        if (l == null) return ok("show_shopping_list", "No shopping list yet.", Map.of(), Map.of("list", "", "open", List.of(), "bought", List.of()));
+        var detail = lists.get(ctx.me(), l.getId());
+        List<String> open = detail.items().stream().filter(i -> !i.completed()).map(i -> i.quantity() == null ? i.text() : i.quantity() + " " + i.text()).toList();
+        List<String> bought = detail.items().stream().filter(ListDtos.ItemView::completed).map(ListDtos.ItemView::text).toList();
+        return ok("show_shopping_list", open.isEmpty() ? l.getName() + " is empty." : l.getName() + ": " + join(open) + ".",
+                Map.of("listId", l.getId(), "listName", l.getName(), "open", open),
+                Map.of("list", l.getName(), "listId", l.getId().toString(), "open", open, "bought", bought));
+    }
+
+    private Step checkOff(Ctx ctx, JsonNode a) {
+        if (lists == null) return failed("check_off_shopping_item", "Shopping lists are not available.");
+        ShoppingList l = listFor(ctx, text(a, "list", null), false);
+        if (l == null) return failed("check_off_shopping_item", "There is no shopping list yet.");
+        boolean remove = a.path("remove").asBoolean(false);
+        var detail = lists.get(ctx.me(), l.getId());
+        List<String> done = new ArrayList<>();
+        List<String> missing = new ArrayList<>();
+        for (String it : items(a)) {
+            String w = it.toLowerCase(Locale.ROOT);
+            var match = detail.items().stream().filter(i -> i.text().equalsIgnoreCase(it)).findFirst()
+                    .or(() -> detail.items().stream().filter(i -> i.text().toLowerCase(Locale.ROOT).contains(w) || w.contains(i.text().toLowerCase(Locale.ROOT))).findFirst());
+            if (match.isEmpty()) { missing.add(it); continue; }
+            if (remove) lists.removeItem(ctx.me(), l.getId(), match.get().id());
+            else lists.updateItem(ctx.me(), l.getId(), match.get().id(), new ListDtos.UpdateItem(null, null, true));
+            done.add(match.get().text());
+        }
+        String verb = remove ? "Removed " : "Ticked off ";
+        String summary = done.isEmpty() ? "None of those are on " + l.getName() + "." : verb + join(done) + (missing.isEmpty() ? "." : "; not on the list: " + join(missing) + ".");
+        return ok("check_off_shopping_item", summary, Map.of("listId", l.getId(), "done", done, "missing", missing),
+                Map.of("list", l.getName(), "done", done, "missing", missing, "removed", remove));
+    }
+
+    static String join(List<String> xs) {
+        if (xs.isEmpty()) return "";
+        if (xs.size() == 1) return xs.get(0);
+        return String.join(", ", xs.subList(0, xs.size() - 1)) + " and " + xs.get(xs.size() - 1);
     }
 
     // ------------------------------------------------------------------ capability gate

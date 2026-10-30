@@ -63,6 +63,11 @@ public final class LinkPolicy {
         throw invalid(field + " points to " + host + ", which is not in this organization's allowed link domains (Settings).");
     }
 
+    /** The URL when it is safe to show, otherwise null (for runtime checks that must not throw). */
+    public static String allowedOrNull(String url, List<String> allowedDomains) {
+        try { return requireAllowed(url, allowedDomains, "Link"); } catch (ApiException e) { return null; }
+    }
+
     private static int indexOfAny(String s, String chars) {
         int best = -1;
         for (char c : chars.toCharArray()) { int i = s.indexOf(c); if (i >= 0 && (best < 0 || i < best)) best = i; }

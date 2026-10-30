@@ -76,6 +76,8 @@ public final class ConnectRepositories {
         @Query(value = "select * from workflow where status = 'PUBLISHED' and next_run_at is not null and next_run_at <= :now order by next_run_at limit :limit for update skip locked", nativeQuery = true)
         List<Workflow> claimDueSchedules(Instant now, int limit);
         List<Workflow> findByIdIn(Collection<UUID> ids);
+        /** Published conversation workflows of a business account, oldest first (deterministic routing). */
+        List<Workflow> findByBusinessAccountIdAndStatusOrderByCreatedAtAsc(UUID businessAccountId, WorkflowStatus status);
     }
 
     public interface Versions extends JpaRepository<WorkflowVersion, UUID> {
@@ -103,6 +105,7 @@ public final class ConnectRepositories {
 
     public interface NodeExecutions extends JpaRepository<NodeExecution, UUID> {
         List<NodeExecution> findByExecutionIdOrderBySeq(UUID executionId);
+        long countByExecutionId(UUID executionId);
     }
 
     public interface Services extends JpaRepository<ServiceDefinition, UUID>, JpaSpecificationExecutor<ServiceDefinition> {
@@ -163,5 +166,53 @@ public final class ConnectRepositories {
         Optional<CatalogItem> findByIdAndOrgId(UUID id, UUID orgId);
         boolean existsByOrgIdAndExternalIdAndIdNot(UUID orgId, String externalId, UUID id);
         long countByOrgId(UUID orgId);
+        Optional<CatalogItem> findByOrgIdAndExternalId(UUID orgId, String externalId);
+        List<CatalogItem> findBySourceId(UUID sourceId);
+    }
+
+    public interface CatalogSources extends JpaRepository<CatalogSource, UUID> {
+        List<CatalogSource> findByOrgIdOrderByName(UUID orgId);
+        Optional<CatalogSource> findByIdAndOrgId(UUID id, UUID orgId);
+        long countByOrgId(UUID orgId);
+        @Query(value = "select id from catalog_source where status = 'ACTIVE' and next_sync_at is not null and next_sync_at <= :now order by next_sync_at limit 5 for update skip locked", nativeQuery = true)
+        List<UUID> claimDue(@Param("now") Instant now);
+    }
+
+    public interface Conversations extends JpaRepository<Conversation, UUID>, JpaSpecificationExecutor<Conversation> {
+        Optional<Conversation> findByIdAndOrgId(UUID id, UUID orgId);
+        @Query("select c from Conversation c where c.businessAccountId = :biz and c.customerUserId = :customer and c.status in "
+                + "(com.exiwave.connect.domain.ConnectEnums.ConversationStatus.ACTIVE, com.exiwave.connect.domain.ConnectEnums.ConversationStatus.HANDOFF)")
+        Optional<Conversation> findOpen(@Param("biz") UUID businessAccountId, @Param("customer") UUID customerUserId);
+        @Query("select c from Conversation c where c.handoffTaskId = :taskId and c.status = com.exiwave.connect.domain.ConnectEnums.ConversationStatus.HANDOFF")
+        Optional<Conversation> findHandoffByTask(@Param("taskId") UUID taskId);
+        Optional<Conversation> findByExecutionId(UUID executionId);
+        @Query("select c.id from Conversation c where c.expiresAt < :now and c.status in "
+                + "(com.exiwave.connect.domain.ConnectEnums.ConversationStatus.ACTIVE, com.exiwave.connect.domain.ConnectEnums.ConversationStatus.HANDOFF)")
+        List<UUID> findExpired(@Param("now") Instant now, Pageable pageable);
+        long countByOrgIdAndStatus(UUID orgId, ConversationStatus status);
+    }
+
+    public interface ConversationMessages extends JpaRepository<ConversationMessage, UUID> {
+        List<ConversationMessage> findTop200ByConversationIdOrderByCreatedAtDesc(UUID conversationId);
+        @Modifying @Query(value = "delete from connect_conversation_message m using connect_conversation c where c.id = m.conversation_id "
+                + "and c.status not in ('ACTIVE','HANDOFF') and c.ended_at < :before", nativeQuery = true)
+        int purgeClosedBefore(@Param("before") Instant before);
+    }
+
+    public interface CustomerLinks extends JpaRepository<CustomerLink, UUID>, JpaSpecificationExecutor<CustomerLink> {
+        Optional<CustomerLink> findByIdAndOrgId(UUID id, UUID orgId);
+        @Query("select l from CustomerLink l where l.businessAccountId = :biz and l.externalRef = :ref and l.status = 'ACTIVE'")
+        Optional<CustomerLink> findActive(@Param("biz") UUID businessAccountId, @Param("ref") String externalRef);
+        @Query("select l from CustomerLink l where l.businessAccountId = :biz and l.userId = :user and l.status = 'ACTIVE'")
+        List<CustomerLink> findActiveForUser(@Param("biz") UUID businessAccountId, @Param("user") UUID userId);
+    }
+
+    public interface SecurityAlerts extends JpaRepository<SecurityAlert, UUID>, JpaSpecificationExecutor<SecurityAlert> {
+        Optional<SecurityAlert> findByIdAndOrgId(UUID id, UUID orgId);
+        Optional<SecurityAlert> findByExecutionIdAndNodeId(UUID executionId, String nodeId);
+        @Query("select a.id from SecurityAlert a where a.status = 'SENT' and a.expiresAt < :now")
+        List<UUID> findExpired(@Param("now") Instant now, Pageable pageable);
+        @Query("select count(a) from SecurityAlert a where a.userId = :user and a.businessAccountId = :biz and a.createdAt > :since")
+        long countRecent(@Param("user") UUID userId, @Param("biz") UUID businessAccountId, @Param("since") Instant since);
     }
 }

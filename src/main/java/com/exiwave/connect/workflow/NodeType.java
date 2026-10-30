@@ -21,6 +21,58 @@ public enum NodeType {
     TRIGGER_FORM(Kind.TRIGGER, "Form Submission", "Runs when a citizen submits the linked service's form.", List.of(),
             List.of(F.service("serviceId", "Service", true)), "The submitted form fields; {{request.*}} holds the application record.", "Never fails."),
 
+    // ---- conversation triggers: a customer messages one of the organization's business accounts in ExiWave
+    TRIGGER_GREETING(Kind.TRIGGER, "Greeting Received", "Starts when a customer greets your business account (the whole message is a greeting, e.g. \"Hi\" or \"Hello there\").", List.of(),
+            List.of(F.business("businessAccountId", "Business account", true),
+                    F.list("greetings", "Greeting words", false, "Default: hi, hello, hey, hii, hai, namaste, vanakkam, start. Case and spacing are ignored."),
+                    F.bool("entry", "Main menu of this business", false, "Also runs for 'menu' / '0' and when a customer taps Main menu.")),
+            "{ text, customer: { userId, name } }.", "Never fails."),
+    TRIGGER_KEYWORD(Kind.TRIGGER, "Keyword Match", "Starts when a customer's message matches one of your keywords (e.g. \"track\", \"offers\").", List.of(),
+            List.of(F.business("businessAccountId", "Business account", true), F.list("keywords", "Keywords", true, "Up to 20 words or phrases."),
+                    F.select("match", "Match", false, List.of("WHOLE_WORD", "EXACT", "STARTS_WITH"))),
+            "{ text, keyword, customer }.", "Never fails."),
+    TRIGGER_MESSAGE(Kind.TRIGGER, "Any Message", "Catch-all: runs for customer messages no other conversation trigger matched — your fallback flow.", List.of(),
+            List.of(F.business("businessAccountId", "Business account", true)), "{ text, customer }.", "Never fails."),
+    TRIGGER_MENU_SELECTION(Kind.TRIGGER, "Catalog Selection", "Starts when a customer picks a catalog item whose action is \"Start a workflow\" pointing to this workflow.", List.of(),
+            List.of(F.business("businessAccountId", "Business account", true)), "{ item: { id, name, externalId, … }, customer }.", "Never fails."),
+
+    // ---- conversation steps: messages in the business chat (they need a conversation trigger)
+    SEND_TEXT(Kind.CONVERSATION, "Text Message", "Sends a message to the customer: a welcome, information or a summary. Supports {{placeholders}}.", List.of("out"),
+            List.of(F.area("text", "Message", true)), "{ text }.", "Never fails; an empty message after placeholders is skipped."),
+    SERVICE_MENU(Kind.CONVERSATION, "Service Menu", "Shows a list of up to 10 options and waits for the customer's choice. Each option is a branch; 'Other' is taken after 2 unrecognised replies.", List.of("other"),
+            List.of(F.area("title", "Menu text", true), F.options("options", "Options", true, 10, "Each option becomes a branch. The customer can tap it, type its number or its name.")),
+            "{ choice: { id, label } }.", "Waits for the customer; an expired menu is shown again."),
+    BUTTON_MENU(Kind.CONVERSATION, "Buttons", "A message with up to 3 quick-reply buttons; waits for a tap. Each button is a branch.", List.of("other"),
+            List.of(F.area("text", "Message", true), F.options("buttons", "Buttons", true, 3, "Short labels (max 24 characters).")),
+            "{ choice: { id, label } }.", "Waits for the customer."),
+    PRODUCT_LIST(Kind.CONVERSATION, "Product List", "Shows up to 10 published catalog items as cards and waits for the customer to pick one; the pick is {{vars.selectedItem}}.", List.of("selected", "other"),
+            List.of(F.text("title", "Heading", false), F.text("category", "Catalog category", false, "Only items in this category (leave empty for all)."),
+                    F.select("itemType", "Item type", false, List.of("PRODUCT", "SERVICE", "ANY")), F.number("limit", "Show at most", false, "1 – 10, default 10")),
+            "{ items, selected }.", "Shows a short note and takes 'other' when no published items match."),
+    PRODUCT_DETAILS(Kind.CONVERSATION, "Product Details", "Shows one catalog item as a card with price, availability and its link button (e.g. checkout).", List.of("out"),
+            List.of(F.text("itemId", "Item", false, "Default {{vars.selectedItem.id}}"), F.bool("showLink", "Show the item's link button", false, null)),
+            "{ item }.", "Shows 'This item is no longer available' when the item is missing or hidden."),
+    CHECKOUT_LINK(Kind.CONVERSATION, "Checkout Link", "Sends a button that opens the business's own checkout or order page. Payment always happens on that page — never in the chat.", List.of("out"),
+            List.of(F.text("url", "Link", true, "https only, on an allowed link domain, e.g. https://shop.example.com/cart?sku={{vars.selectedItem.externalId}}"),
+                    F.text("buttonText", "Title", false, "Default: Ready to check out"), F.area("text", "Message", false)),
+            "{ url }.", "Placeholders are URL-encoded. A link that is not https on an allowed domain is not sent; the customer is told it isn't available."),
+    USER_INPUT(Kind.CONVERSATION, "Ask a Question", "Asks for one value (name, order number, date…), waits, checks it and stores it in {{vars.<variable>}}.", List.of("out", "invalid"),
+            List.of(F.area("prompt", "Question", true), F.text("variable", "Save answer as", true, "Variable name, e.g. orderNumber"),
+                    F.select("inputType", "Answer type", false, List.of("TEXT", "NUMBER", "EMAIL", "PHONE", "DATE")),
+                    F.text("pattern", "Must match (regex, optional)", false), F.number("attempts", "Attempts", false, "1 – 3, default 2")),
+            "{ value }.", "Takes 'invalid' after the allowed attempts."),
+    CONFIRMATION(Kind.CONVERSATION, "Confirmation", "Asks a yes/no question with buttons and waits. A chat reply is never treated as authorization for payments or account changes.", List.of("yes", "no", "other"),
+            List.of(F.area("text", "Question", true)), "{ confirmed }.", "Takes 'other' after 2 unrecognised replies."),
+    HANDOFF(Kind.CONVERSATION, "Human Handoff", "Tells the customer a person will reply and opens a support task for your team; the bot stops answering this chat until the task is resolved.", List.of("out"),
+            List.of(F.area("message", "Message to the customer", false), F.text("title", "Task title", false),
+                    F.select("priority", "Priority", false, List.of("LOW", "NORMAL", "HIGH"))),
+            "{ taskId }.", "Idempotent per conversation step."),
+    END_CONVERSATION(Kind.CONVERSATION, "End Conversation", "Sends an optional goodbye and closes the conversation. Saying Hi (or tapping Main menu) starts again.", List.of(),
+            List.of(F.area("text", "Goodbye message", false), F.bool("offerMenu", "Offer a Main menu button", false, null)),
+            "—", "Never fails."),
+    FALLBACK(Kind.CONVERSATION, "Fallback Reply", "Says the request was not understood and offers the main menu (and a person, if a handoff flow exists). Ends this flow.", List.of(),
+            List.of(F.area("text", "Message", false)), "—", "Never fails."),
+
     // ---- actions
     SEND_EMAIL(Kind.ACTION, "Send Email", "Sends an email through an SMTP / email connector.", List.of("out", "error"),
             List.of(F.connector("connectorId", "Email connector", false, "SMTP_EMAIL,SANDBOX"), F.text("to", "To", true), F.text("subject", "Subject", true), F.area("body", "Body", true)),
@@ -41,6 +93,12 @@ public enum NodeType {
     CREATE_REVIEW_TASK(Kind.ACTION, "Create Review Task", "Creates a manual review task for operators.", List.of("out", "error"),
             List.of(F.text("title", "Title", true), F.area("details", "Details", false), F.select("priority", "Priority", false, List.of("LOW", "NORMAL", "HIGH"))),
             "{ taskId }.", "Idempotent per execution+node."),
+    SEND_ALERT(Kind.ACTION, "Send Security Alert", "Sends an alert into a linked customer's chat with your business account (e.g. a card payment or new login), optionally asking \"Was this you?\". Customers link their account with a one-time code you give them.", List.of("sent", "not_delivered"),
+            List.of(F.business("businessAccountId", "Business account", true), F.text("customerRef", "Customer number", true, "Your id for the customer, e.g. {{input.customerId}}"),
+                    F.select("severity", "Severity", false, List.of("LOW", "MEDIUM", "HIGH", "CRITICAL")), F.text("title", "Title", true, "Short, no personal data, e.g. Card payment"),
+                    F.area("message", "Message", true), F.bool("askConfirmation", "Ask \"Was this you?\"", false, "Yes / No buttons; \"No\" opens a HIGH priority task for your team."),
+                    F.text("eventRef", "Event reference", false, "Your transaction / event id, e.g. {{input.eventId}}")),
+            "{ alertId, status } or { reason }.", "not_delivered when the customer has not linked their account, blocked the business, or received too many alerts (10 per hour)."),
     CREATE_SUPPORT_TICKET(Kind.ACTION, "Create Support Ticket", "Opens a support ticket for manual follow-up.", List.of("out", "error"),
             List.of(F.text("title", "Title", true), F.area("details", "Details", false), F.select("priority", "Priority", false, List.of("LOW", "NORMAL", "HIGH"))),
             "{ taskId }.", "Idempotent per execution+node."),
@@ -52,9 +110,12 @@ public enum NodeType {
     VALIDATE(Kind.LOGIC, "Validate Data", "Checks required fields and patterns; routes to valid / invalid.", List.of("valid", "invalid"),
             List.of(F.rules("rules", "Rules")), "{ valid, errors[] }.", "Never throws; invalid data takes the invalid branch."),
     TRANSFORM(Kind.LOGIC, "Transform / Enrich", "Sets variables ({{vars.name}}) from templates.", List.of("out"),
-            List.of(F.keyValue("set", "Set variables")), "The variables that were set.", "Never throws; unresolved placeholders become empty.");
+            List.of(F.keyValue("set", "Set variables")), "The variables that were set.", "Never throws; unresolved placeholders become empty."),
+    SWITCH(Kind.LOGIC, "Switch", "Routes on a value: the first case whose text equals the value (case-insensitive) is taken, otherwise 'default'.", List.of("default"),
+            List.of(F.text("value", "Value", true, "e.g. {{vars.selectedItem.category}}"), F.options("cases", "Cases", true, 10, "Branch id + the value it matches.")),
+            "{ value, matched }.", "Never throws.");
 
-    public enum Kind { TRIGGER, ACTION, LOGIC }
+    public enum Kind { TRIGGER, ACTION, LOGIC, CONVERSATION }
 
     private final Kind kind;
     private final String label;
@@ -63,12 +124,15 @@ public enum NodeType {
     private final List<F> fields;
     private final String output;
     private final String failure;
+    /** OPTIONS field whose option ids are additional output ports (menus, buttons, switch cases); null = static ports only. */
+    private final String portField;
 
     NodeType(Kind kind, String label, String description, List<String> ports, List<F> fields, String output, String failure) {
         this.kind = kind;
         this.label = label;
         this.description = description;
         this.ports = kind == Kind.TRIGGER ? List.of("out") : ports;
+        this.portField = fields.stream().filter(f -> "OPTIONS".equals(f.kind())).map(F::name).findFirst().orElse(null);
         this.fields = fields;
         this.output = output;
         this.failure = failure;
@@ -82,10 +146,25 @@ public enum NodeType {
     public String output() { return output; }
     public String failure() { return failure; }
     public boolean isTrigger() { return kind == Kind.TRIGGER; }
+    public String portField() { return portField; }
+    /** A conversation trigger: the workflow runs inside a business chat. */
+    public boolean isConversationTrigger() { return this == TRIGGER_GREETING || this == TRIGGER_KEYWORD || this == TRIGGER_MESSAGE || this == TRIGGER_MENU_SELECTION; }
+    /** Steps that wait for the customer's reply. */
+    public boolean waitsForInput() { return this == SERVICE_MENU || this == BUTTON_MENU || this == PRODUCT_LIST || this == USER_INPUT || this == CONFIRMATION; }
+
+    /** Output ports of a concrete node: option ids (menus, buttons, switch cases) followed by the static ports. */
+    public List<String> portsFor(java.util.Map<String, Object> config) {
+        if (portField == null) return ports;
+        List<String> out = new java.util.ArrayList<>();
+        Object opts = config == null ? null : config.get(portField);
+        if (opts instanceof List<?> l) for (Object o : l) if (o instanceof java.util.Map<?, ?> m && m.get("id") != null) out.add(String.valueOf(m.get("id")));
+        out.addAll(ports);
+        return out;
+    }
     /** Nodes with external side effects: simulated in test runs, never re-sent on node retry. */
     public boolean sideEffect() {
         return this == SEND_EMAIL || this == SEND_SMS || this == SEND_NOTIFICATION || this == CALL_API || this == UPDATE_RECORD
-                || this == CREATE_REVIEW_TASK || this == CREATE_SUPPORT_TICKET;
+                || this == CREATE_REVIEW_TASK || this == CREATE_SUPPORT_TICKET || this == HANDOFF;
     }
 
     public static Optional<NodeType> parse(String s) {
@@ -110,5 +189,10 @@ public enum NodeType {
         static F keyValue(String n, String l) { return new F(n, l, "KEYVALUE", false, null, null); }
         static F conditions(String n, String l) { return new F(n, l, "CONDITIONS", true, List.of("EQ", "NEQ", "GT", "GTE", "LT", "LTE", "CONTAINS", "EXISTS", "NOT_EXISTS"), null); }
         static F rules(String n, String l) { return new F(n, l, "RULES", true, null, null); }
+        static F business(String n, String l, boolean r) { return new F(n, l, "BUSINESS", r, null, null); }
+        static F list(String n, String l, boolean r, String help) { return new F(n, l, "LIST", r, null, help); }
+        static F bool(String n, String l, boolean r, String help) { return new F(n, l, "BOOL", r, null, help); }
+        /** Options with ids (become ports); options list carries the maximum count. */
+        static F options(String n, String l, boolean r, int max, String help) { return new F(n, l, "OPTIONS", r, List.of(String.valueOf(max)), help); }
     }
 }

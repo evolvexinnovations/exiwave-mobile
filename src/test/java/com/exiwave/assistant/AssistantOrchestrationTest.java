@@ -100,7 +100,7 @@ class AssistantOrchestrationTest {
             ListDtos.CreateReminder r = inv.getArgument(1);
             return new Reminder(uid, null, r.label(), r.dueAt(), r.timezone(), r.kind(), r.recurrence(), r.importantDateId(), t0);
         });
-        AssistantTools tools = new AssistantTools(memory, conversations, reminders, dates, contacts, users, authz, confirmations, mapper, clock);
+        AssistantTools tools = new AssistantTools(memory, conversations, reminders, dates, contacts, users, authz, confirmations, mapper, clock, MediaSearch.disabled(), lists);
         service = new AssistantService(new RuleBasedIntentParser(), model, tools, conversations, new CapabilityRegistry(memory, props), authz, calls, lists,
                 reminders, memory, confirmations, rateLimiter, audit, mapper, props, clock, new SimpleMeterRegistry());
     }
@@ -281,5 +281,60 @@ class AssistantOrchestrationTest {
         assertThat(res.actions()).hasSize(AssistantTools.MAX_ROUNDS);
         assertThat(res.status()).isEqualTo(Status.DONE);
         assertThat(model.seen).hasSize(AssistantTools.MAX_ROUNDS + 1);   // + the final no-tools phrasing call
+    }
+
+    // ------------------------------------------------------------------ shopping lists (Exi used to say it had none)
+
+    private com.exiwave.lists.ShoppingList stubList(String name) {
+        var l = new com.exiwave.lists.ShoppingList(uid, name, t0);
+        when(lists.resolveForAssistant(eq(uid), any())).thenReturn(l);
+        when(lists.addItemInternal(eq(uid), eq(l.getId()), any())).thenAnswer(inv -> {
+            ListDtos.AddItem it = inv.getArgument(2);
+            return new com.exiwave.lists.ShoppingListItem(l.getId(), null, it.text(), it.quantity(), uid, t0);
+        });
+        return l;
+    }
+
+    @Test
+    void addToShoppingListAddsEachItemAndReportsWhatReallyHappened() {
+        var l = stubList("Shopping");
+        model.then(tools(call("add_to_shopping_list", "{\"items\":[\"curd\",\"milk\"]}"))).then(say("Added curd and milk to Shopping."));
+        var res = service.handle(me, new AssistantService.Request("add curd milk so the shopping list", "Asia/Kolkata"));
+        assertThat(res.status()).isEqualTo(AssistantService.Status.DONE);
+        verify(lists).addItemInternal(eq(uid), eq(l.getId()), argThat(a -> a.text().equals("curd")));
+        verify(lists).addItemInternal(eq(uid), eq(l.getId()), argThat(a -> a.text().equals("milk")));
+        String system = String.valueOf(model.seen.get(0).get(0).get("content"));
+        assertThat(system).contains("add_to_shopping_list").contains("so");
+    }
+
+    @Test
+    void ruleParsedAddWithAndSkipsTheModel_andSplitsItems() {
+        stubList("Shopping");
+        var res = service.handle(me, new AssistantService.Request("add curd and milk so the shopping list", "Asia/Kolkata"));
+        assertThat(res.message()).isEqualTo("Added curd and milk to Shopping.");
+        assertThat(model.seen).isEmpty();
+    }
+
+    @Test
+    void showShoppingListReadsOpenItems() {
+        var l = stubList("Shopping");
+        when(lists.get(any(), eq(l.getId()))).thenReturn(new ListDtos.ListDetail(null, List.of(
+                new ListDtos.ItemView(UUID.randomUUID(), null, "rice", "2 kg", false, null, uid, t0, t0),
+                new ListDtos.ItemView(UUID.randomUUID(), null, "milk", null, true, t0, uid, t0, t0)), List.of()));
+        model.then(tools(call("show_shopping_list", "{}"))).then(say("You need 2 kg rice."));
+        var res = service.handle(me, new AssistantService.Request("what's on my shopping list", "Asia/Kolkata"));
+        assertThat(res.status()).isEqualTo(AssistantService.Status.DONE);
+        String toolMsg = model.seen.get(1).toString();
+        assertThat(toolMsg).contains("2 kg rice").contains("bought");
+    }
+
+    @Test
+    void itemSplittingAndJoining() {
+        assertThat(AssistantTools.splitItems("curd, milk and 2 kg rice")).containsExactly("curd", "milk", "2 kg rice");
+        assertThat(AssistantTools.splitItems("some bread.")).containsExactly("bread");
+        assertThat(AssistantTools.join(List.of("a", "b", "c"))).isEqualTo("a, b and c");
+        assertThat(AssistantService.simpleItems("curd and milk")).isTrue();
+        assertThat(AssistantService.simpleItems("curd milk")).isFalse();
+        assertThat(AssistantService.simpleItems("2 kg rice")).isTrue();
     }
 }

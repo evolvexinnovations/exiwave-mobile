@@ -13,6 +13,7 @@ public class AbuseReport {
     @Column(name = "reported_user_id") private UUID reportedUserId;
     @Column(name = "group_id") private UUID groupId;
     @Column(name = "status_id") private UUID statusId;
+    @Column(name = "channel_id") private UUID channelId;
     @Column(nullable = false, length = 24) private String category;
     @Column(nullable = false, length = 500) private String note = "";
     @Column(nullable = false, length = 12) private String state = "OPEN";
@@ -28,6 +29,8 @@ public class AbuseReport {
     public UUID getReportedUserId() { return reportedUserId; }
     public UUID getGroupId() { return groupId; }
     public UUID getStatusId() { return statusId; }
+    public UUID getChannelId() { return channelId; }
+    public void setChannelId(UUID channelId) { this.channelId = channelId; }
     public String getCategory() { return category; }
     public String getNote() { return note; }
     public String getState() { return state; }

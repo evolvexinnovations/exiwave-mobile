@@ -43,7 +43,8 @@ class GroupSettingsTest {
     @BeforeEach
     void setUp() {
         service = new GroupService(groups, members, mock(GroupRepositories.Invites.class), mock(UserService.class),
-                mock(CommunicationAuthorizationService.class), mock(RateLimiter.class), audit, events, clock);
+                mock(CommunicationAuthorizationService.class), mock(RateLimiter.class), audit, events, clock,
+                mock(GroupRepositories.InviteLinks.class), mock(GroupRepositories.JoinRequests.class), null, "https://www.exiwave.org/g/");
         g = new GroupChat("Team", "", owner, clock.instant());
         when(groups.findById(g.getId())).thenReturn(Optional.of(g));
         when(groups.save(any(GroupChat.class))).thenAnswer(i -> i.getArgument(0));

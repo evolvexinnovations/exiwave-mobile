@@ -59,7 +59,25 @@ public final class AuthDtos {
                                 UUID deviceId) {}
 
     public record AuthResponse(String token, Instant accessTokenExpiresAt, String refreshToken, UUID userId, UUID deviceId,
-                               UUID sessionId, boolean newAccount) {}
+                               UUID sessionId, boolean newAccount, TwoStepRequired twoStep) {
+        public AuthResponse(String token, Instant accessTokenExpiresAt, String refreshToken, UUID userId, UUID deviceId, UUID sessionId, boolean newAccount) {
+            this(token, accessTokenExpiresAt, refreshToken, userId, deviceId, sessionId, newAccount, null);
+        }
+    }
+
+    /** The number is verified but the account has a two-step PIN: send it with this challenge to finish. */
+    public record TwoStepRequired(UUID challengeId, Instant expiresAt, Instant resetAvailableAt) {}
+
+    public record TwoStepVerify(@NotNull UUID challengeId, @NotBlank @Pattern(regexp = "\\d{6}") String pin) {}
+
+    public record TwoStepForgot(@NotNull UUID challengeId) {}
+
+    public record TwoStepForgotResult(Instant resetAvailableAt) {}
+
+    /** Turn on / change the PIN (6 digits). */
+    public record TwoStepSet(@NotBlank @Pattern(regexp = "\\d{6}") String pin) {}
+
+    public record TwoStepCheck(@NotBlank @Pattern(regexp = "\\d{6}") String pin) {}
 
     public record SessionView(UUID id, UUID deviceId, String deviceName, Platform platform, Instant createdAt,
                               Instant lastUsedAt, Instant expiresAt, boolean current) {}

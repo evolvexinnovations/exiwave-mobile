@@ -145,6 +145,13 @@
       <version>1.80</version>
     </dependency>
 
+    <!-- Passkeys (WebAuthn): attestation/assertion verification. 0.28.x matches Boot 3.4's Jackson 2.18 line. -->
+    <dependency>
+      <groupId>com.webauthn4j</groupId>
+      <artifactId>webauthn4j-core</artifactId>
+      <version>0.28.6.RELEASE</version>
+    </dependency>
+
     <!-- Phone number validation (E.164) -->
     <dependency>
       <groupId>com.googlecode.libphonenumber</groupId>

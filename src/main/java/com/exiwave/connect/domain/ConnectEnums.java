@@ -9,6 +9,11 @@ public final class ConnectEnums {
     /** What the organization does; drives templates and defaults only, never engine behaviour. */
     public enum Industry { RETAIL, RECRUITMENT, EDUCATION, CORPORATE, REAL_ESTATE, AUTOMOTIVE, LOGISTICS, HEALTHCARE, BANKING, GOVERNMENT, OTHER }
     public enum BusinessStatus { ACTIVE, PAUSED, SUSPENDED }
+    /** ACTIVE: the bot waits for the customer. HANDOFF: a person handles it. The rest are closed. */
+    public enum ConversationStatus {
+        ACTIVE, HANDOFF, ENDED, FAILED, EXPIRED, CLOSED;
+        public boolean open() { return this == ACTIVE || this == HANDOFF; }
+    }
     public enum CatalogItemType { PRODUCT, SERVICE, SUPPORT, APPOINTMENT, INFO, LINK, WORKFLOW }
     public enum CatalogStatus { DRAFT, PUBLISHED, HIDDEN }
     public enum Availability { AVAILABLE, LIMITED, OUT_OF_STOCK, UNAVAILABLE }
@@ -26,8 +31,10 @@ public final class ConnectEnums {
 
     public enum WorkflowStatus { DRAFT, PENDING_APPROVAL, PUBLISHED, DISABLED, ARCHIVED }
     public enum ExecutionStatus {
-        QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED, TIMED_OUT;
-        public boolean terminal() { return this != QUEUED && this != RUNNING; }
+        QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED, TIMED_OUT,
+        /** A business chat waiting for the customer's next message (conversation workflows only). */
+        WAITING_INPUT;
+        public boolean terminal() { return this != QUEUED && this != RUNNING && this != WAITING_INPUT; }
     }
     public enum NodeRunStatus { SUCCEEDED, FAILED, SKIPPED }
 

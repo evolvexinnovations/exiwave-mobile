@@ -29,6 +29,11 @@ public class AssistantController {
         return ApiResponse.ok(assistant.translate(me, req));
     }
 
+    @PostMapping("/rewrite")
+    public ApiResponse<AssistantService.RewriteResult> rewrite(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody AssistantService.RewriteRequest req) {
+        return ApiResponse.ok(assistant.rewrite(me, req));
+    }
+
     /** Exi health (any signed-in user; no secrets). {@code diagnostics} is for developer screens only — never surface the model name as Exi's identity. */
     @GetMapping("/status")
     public ApiResponse<AssistantService.StatusView> status() {

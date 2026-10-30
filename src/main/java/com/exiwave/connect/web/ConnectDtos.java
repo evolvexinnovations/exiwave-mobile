@@ -40,8 +40,9 @@ public final class ConnectDtos {
                                       boolean verified, Instant verifiedAt, int keyVersion, Instant keyCreatedAt, Instant createdAt, Instant updatedAt, long version) {}
     public record VerifyBusinessAccount(boolean verified) {}
     /** What an app user sees when searching for a business. */
+    /** {@code available}: the business answers chats right now (active account of an active organization). */
     public record BusinessDirectoryEntry(UUID id, UUID userId, String handle, String displayName, String about, boolean verified,
-                                         String orgName, Industry industry, String logoUrl, String website) {}
+                                         String orgName, Industry industry, String logoUrl, String website, boolean available) {}
 
     // ---------------------------------------------------------------- catalog (M1)
     public record SaveCatalogItem(@NotNull CatalogItemType type, @NotBlank @Size(max = 120) String name, @Size(max = 1000) String description,
@@ -54,7 +55,7 @@ public final class ConnectDtos {
     public record CatalogItemView(UUID id, UUID orgId, CatalogItemType type, String name, String description, String category, String imageUrl,
                                   int displayOrder, Availability availability, Long priceMinor, String currency, String externalId, String actionType,
                                   String url, UUID workflowId, UUID serviceId, Map<String, Object> localized, CatalogStatus status,
-                                  Instant createdAt, Instant updatedAt, long version) {}
+                                  Instant createdAt, Instant updatedAt, long version, UUID sourceId) {}
 
     public record UserRef(UUID userId, String displayName, String phoneHint) {}
     public record MemberView(UUID userId, String displayName, String phoneHint, OrgRole role, MemberStatus status, Instant joinedAt, UUID addedBy) {}

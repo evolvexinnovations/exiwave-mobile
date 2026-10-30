@@ -49,6 +49,21 @@ public final class Templates {
         return sb.length() > MAX_OUTPUT ? sb.substring(0, MAX_OUTPUT) : sb.toString();
     }
 
+    /** Like {@link #interpolate} but every inserted value is URL-encoded, so a value can never change a link's host or path. */
+    public static String interpolateUrl(String s, Map<String, Object> ctx) {
+        if (s == null) return null;
+        Matcher m = PLACEHOLDER.matcher(s);
+        StringBuilder sb = new StringBuilder();
+        while (m.find()) {
+            Object v = lookup(ctx, m.group(1));
+            String enc = v == null ? "" : java.net.URLEncoder.encode(stringify(v), java.nio.charset.StandardCharsets.UTF_8).replace("+", "%20");
+            m.appendReplacement(sb, Matcher.quoteReplacement(enc));
+            if (sb.length() > 2000) break;
+        }
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
     public static String str(Object template, Map<String, Object> ctx) {
         Object v = resolve(template, ctx);
         return v == null ? null : stringify(v);

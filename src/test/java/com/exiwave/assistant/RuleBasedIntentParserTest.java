@@ -81,4 +81,15 @@ class RuleBasedIntentParserTest {
     void parserNameIsRules() {
         assertThat(p.name()).isEqualTo("rules");
     }
+
+    @Test
+    void shoppingAddsAsSpeechToTextHearsThem() {
+        Intent a = p.parse("add curd milk so the shopping list", List.of());
+        assertThat(a.type()).isEqualTo(Intent.Type.ADD_SHOPPING_ITEM);
+        assertThat(a.slot("item")).isEqualTo("curd milk");
+        assertThat(p.parse("hey exi add eggs too my list", List.of()).slot("item")).isEqualTo("eggs");
+        assertThat(p.parse("put bread in the shopping list", List.of()).type()).isEqualTo(Intent.Type.ADD_SHOPPING_ITEM);
+        assertThat(p.parse("add rice into my groceries list", List.of()).slot("list")).isEqualTo("groceries");
+        assertThat(p.parse("add curd and milk so the shopping list", List.of()).slot("list")).isNull();
+    }
 }

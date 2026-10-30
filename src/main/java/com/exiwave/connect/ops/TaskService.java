@@ -33,9 +33,12 @@ public class TaskService {
     private final UserDirectory directory;
     private final AuditService audit;
     private final Clock clock;
+    private final ConnectRepositories.Conversations conversations;
 
     public TaskService(ConnectRepositories.Tasks tasks, ConnectRepositories.Requests requests, ConnectRepositories.Notifications notifications,
-                       ConnectRepositories.Organizations orgs, ConnectAccess access, UserDirectory directory, AuditService audit, Clock clock) {
+                       ConnectRepositories.Organizations orgs, ConnectAccess access, UserDirectory directory, AuditService audit, Clock clock,
+                       ConnectRepositories.Conversations conversations) {
+        this.conversations = conversations;
         this.tasks = tasks;
         this.requests = requests;
         this.notifications = notifications;
@@ -73,6 +76,8 @@ public class TaskService {
             r.setStatus(req.requestStatus()).setStatusNote(req.resolution().trim().length() > 300 ? req.resolution().trim().substring(0, 300) : req.resolution().trim()).setUpdatedAt(now);
             requests.save(r);
         });
+        // A resolved chat handoff hands the chat back to the bot: the customer's next message is routed normally.
+        conversations.findHandoffByTask(t.getId()).ifPresent(c -> conversations.save(c.close(ConversationStatus.CLOSED, "RESOLVED", now)));
         audit.recordOrg(orgId, me.userId(), me.deviceId(), "TASK_RESOLVED", "task", taskId.toString(), "SUCCESS", req.requestStatus() == null ? null : "request " + req.requestStatus());
         return view(t, directory.ref(me.userId()));
     }

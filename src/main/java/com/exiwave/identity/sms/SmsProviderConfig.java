@@ -12,7 +12,8 @@ public class SmsProviderConfig {
     private static final Logger log = LoggerFactory.getLogger(SmsProviderConfig.class);
 
     @Bean
-    public SmsProvider smsProvider(ExiWaveProperties props) {
+    public SmsProvider smsProvider(ExiWaveProperties props, org.springframework.core.env.Environment env,
+                                   com.fasterxml.jackson.databind.ObjectMapper json) {
         String p = props.sms().provider() == null ? "none" : props.sms().provider();
         return switch (p) {
             case "log-metadata" -> new SmsProvider() {
@@ -28,6 +29,12 @@ public class SmsProviderConfig {
                 SnsClient sns = SnsClient.create();
                 yield new SnsSmsProvider(sns, props.sms().senderId(), props.sms().entityId(), props.sms().templateId(), props.sms().otpTemplate());
             }
+            case "msg91" -> new Msg91SmsProvider(
+                    java.net.http.HttpClient.newBuilder().connectTimeout(java.time.Duration.ofSeconds(5)).build(), json,
+                    env.getProperty("exiwave.sms.msg91.url", Msg91SmsProvider.DEFAULT_URL),
+                    env.getProperty("exiwave.sms.msg91.auth-key"),
+                    env.getProperty("exiwave.sms.msg91.template-id"),
+                    env.getProperty("exiwave.sms.msg91.otp-var", "otp"));
             case "none" -> new SmsProvider() {
                 public boolean sendOtp(String e164, String code) { return false; }
                 public String name() { return "none"; }

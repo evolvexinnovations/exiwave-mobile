@@ -16,7 +16,7 @@ resource "aws_ecr_lifecycle_policy" "backend" {
 
 # Values are set out-of-band (console/CLI), never in Terraform state or source.
 resource "aws_secretsmanager_secret" "app" {
-  for_each = toset(["jwt-secret", "hash-pepper", "internal-api-token", "db-password", "redis-auth", "turn-secret", "expo-push-token", "ai-api-key", "livekit-api-key", "livekit-api-secret", "connect-secret-key"])
+  for_each = toset(["jwt-secret", "hash-pepper", "internal-api-token", "db-password", "redis-auth", "turn-secret", "expo-push-token", "ai-api-key", "livekit-api-key", "livekit-api-secret", "connect-secret-key", "msg91-auth-key", "youtube-api-key", "spotify-client-secret", "giphy-api-key"])
   name     = "${local.name}/${each.key}"
 }
 
@@ -286,6 +286,9 @@ locals {
     { name = "EXIWAVE_SMS_ENTITY_ID", value = var.sms_entity_id },
     { name = "EXIWAVE_SMS_TEMPLATE_ID", value = var.sms_template_id },
     { name = "EXIWAVE_SMS_OTP_TEMPLATE", value = var.sms_otp_template },
+    { name = "EXIWAVE_MSG91_TEMPLATE_ID", value = var.msg91_template_id },  # MSG91 template id (sms_provider = "msg91")
+    { name = "EXIWAVE_MSG91_OTP_VAR", value = var.msg91_otp_var },
+    { name = "EXIWAVE_SPOTIFY_CLIENT_ID", value = var.spotify_client_id },  # Exi "play on Spotify" (secret below)
     { name = "EXIWAVE_OTP_DEV_CODE", value = var.otp_dev_code },
     { name = "EXIWAVE_OTP_TEST_NUMBERS", value = var.otp_test_numbers },
     { name = "EXIWAVE_PLATFORM_ADMIN_PHONES", value = var.platform_admin_phones },  # ExiWave Connect: bootstrap Super admins
@@ -305,7 +308,14 @@ locals {
   ],
   # ExiWave Connect credential-encryption key. Only referenced once its value exists in Secrets Manager
   # (an empty secret blocks task start) — set connect_secret_enabled = true after storing it.
-  var.connect_secret_enabled ? [{ name = "EXIWAVE_CONNECT_SECRET_KEY", valueFrom = aws_secretsmanager_secret.app["connect-secret-key"].arn }] : [])
+  var.connect_secret_enabled ? [{ name = "EXIWAVE_CONNECT_SECRET_KEY", valueFrom = aws_secretsmanager_secret.app["connect-secret-key"].arn }] : [],
+  # MSG91 auth key for OTP SMS. Same rule: store the value first, then set msg91_secret_enabled = true.
+  var.msg91_secret_enabled ? [{ name = "EXIWAVE_MSG91_AUTH_KEY", valueFrom = aws_secretsmanager_secret.app["msg91-auth-key"].arn }] : [],
+  # Exi media lookups (exact YouTube video / Spotify song). Same rule: store the value, then enable.
+  var.youtube_secret_enabled ? [{ name = "EXIWAVE_YOUTUBE_API_KEY", valueFrom = aws_secretsmanager_secret.app["youtube-api-key"].arn }] : [],
+  var.spotify_secret_enabled ? [{ name = "EXIWAVE_SPOTIFY_CLIENT_SECRET", valueFrom = aws_secretsmanager_secret.app["spotify-client-secret"].arn }] : [],
+  # GIF and online-sticker search in chats (the key stays on the server). Same rule: store the value, then enable.
+  var.giphy_secret_enabled ? [{ name = "EXIWAVE_GIPHY_API_KEY", valueFrom = aws_secretsmanager_secret.app["giphy-api-key"].arn }] : [])
 }
 
 resource "aws_ecs_task_definition" "app" {

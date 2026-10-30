@@ -468,9 +468,28 @@ class ConnectIT extends AbstractIT {
         String token = endpoint.substring(endpoint.lastIndexOf('/') + 1);
         String secret = ok(postJson(p + "/workflows/" + hookWf + "/webhook/reveal", admin)).get("secret").asText();
         String bodyJson = "{\"event\":\"paid\"}";
-        mvc.perform(post("/api/v1/public/connect/hooks/" + token).header("X-ExiWave-Signature", "sha256=deadbeef").contentType(MediaType.APPLICATION_JSON).content(bodyJson)).andExpect(status(401));
+        String ts = String.valueOf(java.time.Instant.now().getEpochSecond());
+        String good = "sha256=" + Hashing.hmacSha256Hex(secret, ts + "." + bodyJson);
+        mvc.perform(post("/api/v1/public/connect/hooks/" + token).header("X-ExiWave-Signature", "sha256=deadbeef").header("X-ExiWave-Timestamp", ts)
+                .header("Idempotency-Key", "evt-1").contentType(MediaType.APPLICATION_JSON).content(bodyJson)).andExpect(status(401));
+        // the old body-only signature (no timestamp) is refused: it could be replayed forever
         mvc.perform(post("/api/v1/public/connect/hooks/" + token).header("X-ExiWave-Signature", "sha256=" + Hashing.hmacSha256Hex(secret, bodyJson))
-                .contentType(MediaType.APPLICATION_JSON).content(bodyJson)).andExpect(status(200));
+                .header("Idempotency-Key", "evt-1").contentType(MediaType.APPLICATION_JSON).content(bodyJson)).andExpect(status(401));
+        // a correctly signed but stale request is refused
+        String old = String.valueOf(java.time.Instant.now().getEpochSecond() - 600);
+        mvc.perform(post("/api/v1/public/connect/hooks/" + token).header("X-ExiWave-Signature", "sha256=" + Hashing.hmacSha256Hex(secret, old + "." + bodyJson))
+                .header("X-ExiWave-Timestamp", old).header("Idempotency-Key", "evt-1").contentType(MediaType.APPLICATION_JSON).content(bodyJson)).andExpect(status(401));
+        // an event without an id is refused
+        mvc.perform(post("/api/v1/public/connect/hooks/" + token).header("X-ExiWave-Signature", good).header("X-ExiWave-Timestamp", ts)
+                .contentType(MediaType.APPLICATION_JSON).content(bodyJson)).andExpect(status(400));
+        JsonNode first = data(mvc.perform(post("/api/v1/public/connect/hooks/" + token).header("X-ExiWave-Signature", good).header("X-ExiWave-Timestamp", ts)
+                .header("Idempotency-Key", "evt-1").contentType(MediaType.APPLICATION_JSON).content(bodyJson)).andExpect(status(200)).andReturn());
+        assertThat(first.get("duplicate").asBoolean()).isFalse();
+        // the same event again (a replay inside the window, or the sender retrying) starts nothing new
+        JsonNode replayed = data(mvc.perform(post("/api/v1/public/connect/hooks/" + token).header("X-ExiWave-Signature", good).header("X-ExiWave-Timestamp", ts)
+                .header("X-ExiWave-Event-Id", "evt-1").contentType(MediaType.APPLICATION_JSON).content(bodyJson)).andExpect(status(200)).andReturn());
+        assertThat(replayed.get("duplicate").asBoolean()).isTrue();
+        assertThat(replayed.get("executionId").asText()).isEqualTo(first.get("executionId").asText());
     }
 
     @Test

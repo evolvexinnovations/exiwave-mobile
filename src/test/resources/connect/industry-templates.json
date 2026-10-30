@@ -1,0 +1,2415 @@
+[
+ {
+  "key": "retail",
+  "industry": null,
+  "definition": {
+   "nodes": [
+    {
+     "id": "greet",
+     "type": "TRIGGER_GREETING",
+     "label": "Customer says Hi",
+     "position": {
+      "x": 320,
+      "y": 0
+     },
+     "config": {
+      "entry": true
+     }
+    },
+    {
+     "id": "welcome",
+     "type": "SEND_TEXT",
+     "label": "Welcome message",
+     "position": {
+      "x": 320,
+      "y": 120
+     },
+     "config": {
+      "text": "Welcome to {{business.name}}! 👋"
+     }
+    },
+    {
+     "id": "menu",
+     "type": "SERVICE_MENU",
+     "label": "Main menu",
+     "position": {
+      "x": 320,
+      "y": 240
+     },
+     "config": {
+      "title": "What would you like to do?",
+      "options": [
+       {
+        "id": "shop",
+        "label": "Shop Products"
+       },
+       {
+        "id": "offers",
+        "label": "Latest Offers"
+       },
+       {
+        "id": "track",
+        "label": "Track My Order"
+       },
+       {
+        "id": "support",
+        "label": "Contact Support"
+       }
+      ]
+     }
+    },
+    {
+     "id": "products",
+     "type": "PRODUCT_LIST",
+     "label": "Show products",
+     "position": {
+      "x": 0,
+      "y": 400
+     },
+     "config": {
+      "title": "Our bestsellers",
+      "itemType": "PRODUCT",
+      "limit": 10
+     }
+    },
+    {
+     "id": "details",
+     "type": "PRODUCT_DETAILS",
+     "label": "Product details",
+     "position": {
+      "x": 0,
+      "y": 540
+     },
+     "config": {
+      "showLink": true
+     }
+    },
+    {
+     "id": "offers",
+     "type": "PRODUCT_LIST",
+     "label": "Show offers",
+     "position": {
+      "x": 220,
+      "y": 400
+     },
+     "config": {
+      "title": "This week's offers",
+      "category": "Offers",
+      "itemType": "ANY",
+      "limit": 10
+     }
+    },
+    {
+     "id": "offerDetails",
+     "type": "PRODUCT_DETAILS",
+     "label": "Offer details",
+     "position": {
+      "x": 220,
+      "y": 540
+     },
+     "config": {
+      "showLink": true
+     }
+    },
+    {
+     "id": "ask",
+     "type": "USER_INPUT",
+     "label": "Ask order number",
+     "position": {
+      "x": 440,
+      "y": 400
+     },
+     "config": {
+      "prompt": "Please send your order number.",
+      "variable": "orderNumber",
+      "inputType": "TEXT",
+      "attempts": 2
+     }
+    },
+    {
+     "id": "tracking",
+     "type": "SEND_TEXT",
+     "label": "Tracking reply",
+     "position": {
+      "x": 440,
+      "y": 540
+     },
+     "config": {
+      "text": "Thanks! We are checking order {{vars.orderNumber}} and will update you here."
+     }
+    },
+    {
+     "id": "confirm",
+     "type": "CONFIRMATION",
+     "label": "Talk to a person?",
+     "position": {
+      "x": 660,
+      "y": 400
+     },
+     "config": {
+      "text": "Would you like to chat with our team?"
+     }
+    },
+    {
+     "id": "handoff",
+     "type": "HANDOFF",
+     "label": "Hand to support",
+     "position": {
+      "x": 660,
+      "y": 540
+     },
+     "config": {
+      "title": "Chat with {{customer.name}}",
+      "priority": "NORMAL"
+     }
+    },
+    {
+     "id": "bye",
+     "type": "END_CONVERSATION",
+     "label": "Anything else?",
+     "position": {
+      "x": 320,
+      "y": 700
+     },
+     "config": {
+      "text": "Anything else?",
+      "offerMenu": true
+     }
+    },
+    {
+     "id": "fallback",
+     "type": "FALLBACK",
+     "label": "Not understood",
+     "position": {
+      "x": 880,
+      "y": 400
+     },
+     "config": {}
+    }
+   ],
+   "edges": [
+    {
+     "id": "e-greet-welcome-out",
+     "source": "greet",
+     "target": "welcome",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-welcome-menu-out",
+     "source": "welcome",
+     "target": "menu",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-menu-products-shop",
+     "source": "menu",
+     "target": "products",
+     "sourceHandle": "shop"
+    },
+    {
+     "id": "e-menu-offers-offers",
+     "source": "menu",
+     "target": "offers",
+     "sourceHandle": "offers"
+    },
+    {
+     "id": "e-menu-ask-track",
+     "source": "menu",
+     "target": "ask",
+     "sourceHandle": "track"
+    },
+    {
+     "id": "e-menu-confirm-support",
+     "source": "menu",
+     "target": "confirm",
+     "sourceHandle": "support"
+    },
+    {
+     "id": "e-menu-fallback-other",
+     "source": "menu",
+     "target": "fallback",
+     "sourceHandle": "other"
+    },
+    {
+     "id": "e-products-details-selected",
+     "source": "products",
+     "target": "details",
+     "sourceHandle": "selected"
+    },
+    {
+     "id": "e-details-bye-out",
+     "source": "details",
+     "target": "bye",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-offers-offerDetails-selected",
+     "source": "offers",
+     "target": "offerDetails",
+     "sourceHandle": "selected"
+    },
+    {
+     "id": "e-offerDetails-bye-out",
+     "source": "offerDetails",
+     "target": "bye",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-ask-tracking-out",
+     "source": "ask",
+     "target": "tracking",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-tracking-bye-out",
+     "source": "tracking",
+     "target": "bye",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-confirm-handoff-yes",
+     "source": "confirm",
+     "target": "handoff",
+     "sourceHandle": "yes"
+    },
+    {
+     "id": "e-confirm-bye-no",
+     "source": "confirm",
+     "target": "bye",
+     "sourceHandle": "no"
+    }
+   ]
+  },
+  "demo": null
+ },
+ {
+  "key": "approval",
+  "industry": null,
+  "definition": {
+   "nodes": [
+    {
+     "id": "trigger",
+     "type": "TRIGGER_FORM",
+     "label": "New Application",
+     "position": {
+      "x": 260,
+      "y": 0
+     },
+     "config": {}
+    },
+    {
+     "id": "validate",
+     "type": "VALIDATE",
+     "label": "Validate & Enrich Data",
+     "position": {
+      "x": 260,
+      "y": 130
+     },
+     "config": {
+      "rules": [
+       {
+        "field": "input.fullName",
+        "required": true
+       }
+      ]
+     }
+    },
+    {
+     "id": "check",
+     "type": "CALL_API",
+     "label": "Verify with department system",
+     "position": {
+      "x": 260,
+      "y": 260
+     },
+     "config": {
+      "method": "GET",
+      "path": "/applications/{{request.reference}}"
+     }
+    },
+    {
+     "id": "decide",
+     "type": "CONDITION",
+     "label": "Application Valid?",
+     "position": {
+      "x": 260,
+      "y": 390
+     },
+     "config": {
+      "conditions": [
+       {
+        "field": "nodes.check.output.body.status",
+        "op": "EQ",
+        "value": "VERIFIED"
+       }
+      ],
+      "match": "ALL"
+     }
+    },
+    {
+     "id": "notifyOk",
+     "type": "SEND_NOTIFICATION",
+     "label": "Send Notification (Approved)",
+     "position": {
+      "x": 40,
+      "y": 530
+     },
+     "config": {
+      "recipient": "{{request.applicantId}}",
+      "title": "Your application is approved",
+      "message": "Reference {{request.reference}}"
+     }
+    },
+    {
+     "id": "record",
+     "type": "UPDATE_RECORD",
+     "label": "Update Service Log",
+     "position": {
+      "x": 40,
+      "y": 660
+     },
+     "config": {
+      "status": "APPROVED",
+      "note": "Verified automatically"
+     }
+    },
+    {
+     "id": "notifyBad",
+     "type": "SEND_NOTIFICATION",
+     "label": "Send Notification (Missing details)",
+     "position": {
+      "x": 480,
+      "y": 530
+     },
+     "config": {
+      "recipient": "{{request.applicantId}}",
+      "title": "More details needed",
+      "message": "We could not verify reference {{request.reference}}"
+     }
+    },
+    {
+     "id": "ticket",
+     "type": "CREATE_SUPPORT_TICKET",
+     "label": "Create Support Ticket",
+     "position": {
+      "x": 480,
+      "y": 660
+     },
+     "config": {
+      "title": "Manual review for {{request.reference}}",
+      "priority": "NORMAL"
+     }
+    }
+   ],
+   "edges": [
+    {
+     "id": "e-trigger-validate-out",
+     "source": "trigger",
+     "target": "validate",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-validate-check-valid",
+     "source": "validate",
+     "target": "check",
+     "sourceHandle": "valid"
+    },
+    {
+     "id": "e-validate-notifyBad-invalid",
+     "source": "validate",
+     "target": "notifyBad",
+     "sourceHandle": "invalid"
+    },
+    {
+     "id": "e-check-decide-out",
+     "source": "check",
+     "target": "decide",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-check-ticket-error",
+     "source": "check",
+     "target": "ticket",
+     "sourceHandle": "error"
+    },
+    {
+     "id": "e-decide-notifyOk-true",
+     "source": "decide",
+     "target": "notifyOk",
+     "sourceHandle": "true"
+    },
+    {
+     "id": "e-decide-notifyBad-false",
+     "source": "decide",
+     "target": "notifyBad",
+     "sourceHandle": "false"
+    },
+    {
+     "id": "e-notifyOk-record-out",
+     "source": "notifyOk",
+     "target": "record",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-notifyBad-ticket-out",
+     "source": "notifyBad",
+     "target": "ticket",
+     "sourceHandle": null
+    }
+   ]
+  },
+  "demo": null
+ },
+ {
+  "key": "api",
+  "industry": null,
+  "definition": {
+   "nodes": [
+    {
+     "id": "trigger",
+     "type": "TRIGGER_API",
+     "label": "API Request",
+     "position": {
+      "x": 200,
+      "y": 0
+     },
+     "config": {}
+    },
+    {
+     "id": "call",
+     "type": "CALL_API",
+     "label": "Forward to system",
+     "position": {
+      "x": 200,
+      "y": 140
+     },
+     "config": {
+      "method": "POST",
+      "path": "/records",
+      "body": "{\"id\": \"{{input.id}}\"}"
+     }
+    },
+    {
+     "id": "ok",
+     "type": "TRANSFORM",
+     "label": "Keep result",
+     "position": {
+      "x": 200,
+      "y": 280
+     },
+     "config": {
+      "set": [
+       {
+        "key": "remoteStatus",
+        "value": "{{nodes.call.output.status}}"
+       }
+      ]
+     }
+    },
+    {
+     "id": "ticket",
+     "type": "CREATE_SUPPORT_TICKET",
+     "label": "Ticket on failure",
+     "position": {
+      "x": 460,
+      "y": 280
+     },
+     "config": {
+      "title": "Sync failed for {{input.id}}"
+     }
+    }
+   ],
+   "edges": [
+    {
+     "id": "e-trigger-call-out",
+     "source": "trigger",
+     "target": "call",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-call-ok-out",
+     "source": "call",
+     "target": "ok",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-call-ticket-error",
+     "source": "call",
+     "target": "ticket",
+     "sourceHandle": "error"
+    }
+   ]
+  },
+  "demo": null
+ },
+ {
+  "key": "schedule",
+  "industry": null,
+  "definition": {
+   "nodes": [
+    {
+     "id": "trigger",
+     "type": "TRIGGER_SCHEDULE",
+     "label": "Every hour",
+     "position": {
+      "x": 200,
+      "y": 0
+     },
+     "config": {
+      "intervalMinutes": 60
+     }
+    },
+    {
+     "id": "check",
+     "type": "CALL_API",
+     "label": "Check status",
+     "position": {
+      "x": 200,
+      "y": 140
+     },
+     "config": {
+      "method": "GET",
+      "path": "/status"
+     }
+    },
+    {
+     "id": "email",
+     "type": "SEND_EMAIL",
+     "label": "Email operations",
+     "position": {
+      "x": 460,
+      "y": 280
+     },
+     "config": {
+      "to": "ops@example.org",
+      "subject": "System check failed",
+      "body": "The scheduled check failed at {{input.scheduledAt}}."
+     }
+    }
+   ],
+   "edges": [
+    {
+     "id": "e-trigger-check-out",
+     "source": "trigger",
+     "target": "check",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-check-email-error",
+     "source": "check",
+     "target": "email",
+     "sourceHandle": "error"
+    }
+   ]
+  },
+  "demo": null
+ },
+ {
+  "key": "recruitment",
+  "industry": "RECRUITMENT",
+  "definition": {
+   "nodes": [
+    {
+     "id": "greet",
+     "type": "TRIGGER_GREETING",
+     "label": "Candidate says Hi",
+     "position": {
+      "x": 320,
+      "y": 0
+     },
+     "config": {
+      "entry": true
+     }
+    },
+    {
+     "id": "welcome",
+     "type": "SEND_TEXT",
+     "label": "Welcome",
+     "position": {
+      "x": 320,
+      "y": 120
+     },
+     "config": {
+      "text": "Hi {{customer.name}}! Welcome to careers at {{business.name}}."
+     }
+    },
+    {
+     "id": "menu",
+     "type": "SERVICE_MENU",
+     "label": "Careers menu",
+     "position": {
+      "x": 320,
+      "y": 240
+     },
+     "config": {
+      "title": "How can we help?",
+      "options": [
+       {
+        "id": "jobs",
+        "label": "Open positions"
+       },
+       {
+        "id": "apply",
+        "label": "Apply now"
+       },
+       {
+        "id": "status",
+        "label": "My application status"
+       }
+      ]
+     }
+    },
+    {
+     "id": "jobs",
+     "type": "PRODUCT_LIST",
+     "label": "Open positions",
+     "position": {
+      "x": 0,
+      "y": 400
+     },
+     "config": {
+      "title": "Open positions",
+      "category": "Jobs",
+      "itemType": "ANY",
+      "limit": 10
+     }
+    },
+    {
+     "id": "job",
+     "type": "PRODUCT_DETAILS",
+     "label": "Job details",
+     "position": {
+      "x": 0,
+      "y": 540
+     },
+     "config": {
+      "showLink": true
+     }
+    },
+    {
+     "id": "name",
+     "type": "USER_INPUT",
+     "label": "Full name",
+     "position": {
+      "x": 320,
+      "y": 400
+     },
+     "config": {
+      "prompt": "Great! What is your full name?",
+      "variable": "fullName",
+      "inputType": "TEXT",
+      "attempts": 2
+     }
+    },
+    {
+     "id": "email",
+     "type": "USER_INPUT",
+     "label": "Email",
+     "position": {
+      "x": 320,
+      "y": 520
+     },
+     "config": {
+      "prompt": "Your email address?",
+      "variable": "email",
+      "inputType": "EMAIL",
+      "attempts": 2
+     }
+    },
+    {
+     "id": "role",
+     "type": "USER_INPUT",
+     "label": "Role",
+     "position": {
+      "x": 320,
+      "y": 640
+     },
+     "config": {
+      "prompt": "Which role are you applying for?",
+      "variable": "role",
+      "inputType": "TEXT",
+      "attempts": 2
+     }
+    },
+    {
+     "id": "confirm",
+     "type": "CONFIRMATION",
+     "label": "Send application?",
+     "position": {
+      "x": 320,
+      "y": 760
+     },
+     "config": {
+      "text": "Send your application for {{vars.role}} as {{vars.fullName}} ({{vars.email}})?"
+     }
+    },
+    {
+     "id": "task",
+     "type": "CREATE_REVIEW_TASK",
+     "label": "Review application",
+     "position": {
+      "x": 320,
+      "y": 880
+     },
+     "config": {
+      "title": "Application: {{vars.role}} — {{vars.fullName}}",
+      "details": "Email {{vars.email}}. Applied in the business chat.",
+      "priority": "NORMAL"
+     }
+    },
+    {
+     "id": "thanks",
+     "type": "END_CONVERSATION",
+     "label": "Thanks",
+     "position": {
+      "x": 320,
+      "y": 1000
+     },
+     "config": {
+      "text": "Thank you! Our recruiters will review your application and reply in this chat.",
+      "offerMenu": true
+     }
+    },
+    {
+     "id": "status",
+     "type": "HANDOFF",
+     "label": "Status (team)",
+     "position": {
+      "x": 660,
+      "y": 400
+     },
+     "config": {
+      "title": "Application status — {{customer.name}}",
+      "message": "A recruiter will check your application status and reply here.",
+      "priority": "NORMAL"
+     }
+    },
+    {
+     "id": "bye",
+     "type": "END_CONVERSATION",
+     "label": "Anything else?",
+     "position": {
+      "x": 0,
+      "y": 680
+     },
+     "config": {
+      "text": "Anything else?",
+      "offerMenu": true
+     }
+    }
+   ],
+   "edges": [
+    {
+     "id": "e-greet-welcome-out",
+     "source": "greet",
+     "target": "welcome",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-welcome-menu-out",
+     "source": "welcome",
+     "target": "menu",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-menu-jobs-jobs",
+     "source": "menu",
+     "target": "jobs",
+     "sourceHandle": "jobs"
+    },
+    {
+     "id": "e-menu-name-apply",
+     "source": "menu",
+     "target": "name",
+     "sourceHandle": "apply"
+    },
+    {
+     "id": "e-menu-status-status",
+     "source": "menu",
+     "target": "status",
+     "sourceHandle": "status"
+    },
+    {
+     "id": "e-jobs-job-selected",
+     "source": "jobs",
+     "target": "job",
+     "sourceHandle": "selected"
+    },
+    {
+     "id": "e-job-bye-out",
+     "source": "job",
+     "target": "bye",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-name-email-out",
+     "source": "name",
+     "target": "email",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-email-role-out",
+     "source": "email",
+     "target": "role",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-role-confirm-out",
+     "source": "role",
+     "target": "confirm",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-confirm-task-yes",
+     "source": "confirm",
+     "target": "task",
+     "sourceHandle": "yes"
+    },
+    {
+     "id": "e-confirm-bye-no",
+     "source": "confirm",
+     "target": "bye",
+     "sourceHandle": "no"
+    },
+    {
+     "id": "e-task-thanks-out",
+     "source": "task",
+     "target": "thanks",
+     "sourceHandle": null
+    }
+   ]
+  },
+  "demo": {
+   "messages": [
+    {
+     "text": "Hi"
+    },
+    {
+     "text": "2"
+    },
+    {
+     "text": "Asha Rao"
+    },
+    {
+     "text": "not-an-email"
+    },
+    {
+     "text": "asha@example.com"
+    },
+    {
+     "text": "Designer"
+    },
+    {
+     "text": "yes"
+    }
+   ],
+   "expectStatus": "ENDED",
+   "expectText": "review your application"
+  }
+ },
+ {
+  "key": "education",
+  "industry": "EDUCATION",
+  "definition": {
+   "nodes": [
+    {
+     "id": "greet",
+     "type": "TRIGGER_GREETING",
+     "label": "Student says Hi",
+     "position": {
+      "x": 320,
+      "y": 0
+     },
+     "config": {
+      "entry": true
+     }
+    },
+    {
+     "id": "menu",
+     "type": "SERVICE_MENU",
+     "label": "Main menu",
+     "position": {
+      "x": 320,
+      "y": 120
+     },
+     "config": {
+      "title": "Welcome to {{business.name}}! What would you like to know?",
+      "options": [
+       {
+        "id": "courses",
+        "label": "Courses"
+       },
+       {
+        "id": "admission",
+        "label": "Admission enquiry"
+       },
+       {
+        "id": "counsellor",
+        "label": "Talk to a counsellor"
+       }
+      ]
+     }
+    },
+    {
+     "id": "courses",
+     "type": "PRODUCT_LIST",
+     "label": "Courses",
+     "position": {
+      "x": 0,
+      "y": 280
+     },
+     "config": {
+      "title": "Our courses",
+      "category": "Courses",
+      "itemType": "ANY",
+      "limit": 10
+     }
+    },
+    {
+     "id": "course",
+     "type": "PRODUCT_DETAILS",
+     "label": "Course details",
+     "position": {
+      "x": 0,
+      "y": 420
+     },
+     "config": {
+      "showLink": true
+     }
+    },
+    {
+     "id": "name",
+     "type": "USER_INPUT",
+     "label": "Student name",
+     "position": {
+      "x": 320,
+      "y": 280
+     },
+     "config": {
+      "prompt": "Student's name?",
+      "variable": "studentName",
+      "inputType": "TEXT",
+      "attempts": 2
+     }
+    },
+    {
+     "id": "phone",
+     "type": "USER_INPUT",
+     "label": "Phone",
+     "position": {
+      "x": 320,
+      "y": 400
+     },
+     "config": {
+      "prompt": "A phone number we can call?",
+      "variable": "phone",
+      "inputType": "PHONE",
+      "attempts": 2
+     }
+    },
+    {
+     "id": "interest",
+     "type": "USER_INPUT",
+     "label": "Course of interest",
+     "position": {
+      "x": 320,
+      "y": 520
+     },
+     "config": {
+      "prompt": "Which course are you interested in?",
+      "variable": "course",
+      "inputType": "TEXT",
+      "attempts": 2
+     }
+    },
+    {
+     "id": "task",
+     "type": "CREATE_REVIEW_TASK",
+     "label": "Admission enquiry",
+     "position": {
+      "x": 320,
+      "y": 640
+     },
+     "config": {
+      "title": "Admission enquiry: {{vars.course}} — {{vars.studentName}}",
+      "details": "Phone {{vars.phone}}.",
+      "priority": "NORMAL"
+     }
+    },
+    {
+     "id": "done",
+     "type": "END_CONVERSATION",
+     "label": "Thanks",
+     "position": {
+      "x": 320,
+      "y": 760
+     },
+     "config": {
+      "text": "Thanks! Our admissions team will call you soon.",
+      "offerMenu": true
+     }
+    },
+    {
+     "id": "counsellor",
+     "type": "HANDOFF",
+     "label": "Counsellor",
+     "position": {
+      "x": 660,
+      "y": 280
+     },
+     "config": {
+      "title": "Counselling request — {{customer.name}}",
+      "message": "A counsellor will reply here shortly."
+     }
+    },
+    {
+     "id": "bye",
+     "type": "END_CONVERSATION",
+     "label": "Anything else?",
+     "position": {
+      "x": 0,
+      "y": 560
+     },
+     "config": {
+      "text": "Anything else?",
+      "offerMenu": true
+     }
+    }
+   ],
+   "edges": [
+    {
+     "id": "e-greet-menu-out",
+     "source": "greet",
+     "target": "menu",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-menu-courses-courses",
+     "source": "menu",
+     "target": "courses",
+     "sourceHandle": "courses"
+    },
+    {
+     "id": "e-menu-name-admission",
+     "source": "menu",
+     "target": "name",
+     "sourceHandle": "admission"
+    },
+    {
+     "id": "e-menu-counsellor-counsellor",
+     "source": "menu",
+     "target": "counsellor",
+     "sourceHandle": "counsellor"
+    },
+    {
+     "id": "e-courses-course-selected",
+     "source": "courses",
+     "target": "course",
+     "sourceHandle": "selected"
+    },
+    {
+     "id": "e-course-bye-out",
+     "source": "course",
+     "target": "bye",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-name-phone-out",
+     "source": "name",
+     "target": "phone",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-phone-interest-out",
+     "source": "phone",
+     "target": "interest",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-interest-task-out",
+     "source": "interest",
+     "target": "task",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-task-done-out",
+     "source": "task",
+     "target": "done",
+     "sourceHandle": null
+    }
+   ]
+  },
+  "demo": {
+   "messages": [
+    {
+     "text": "hello"
+    },
+    {
+     "choice": "admission"
+    },
+    {
+     "text": "Ravi Kumar"
+    },
+    {
+     "text": "+91 98480 22338"
+    },
+    {
+     "text": "B.Sc Physics"
+    }
+   ],
+   "expectStatus": "ENDED",
+   "expectText": "admissions team will call you"
+  }
+ },
+ {
+  "key": "corporate",
+  "industry": "CORPORATE",
+  "definition": {
+   "nodes": [
+    {
+     "id": "greet",
+     "type": "TRIGGER_GREETING",
+     "label": "Employee says Hi",
+     "position": {
+      "x": 320,
+      "y": 0
+     },
+     "config": {
+      "entry": true
+     }
+    },
+    {
+     "id": "menu",
+     "type": "SERVICE_MENU",
+     "label": "Helpdesk menu",
+     "position": {
+      "x": 320,
+      "y": 120
+     },
+     "config": {
+      "title": "Helpdesk — what do you need?",
+      "options": [
+       {
+        "id": "it",
+        "label": "IT issue"
+       },
+       {
+        "id": "hr",
+        "label": "HR policies"
+       },
+       {
+        "id": "person",
+        "label": "Talk to someone"
+       }
+      ]
+     }
+    },
+    {
+     "id": "issue",
+     "type": "USER_INPUT",
+     "label": "Describe the issue",
+     "position": {
+      "x": 0,
+      "y": 280
+     },
+     "config": {
+      "prompt": "Please describe the problem (device, what happens, since when). Never send passwords here.",
+      "variable": "issue",
+      "inputType": "TEXT",
+      "attempts": 2
+     }
+    },
+    {
+     "id": "ticket",
+     "type": "CREATE_SUPPORT_TICKET",
+     "label": "IT ticket",
+     "position": {
+      "x": 0,
+      "y": 400
+     },
+     "config": {
+      "title": "IT issue from {{customer.name}}",
+      "details": "{{vars.issue}}",
+      "priority": "NORMAL"
+     }
+    },
+    {
+     "id": "ticketed",
+     "type": "END_CONVERSATION",
+     "label": "Ticket created",
+     "position": {
+      "x": 0,
+      "y": 520
+     },
+     "config": {
+      "text": "Ticket created — IT will reply in this chat.",
+      "offerMenu": true
+     }
+    },
+    {
+     "id": "hr",
+     "type": "BUTTON_MENU",
+     "label": "HR topics",
+     "position": {
+      "x": 320,
+      "y": 280
+     },
+     "config": {
+      "text": "Which policy?",
+      "buttons": [
+       {
+        "id": "leave",
+        "label": "Leave"
+       },
+       {
+        "id": "payroll",
+        "label": "Payroll"
+       }
+      ]
+     }
+    },
+    {
+     "id": "leave",
+     "type": "SEND_TEXT",
+     "label": "Leave policy",
+     "position": {
+      "x": 220,
+      "y": 420
+     },
+     "config": {
+      "text": "Leave requests are made in the HR portal at least 3 working days ahead. (Edit this text to match your policy.)"
+     }
+    },
+    {
+     "id": "payroll",
+     "type": "SEND_TEXT",
+     "label": "Payroll",
+     "position": {
+      "x": 420,
+      "y": 420
+     },
+     "config": {
+      "text": "Payslips are published in the HR portal on the last working day of the month. (Edit this text to match your policy.)"
+     }
+    },
+    {
+     "id": "more",
+     "type": "END_CONVERSATION",
+     "label": "Anything else?",
+     "position": {
+      "x": 320,
+      "y": 560
+     },
+     "config": {
+      "text": "Anything else?",
+      "offerMenu": true
+     }
+    },
+    {
+     "id": "person",
+     "type": "HANDOFF",
+     "label": "Helpdesk agent",
+     "position": {
+      "x": 660,
+      "y": 280
+     },
+     "config": {
+      "title": "Helpdesk chat — {{customer.name}}"
+     }
+    }
+   ],
+   "edges": [
+    {
+     "id": "e-greet-menu-out",
+     "source": "greet",
+     "target": "menu",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-menu-issue-it",
+     "source": "menu",
+     "target": "issue",
+     "sourceHandle": "it"
+    },
+    {
+     "id": "e-menu-hr-hr",
+     "source": "menu",
+     "target": "hr",
+     "sourceHandle": "hr"
+    },
+    {
+     "id": "e-menu-person-person",
+     "source": "menu",
+     "target": "person",
+     "sourceHandle": "person"
+    },
+    {
+     "id": "e-issue-ticket-out",
+     "source": "issue",
+     "target": "ticket",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-ticket-ticketed-out",
+     "source": "ticket",
+     "target": "ticketed",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-hr-leave-leave",
+     "source": "hr",
+     "target": "leave",
+     "sourceHandle": "leave"
+    },
+    {
+     "id": "e-hr-payroll-payroll",
+     "source": "hr",
+     "target": "payroll",
+     "sourceHandle": "payroll"
+    },
+    {
+     "id": "e-leave-more-out",
+     "source": "leave",
+     "target": "more",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-payroll-more-out",
+     "source": "payroll",
+     "target": "more",
+     "sourceHandle": null
+    }
+   ]
+  },
+  "demo": {
+   "messages": [
+    {
+     "text": "Hi"
+    },
+    {
+     "choice": "it"
+    },
+    {
+     "text": "Laptop does not connect to VPN since this morning"
+    }
+   ],
+   "expectStatus": "ENDED",
+   "expectText": "Ticket created"
+  }
+ },
+ {
+  "key": "realestate",
+  "industry": "REAL_ESTATE",
+  "definition": {
+   "nodes": [
+    {
+     "id": "greet",
+     "type": "TRIGGER_GREETING",
+     "label": "Buyer says Hi",
+     "position": {
+      "x": 320,
+      "y": 0
+     },
+     "config": {
+      "entry": true
+     }
+    },
+    {
+     "id": "menu",
+     "type": "SERVICE_MENU",
+     "label": "Main menu",
+     "position": {
+      "x": 320,
+      "y": 120
+     },
+     "config": {
+      "title": "Welcome to {{business.name}}",
+      "options": [
+       {
+        "id": "listings",
+        "label": "See properties"
+       },
+       {
+        "id": "agent",
+        "label": "Talk to an agent"
+       }
+      ]
+     }
+    },
+    {
+     "id": "listings",
+     "type": "PRODUCT_LIST",
+     "label": "Properties",
+     "position": {
+      "x": 160,
+      "y": 280
+     },
+     "config": {
+      "title": "Available properties",
+      "category": "Properties",
+      "itemType": "ANY",
+      "limit": 10
+     }
+    },
+    {
+     "id": "property",
+     "type": "PRODUCT_DETAILS",
+     "label": "Property details",
+     "position": {
+      "x": 160,
+      "y": 400
+     },
+     "config": {
+      "showLink": true
+     }
+    },
+    {
+     "id": "visit",
+     "type": "CONFIRMATION",
+     "label": "Book a visit?",
+     "position": {
+      "x": 160,
+      "y": 520
+     },
+     "config": {
+      "text": "Would you like to book a site visit?"
+     }
+    },
+    {
+     "id": "date",
+     "type": "USER_INPUT",
+     "label": "Visit date",
+     "position": {
+      "x": 160,
+      "y": 640
+     },
+     "config": {
+      "prompt": "Which date suits you? (e.g. 25/12/2026)",
+      "variable": "visitDate",
+      "inputType": "DATE",
+      "attempts": 2
+     }
+    },
+    {
+     "id": "phone",
+     "type": "USER_INPUT",
+     "label": "Phone",
+     "position": {
+      "x": 160,
+      "y": 760
+     },
+     "config": {
+      "prompt": "A phone number for the agent?",
+      "variable": "phone",
+      "inputType": "PHONE",
+      "attempts": 2
+     }
+    },
+    {
+     "id": "task",
+     "type": "CREATE_REVIEW_TASK",
+     "label": "Site visit",
+     "position": {
+      "x": 160,
+      "y": 880
+     },
+     "config": {
+      "title": "Site visit: {{vars.selectedItem.name}} on {{vars.visitDate}}",
+      "details": "Customer {{customer.name}}, phone {{vars.phone}}.",
+      "priority": "NORMAL"
+     }
+    },
+    {
+     "id": "booked",
+     "type": "END_CONVERSATION",
+     "label": "Requested",
+     "position": {
+      "x": 160,
+      "y": 1000
+     },
+     "config": {
+      "text": "Visit requested for {{vars.visitDate}}. An agent will confirm the time here.",
+      "offerMenu": true
+     }
+    },
+    {
+     "id": "bye",
+     "type": "END_CONVERSATION",
+     "label": "Anything else?",
+     "position": {
+      "x": 400,
+      "y": 640
+     },
+     "config": {
+      "text": "Anything else?",
+      "offerMenu": true
+     }
+    },
+    {
+     "id": "agent",
+     "type": "HANDOFF",
+     "label": "Agent",
+     "position": {
+      "x": 560,
+      "y": 280
+     },
+     "config": {
+      "title": "Property enquiry — {{customer.name}}"
+     }
+    }
+   ],
+   "edges": [
+    {
+     "id": "e-greet-menu-out",
+     "source": "greet",
+     "target": "menu",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-menu-listings-listings",
+     "source": "menu",
+     "target": "listings",
+     "sourceHandle": "listings"
+    },
+    {
+     "id": "e-menu-agent-agent",
+     "source": "menu",
+     "target": "agent",
+     "sourceHandle": "agent"
+    },
+    {
+     "id": "e-listings-property-selected",
+     "source": "listings",
+     "target": "property",
+     "sourceHandle": "selected"
+    },
+    {
+     "id": "e-property-visit-out",
+     "source": "property",
+     "target": "visit",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-visit-date-yes",
+     "source": "visit",
+     "target": "date",
+     "sourceHandle": "yes"
+    },
+    {
+     "id": "e-visit-bye-no",
+     "source": "visit",
+     "target": "bye",
+     "sourceHandle": "no"
+    },
+    {
+     "id": "e-date-phone-out",
+     "source": "date",
+     "target": "phone",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-phone-task-out",
+     "source": "phone",
+     "target": "task",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-task-booked-out",
+     "source": "task",
+     "target": "booked",
+     "sourceHandle": null
+    }
+   ]
+  },
+  "demo": {
+   "messages": [
+    {
+     "text": "Hi"
+    },
+    {
+     "choice": "listings"
+    },
+    {
+     "text": "1"
+    },
+    {
+     "text": "yes"
+    },
+    {
+     "text": "25/12/2026"
+    },
+    {
+     "text": "9848022338"
+    }
+   ],
+   "expectStatus": "ENDED",
+   "expectText": "Visit requested for 2026-12-25"
+  }
+ },
+ {
+  "key": "automotive",
+  "industry": "AUTOMOTIVE",
+  "definition": {
+   "nodes": [
+    {
+     "id": "greet",
+     "type": "TRIGGER_GREETING",
+     "label": "Customer says Hi",
+     "position": {
+      "x": 320,
+      "y": 0
+     },
+     "config": {
+      "entry": true
+     }
+    },
+    {
+     "id": "menu",
+     "type": "SERVICE_MENU",
+     "label": "Main menu",
+     "position": {
+      "x": 320,
+      "y": 120
+     },
+     "config": {
+      "title": "Welcome to {{business.name}}",
+      "options": [
+       {
+        "id": "models",
+        "label": "Models & test drive"
+       },
+       {
+        "id": "service",
+        "label": "Book a service"
+       },
+       {
+        "id": "roadside",
+        "label": "Roadside help"
+       }
+      ]
+     }
+    },
+    {
+     "id": "models",
+     "type": "PRODUCT_LIST",
+     "label": "Models",
+     "position": {
+      "x": 0,
+      "y": 280
+     },
+     "config": {
+      "title": "Our models",
+      "category": "Cars",
+      "itemType": "ANY",
+      "limit": 10
+     }
+    },
+    {
+     "id": "model",
+     "type": "PRODUCT_DETAILS",
+     "label": "Model details",
+     "position": {
+      "x": 0,
+      "y": 400
+     },
+     "config": {
+      "showLink": true
+     }
+    },
+    {
+     "id": "drive",
+     "type": "CONFIRMATION",
+     "label": "Test drive?",
+     "position": {
+      "x": 0,
+      "y": 520
+     },
+     "config": {
+      "text": "Book a test drive of the {{vars.selectedItem.name}}?"
+     }
+    },
+    {
+     "id": "driveTask",
+     "type": "CREATE_REVIEW_TASK",
+     "label": "Test drive",
+     "position": {
+      "x": 0,
+      "y": 640
+     },
+     "config": {
+      "title": "Test drive: {{vars.selectedItem.name}} — {{customer.name}}",
+      "priority": "NORMAL"
+     }
+    },
+    {
+     "id": "driveOk",
+     "type": "END_CONVERSATION",
+     "label": "Requested",
+     "position": {
+      "x": 0,
+      "y": 760
+     },
+     "config": {
+      "text": "Test drive requested — our showroom will confirm the time here.",
+      "offerMenu": true
+     }
+    },
+    {
+     "id": "reg",
+     "type": "USER_INPUT",
+     "label": "Registration number",
+     "position": {
+      "x": 320,
+      "y": 280
+     },
+     "config": {
+      "prompt": "Your vehicle registration number? (e.g. TS09AB1234)",
+      "variable": "registration",
+      "inputType": "TEXT",
+      "pattern": "[A-Za-z]{2}\\s?[0-9]{1,2}\\s?[A-Za-z]{0,3}\\s?[0-9]{4}",
+      "attempts": 2
+     }
+    },
+    {
+     "id": "when",
+     "type": "USER_INPUT",
+     "label": "Preferred date",
+     "position": {
+      "x": 320,
+      "y": 400
+     },
+     "config": {
+      "prompt": "Preferred service date? (e.g. 25/12/2026)",
+      "variable": "serviceDate",
+      "inputType": "DATE",
+      "attempts": 2
+     }
+    },
+    {
+     "id": "serviceTask",
+     "type": "CREATE_REVIEW_TASK",
+     "label": "Service booking",
+     "position": {
+      "x": 320,
+      "y": 520
+     },
+     "config": {
+      "title": "Service: {{vars.registration}} on {{vars.serviceDate}}",
+      "details": "Customer {{customer.name}}.",
+      "priority": "NORMAL"
+     }
+    },
+    {
+     "id": "serviceOk",
+     "type": "END_CONVERSATION",
+     "label": "Booked",
+     "position": {
+      "x": 320,
+      "y": 640
+     },
+     "config": {
+      "text": "Service requested for {{vars.serviceDate}}. We will confirm here.",
+      "offerMenu": true
+     }
+    },
+    {
+     "id": "roadside",
+     "type": "HANDOFF",
+     "label": "Roadside",
+     "position": {
+      "x": 640,
+      "y": 280
+     },
+     "config": {
+      "title": "URGENT roadside help — {{customer.name}}",
+      "priority": "HIGH",
+      "message": "Our roadside team will reply right away. If you are in danger, call the emergency number 112."
+     }
+    },
+    {
+     "id": "bye",
+     "type": "END_CONVERSATION",
+     "label": "Anything else?",
+     "position": {
+      "x": 200,
+      "y": 760
+     },
+     "config": {
+      "text": "Anything else?",
+      "offerMenu": true
+     }
+    }
+   ],
+   "edges": [
+    {
+     "id": "e-greet-menu-out",
+     "source": "greet",
+     "target": "menu",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-menu-models-models",
+     "source": "menu",
+     "target": "models",
+     "sourceHandle": "models"
+    },
+    {
+     "id": "e-menu-reg-service",
+     "source": "menu",
+     "target": "reg",
+     "sourceHandle": "service"
+    },
+    {
+     "id": "e-menu-roadside-roadside",
+     "source": "menu",
+     "target": "roadside",
+     "sourceHandle": "roadside"
+    },
+    {
+     "id": "e-models-model-selected",
+     "source": "models",
+     "target": "model",
+     "sourceHandle": "selected"
+    },
+    {
+     "id": "e-model-drive-out",
+     "source": "model",
+     "target": "drive",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-drive-driveTask-yes",
+     "source": "drive",
+     "target": "driveTask",
+     "sourceHandle": "yes"
+    },
+    {
+     "id": "e-drive-bye-no",
+     "source": "drive",
+     "target": "bye",
+     "sourceHandle": "no"
+    },
+    {
+     "id": "e-driveTask-driveOk-out",
+     "source": "driveTask",
+     "target": "driveOk",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-reg-when-out",
+     "source": "reg",
+     "target": "when",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-when-serviceTask-out",
+     "source": "when",
+     "target": "serviceTask",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-serviceTask-serviceOk-out",
+     "source": "serviceTask",
+     "target": "serviceOk",
+     "sourceHandle": null
+    }
+   ]
+  },
+  "demo": {
+   "messages": [
+    {
+     "text": "Hi"
+    },
+    {
+     "choice": "service"
+    },
+    {
+     "text": "TS09AB1234"
+    },
+    {
+     "text": "24/12/2026"
+    }
+   ],
+   "expectStatus": "ENDED",
+   "expectText": "Service requested for 2026-12-24"
+  }
+ },
+ {
+  "key": "logistics",
+  "industry": "LOGISTICS",
+  "definition": {
+   "nodes": [
+    {
+     "id": "greet",
+     "type": "TRIGGER_GREETING",
+     "label": "Customer says Hi",
+     "position": {
+      "x": 320,
+      "y": 0
+     },
+     "config": {
+      "entry": true
+     }
+    },
+    {
+     "id": "menu",
+     "type": "SERVICE_MENU",
+     "label": "Main menu",
+     "position": {
+      "x": 320,
+      "y": 120
+     },
+     "config": {
+      "title": "Welcome to {{business.name}}",
+      "options": [
+       {
+        "id": "track",
+        "label": "Track a shipment"
+       },
+       {
+        "id": "pickup",
+        "label": "Request a pickup"
+       },
+       {
+        "id": "help",
+        "label": "Talk to support"
+       }
+      ]
+     }
+    },
+    {
+     "id": "awb",
+     "type": "USER_INPUT",
+     "label": "Tracking number",
+     "position": {
+      "x": 0,
+      "y": 280
+     },
+     "config": {
+      "prompt": "Please send your tracking number.",
+      "variable": "awb",
+      "inputType": "TEXT",
+      "pattern": "[A-Za-z0-9-]{6,30}",
+      "attempts": 2
+     }
+    },
+    {
+     "id": "lookup",
+     "type": "CALL_API",
+     "label": "Look up shipment (your API)",
+     "position": {
+      "x": 0,
+      "y": 400
+     },
+     "config": {
+      "method": "GET",
+      "path": "/shipments/{{vars.awb}}"
+     }
+    },
+    {
+     "id": "status",
+     "type": "SEND_TEXT",
+     "label": "Status",
+     "position": {
+      "x": 0,
+      "y": 520
+     },
+     "config": {
+      "text": "Shipment {{vars.awb}}: {{nodes.lookup.output.body.status}}"
+     }
+    },
+    {
+     "id": "notFound",
+     "type": "SEND_TEXT",
+     "label": "Lookup failed",
+     "position": {
+      "x": 220,
+      "y": 520
+     },
+     "config": {
+      "text": "We couldn't look up {{vars.awb}} right now — our team will check and reply here."
+     }
+    },
+    {
+     "id": "lookupTicket",
+     "type": "CREATE_SUPPORT_TICKET",
+     "label": "Check shipment",
+     "position": {
+      "x": 220,
+      "y": 640
+     },
+     "config": {
+      "title": "Check shipment {{vars.awb}} for {{customer.name}}",
+      "priority": "NORMAL"
+     }
+    },
+    {
+     "id": "address",
+     "type": "USER_INPUT",
+     "label": "Pickup address",
+     "position": {
+      "x": 440,
+      "y": 280
+     },
+     "config": {
+      "prompt": "Pickup address (with pincode)?",
+      "variable": "pickupAddress",
+      "inputType": "TEXT",
+      "attempts": 2
+     }
+    },
+    {
+     "id": "date",
+     "type": "USER_INPUT",
+     "label": "Pickup date",
+     "position": {
+      "x": 440,
+      "y": 400
+     },
+     "config": {
+      "prompt": "Pickup date? (e.g. 25/12/2026)",
+      "variable": "pickupDate",
+      "inputType": "DATE",
+      "attempts": 2
+     }
+    },
+    {
+     "id": "pickupTask",
+     "type": "CREATE_REVIEW_TASK",
+     "label": "Pickup request",
+     "position": {
+      "x": 440,
+      "y": 520
+     },
+     "config": {
+      "title": "Pickup on {{vars.pickupDate}} — {{customer.name}}",
+      "details": "{{vars.pickupAddress}}",
+      "priority": "NORMAL"
+     }
+    },
+    {
+     "id": "pickupOk",
+     "type": "END_CONVERSATION",
+     "label": "Requested",
+     "position": {
+      "x": 440,
+      "y": 640
+     },
+     "config": {
+      "text": "Pickup requested for {{vars.pickupDate}}. We will confirm the slot here.",
+      "offerMenu": true
+     }
+    },
+    {
+     "id": "bye",
+     "type": "END_CONVERSATION",
+     "label": "Anything else?",
+     "position": {
+      "x": 0,
+      "y": 640
+     },
+     "config": {
+      "text": "Anything else?",
+      "offerMenu": true
+     }
+    },
+    {
+     "id": "help",
+     "type": "HANDOFF",
+     "label": "Support",
+     "position": {
+      "x": 680,
+      "y": 280
+     },
+     "config": {
+      "title": "Logistics support — {{customer.name}}"
+     }
+    }
+   ],
+   "edges": [
+    {
+     "id": "e-greet-menu-out",
+     "source": "greet",
+     "target": "menu",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-menu-awb-track",
+     "source": "menu",
+     "target": "awb",
+     "sourceHandle": "track"
+    },
+    {
+     "id": "e-menu-address-pickup",
+     "source": "menu",
+     "target": "address",
+     "sourceHandle": "pickup"
+    },
+    {
+     "id": "e-menu-help-help",
+     "source": "menu",
+     "target": "help",
+     "sourceHandle": "help"
+    },
+    {
+     "id": "e-awb-lookup-out",
+     "source": "awb",
+     "target": "lookup",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-lookup-status-out",
+     "source": "lookup",
+     "target": "status",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-lookup-notFound-error",
+     "source": "lookup",
+     "target": "notFound",
+     "sourceHandle": "error"
+    },
+    {
+     "id": "e-status-bye-out",
+     "source": "status",
+     "target": "bye",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-notFound-lookupTicket-out",
+     "source": "notFound",
+     "target": "lookupTicket",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-address-date-out",
+     "source": "address",
+     "target": "date",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-date-pickupTask-out",
+     "source": "date",
+     "target": "pickupTask",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-pickupTask-pickupOk-out",
+     "source": "pickupTask",
+     "target": "pickupOk",
+     "sourceHandle": null
+    }
+   ]
+  },
+  "demo": {
+   "messages": [
+    {
+     "text": "Hi"
+    },
+    {
+     "choice": "pickup"
+    },
+    {
+     "text": "12 MG Road, Hyderabad 500001"
+    },
+    {
+     "text": "26/12/2026"
+    }
+   ],
+   "expectStatus": "ENDED",
+   "expectText": "Pickup requested for 2026-12-26"
+  }
+ },
+ {
+  "key": "bank-alerts",
+  "industry": "BANKING",
+  "definition": {
+   "nodes": [
+    {
+     "id": "hook",
+     "type": "TRIGGER_WEBHOOK",
+     "label": "Card payment event",
+     "position": {
+      "x": 260,
+      "y": 0
+     },
+     "config": {}
+    },
+    {
+     "id": "rule",
+     "type": "CONDITION",
+     "label": "Above ₹10,000?",
+     "position": {
+      "x": 260,
+      "y": 130
+     },
+     "config": {
+      "match": "ALL",
+      "conditions": [
+       {
+        "field": "input.amount",
+        "op": "GT",
+        "value": 10000
+       }
+      ]
+     }
+    },
+    {
+     "id": "alert",
+     "type": "SEND_ALERT",
+     "label": "Was this you?",
+     "position": {
+      "x": 260,
+      "y": 260
+     },
+     "config": {
+      "customerRef": "{{input.customerId}}",
+      "severity": "HIGH",
+      "title": "Card payment",
+      "message": "₹{{input.amount}} paid at {{input.merchant}} with your card ending {{input.last4}}.",
+      "askConfirmation": true,
+      "eventRef": "{{input.eventId}}"
+     }
+    }
+   ],
+   "edges": [
+    {
+     "id": "e-hook-rule-out",
+     "source": "hook",
+     "target": "rule",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-rule-alert-true",
+     "source": "rule",
+     "target": "alert",
+     "sourceHandle": "true"
+    }
+   ]
+  },
+  "demo": null
+ },
+ {
+  "key": "retail-checkout",
+  "industry": "RETAIL",
+  "definition": {
+   "nodes": [
+    {
+     "id": "greet",
+     "type": "TRIGGER_GREETING",
+     "label": "Customer says Hi",
+     "position": {
+      "x": 260,
+      "y": 0
+     },
+     "config": {
+      "entry": true
+     }
+    },
+    {
+     "id": "products",
+     "type": "PRODUCT_LIST",
+     "label": "Products",
+     "position": {
+      "x": 260,
+      "y": 120
+     },
+     "config": {
+      "title": "Our bestsellers",
+      "itemType": "PRODUCT",
+      "limit": 10
+     }
+    },
+    {
+     "id": "details",
+     "type": "PRODUCT_DETAILS",
+     "label": "Details",
+     "position": {
+      "x": 260,
+      "y": 240
+     },
+     "config": {
+      "showLink": false
+     }
+    },
+    {
+     "id": "buy",
+     "type": "CONFIRMATION",
+     "label": "Buy now?",
+     "position": {
+      "x": 260,
+      "y": 360
+     },
+     "config": {
+      "text": "Buy {{vars.selectedItem.name}}?"
+     }
+    },
+    {
+     "id": "checkout",
+     "type": "CHECKOUT_LINK",
+     "label": "Checkout",
+     "position": {
+      "x": 260,
+      "y": 480
+     },
+     "config": {
+      "url": "https://your-shop.example/cart/add?sku={{vars.selectedItem.externalId}}",
+      "buttonText": "Pay for {{vars.selectedItem.name}}"
+     }
+    },
+    {
+     "id": "bye",
+     "type": "END_CONVERSATION",
+     "label": "Thanks",
+     "position": {
+      "x": 260,
+      "y": 600
+     },
+     "config": {
+      "text": "Thanks for shopping with us!",
+      "offerMenu": true
+     }
+    }
+   ],
+   "edges": [
+    {
+     "id": "e-greet-products-out",
+     "source": "greet",
+     "target": "products",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-products-details-selected",
+     "source": "products",
+     "target": "details",
+     "sourceHandle": "selected"
+    },
+    {
+     "id": "e-details-buy-out",
+     "source": "details",
+     "target": "buy",
+     "sourceHandle": null
+    },
+    {
+     "id": "e-buy-checkout-yes",
+     "source": "buy",
+     "target": "checkout",
+     "sourceHandle": "yes"
+    },
+    {
+     "id": "e-buy-bye-no",
+     "source": "buy",
+     "target": "bye",
+     "sourceHandle": "no"
+    },
+    {
+     "id": "e-checkout-bye-out",
+     "source": "checkout",
+     "target": "bye",
+     "sourceHandle": null
+    }
+   ]
+  },
+  "demo": null
+ }
+]

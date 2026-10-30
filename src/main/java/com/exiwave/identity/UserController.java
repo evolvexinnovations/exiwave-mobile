@@ -28,8 +28,12 @@ public class UserController {
     private final UserService users;
     private final AccountLifecycleService lifecycle;
     private final AvatarService avatars;
+    private final UsernameService usernames;
+    private final AuthService auth;
 
-    public UserController(UserService users, AccountLifecycleService lifecycle, AvatarService avatars) {
+    public UserController(UserService users, AccountLifecycleService lifecycle, AvatarService avatars, UsernameService usernames, AuthService auth) {
+        this.usernames = usernames;
+        this.auth = auth;
         this.users = users;
         this.lifecycle = lifecycle;
         this.avatars = avatars;
@@ -70,6 +74,32 @@ public class UserController {
     @PatchMapping("/me")
     public ApiResponse<MeView> update(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody UpdateProfile req) {
         return ApiResponse.ok(users.updateProfile(me, req));
+    }
+
+    @PutMapping("/me/username")
+    public ApiResponse<java.util.Map<String, String>> setUsername(@AuthenticationPrincipal AuthenticatedUser me, @RequestBody java.util.Map<String, String> body) {
+        String u = usernames.set(me, body.get("username"));
+        return ApiResponse.ok(u == null ? java.util.Map.of() : java.util.Map.of("username", u));
+    }
+
+    @GetMapping("/username-available")
+    public ApiResponse<java.util.Map<String, Boolean>> usernameAvailable(@AuthenticationPrincipal AuthenticatedUser me, @RequestParam String u) {
+        return ApiResponse.ok(java.util.Map.of("available", usernames.available(me, u)));
+    }
+
+    @GetMapping("/by-username/{username}")
+    public ApiResponse<com.exiwave.identity.dto.UserDtos.UsernameProfile> byUsername(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable String username) {
+        return ApiResponse.ok(usernames.find(me, username));
+    }
+
+    @PostMapping("/me/change-number/request")
+    public ApiResponse<java.util.Map<String, Object>> changeNumberRequest(@AuthenticationPrincipal AuthenticatedUser me, @RequestBody java.util.Map<String, String> body, jakarta.servlet.http.HttpServletRequest http) {
+        return ApiResponse.ok(auth.requestChangeNumber(me, body.get("phoneNumber"), com.exiwave.common.crypto.Hashing.sha256Hex(String.valueOf(http.getRemoteAddr()))));
+    }
+
+    @PostMapping("/me/change-number/verify")
+    public ApiResponse<java.util.Map<String, String>> changeNumberVerify(@AuthenticationPrincipal AuthenticatedUser me, @RequestBody java.util.Map<String, String> body) {
+        return ApiResponse.ok(java.util.Map.of("phoneNumber", auth.verifyChangeNumber(me, body.get("phoneNumber"), body.get("code"))));
     }
 
     @GetMapping("/me/export")

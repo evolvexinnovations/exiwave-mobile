@@ -9,6 +9,8 @@ import com.exiwave.common.lifecycle.AccountDataEraser;
 import com.exiwave.common.lifecycle.AccountDataExporter;
 import com.exiwave.common.ratelimit.RateLimiter;
 import com.exiwave.common.security.AuthenticatedUser;
+import com.exiwave.groups.GroupMember;
+import com.exiwave.groups.GroupService;
 import com.exiwave.identity.DeviceRepository;
 import com.exiwave.identity.UserService;
 import com.exiwave.identity.dto.UserDtos;
@@ -44,6 +46,11 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
     private final ApplicationEventPublisher events;
     private final Clock clock;
     private final com.exiwave.circles.verification.CommunityVerificationService verification;
+    private GroupService groups;
+
+    /** Setter-injected: announcement groups are optional collaborators (unit tests build the service without them). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setGroupService(GroupService groups) { this.groups = groups; }
 
     public CircleService(CircleRepositories.Circles circles, CircleRepositories.Members members, CircleRepositories.Items items,
                          UserService users, DeviceRepository devices, CommunicationAuthorizationService authz, RateLimiter rateLimiter,
@@ -70,6 +77,10 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
         if (req.sector() != null) c.setSector(req.sector(), now);   // classification only: verification stays UNVERIFIED
         c = circles.save(c);
         members.save(new CircleMember(c.getId(), me.userId(), CircleMember.Role.OWNER, "ACTIVE", now));
+        if (groups != null) {
+            c.setAnnouncementGroupId(groups.createAnnouncementGroup(c.getId(), c.getName(), me.userId()));
+            c = circles.save(c);
+        }
         audit.success(me.userId(), me.deviceId(), "CIRCLE_CREATED", "circle", c.getId().toString());
         return view(c, me.userId());
     }
@@ -117,6 +128,7 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
         Circle c = active(circleId);
         if (requireActive(circleId, me.userId()).getRole() != CircleMember.Role.OWNER) throw ApiException.forbidden("Only the owner can delete the circle.");
         notifyMembers(circleId, "circle.deleted", me.userId());
+        if (groups != null && c.getAnnouncementGroupId() != null) groups.deleteAnnouncementGroup(c.getAnnouncementGroupId(), me.userId());
         c.delete(clock.instant());
         circles.save(c);
         members.deleteAll(members.findByCircleIdAndState(circleId, "ACTIVE"));
@@ -153,6 +165,7 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
             CircleMember m = existing.orElseGet(() -> new CircleMember(circleId, userId, CircleMember.Role.MEMBER, "ACTIVE", now));
             m.setState("ACTIVE", now);
             members.save(m);
+            syncAnnouncements(circleId, m, me.userId());
             sent++;
             events.publishEvent(new DomainEvents.PushRequested(userId, null, "circle.added", "cadd:" + circleId + ":" + userId,
                     Map.of("circleId", circleId.toString(), "inviterId", me.userId().toString()), false, false));
@@ -169,6 +182,7 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
         if (accept) {
             m.setState("ACTIVE", clock.instant());
             members.save(m);
+            syncAnnouncements(circleId, m, me.userId());
             notifyMembers(circleId, "circle.member-joined", me.userId());
         } else {
             members.delete(m);
@@ -187,8 +201,10 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
                     .thenComparing(CircleMember::getJoinedAt)).findFirst().orElseThrow();
             next.setRole(CircleMember.Role.OWNER);
             members.save(next);
+            syncAnnouncements(circleId, next, me.userId());
         }
         members.delete(m);
+        unsyncAnnouncements(circleId, me.userId(), me.userId());
         notifyMembers(circleId, "circle.member-left", me.userId());
     }
 
@@ -201,6 +217,7 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
         if (target.getRole() == CircleMember.Role.MODERATOR && actor.getRole() != CircleMember.Role.OWNER) throw ApiException.forbidden("Only the owner can remove a moderator.");
         target.setState("REMOVED", clock.instant());
         members.save(target);
+        unsyncAnnouncements(circleId, userId, me.userId());
         audit.success(me.userId(), me.deviceId(), "CIRCLE_MEMBER_REMOVED", "circle", circleId + ":" + userId);
     }
 
@@ -217,6 +234,46 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
         }
         target.setRole(role);
         members.save(target);
+        // New owner first, so the group is never left without one.
+        syncAnnouncements(circleId, target, me.userId());
+        if (role == CircleMember.Role.OWNER) syncAnnouncements(circleId, requireActive(circleId, me.userId()), me.userId());
+    }
+
+    // ------------------------------------------------------------------ announcements
+
+    /**
+     * The community's announcement group (WhatsApp Communities): created on demand for communities made
+     * before announcements existed, then filled with every active member. Community admins only.
+     */
+    @Transactional
+    public Map<String, UUID> ensureAnnouncements(AuthenticatedUser me, UUID circleId) {
+        Circle c = active(circleId);
+        requireModerator(circleId, me.userId());
+        if (groups == null) throw ApiException.invalidState("Announcements aren't available right now.");
+        if (c.getAnnouncementGroupId() == null) {
+            UUID owner = members.findByCircleIdAndState(circleId, "ACTIVE").stream().filter(x -> x.getRole() == CircleMember.Role.OWNER)
+                    .map(CircleMember::getUserId).findFirst().orElse(me.userId());
+            c.setAnnouncementGroupId(groups.createAnnouncementGroup(circleId, c.getName(), owner));
+            circles.save(c);
+            for (CircleMember m : members.findByCircleIdAndState(circleId, "ACTIVE")) {
+                if (!m.getUserId().equals(owner)) syncAnnouncements(circleId, m, me.userId());
+            }
+            audit.success(me.userId(), me.deviceId(), "CIRCLE_ANNOUNCEMENTS_CREATED", "circle", circleId.toString());
+        }
+        return Map.of("groupId", c.getAnnouncementGroupId());
+    }
+
+    /** Community admins (owner, moderators) are announcement-group admins; everyone else is a member. */
+    private void syncAnnouncements(UUID circleId, CircleMember m, UUID actor) {
+        if (groups == null || !m.isActive()) return;
+        circles.findById(circleId).map(Circle::getAnnouncementGroupId).ifPresent(gid -> groups.syncCommunityMember(gid, m.getUserId(),
+                switch (m.getRole()) { case OWNER -> GroupMember.Role.OWNER; case MODERATOR -> GroupMember.Role.ADMIN; case MEMBER -> GroupMember.Role.MEMBER; },
+                actor));
+    }
+
+    private void unsyncAnnouncements(UUID circleId, UUID userId, UUID actor) {
+        if (groups == null) return;
+        circles.findById(circleId).map(Circle::getAnnouncementGroupId).ifPresent(gid -> groups.syncCommunityMember(gid, userId, null, actor));
     }
 
     // ------------------------------------------------------------------ items
@@ -297,7 +354,7 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
         return new CircleView(c.getId(), c.getName(), c.getKind(), c.getDescription(), c.getCreatedBy(),
                 members.countByCircleIdAndState(c.getId(), "ACTIVE"), m.map(CircleMember::getRole).orElse(null),
                 m.map(CircleMember::getState).orElse(null), c.getCreatedAt(), c.getUpdatedAt(),
-                c.getSector(), com.exiwave.circles.verification.VerificationDtos.BadgeView.of(c, clock.instant()));
+                c.getSector(), com.exiwave.circles.verification.VerificationDtos.BadgeView.of(c, clock.instant()), c.getAnnouncementGroupId());
     }
 
     private static ItemView item(CircleItem i) {

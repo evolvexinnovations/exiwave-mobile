@@ -346,6 +346,8 @@ public class CallService implements AccountDataEraser {
         grant.put("canPublish", true);
         grant.put("canSubscribe", true);
         grant.put("canPublishData", true);
+        // Explicit so screen sharing (video + its audio) keeps working even if the server defaults ever narrow.
+        grant.put("canPublishSources", List.of("camera", "microphone", "screen_share", "screen_share_audio"));
         String token = io.jsonwebtoken.Jwts.builder()
                 .issuer(lk.apiKey())
                 .subject(identity)

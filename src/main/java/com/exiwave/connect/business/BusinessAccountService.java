@@ -216,6 +216,18 @@ public class BusinessAccountService {
         return entry(b, o);
     }
 
+    /**
+     * Is this chat partner a business account? The apps ask for every chat they show, to label business chats, show
+     * the automated-assistant notice and render menus. Any business account answers (verified or not — the badge tells
+     * the difference); a person's id is 404, exactly like an unknown id.
+     */
+    @Transactional(readOnly = true)
+    public BusinessDirectoryEntry byUser(AuthenticatedUser me, UUID userId) {
+        rateLimiter.check("business:by-user:" + me.userId(), 300, Duration.ofMinutes(1));
+        BusinessAccount b = accounts.findByUserId(userId).orElseThrow(() -> ApiException.notFound("Business"));
+        return entry(b, orgs.findById(b.getOrgId()).orElse(null));
+    }
+
     // ---------------------------------------------------------------- runtime (Milestone 3)
 
     /** Decrypted key material for a key version of a business account's agent device, or null if unknown. */
@@ -271,7 +283,8 @@ public class BusinessAccountService {
 
     private static BusinessDirectoryEntry entry(BusinessAccount b, Organization o) {
         return new BusinessDirectoryEntry(b.getId(), b.getUserId(), b.getHandle(), b.getDisplayName(), b.getAbout(), b.isVerified(),
-                o == null ? null : o.getName(), o == null ? null : o.getIndustry(), o == null ? null : o.getLogoUrl(), o == null ? null : o.getWebsite());
+                o == null ? null : o.getName(), o == null ? null : o.getIndustry(), o == null ? null : o.getLogoUrl(), o == null ? null : o.getWebsite(),
+                b.getStatus() == BusinessStatus.ACTIVE && o != null && o.getStatus() == OrgStatus.ACTIVE);
     }
 
     private static String trim(String s) { return s == null ? "" : s.trim(); }

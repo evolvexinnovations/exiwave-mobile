@@ -98,10 +98,26 @@ public class AssistantService implements AccountDataEraser {
     }
     public enum Status { DONE, NEEDS_CONFIRMATION, NEEDS_CLARIFICATION, NEEDS_CAPABILITY, UNSUPPORTED, FAILED }
 
-    /** Live-caption translation during calls: short utterances, target = the listener's app language. */
-    public record TranslateRequest(@NotBlank @Size(max = 600) String text, @NotBlank @Size(max = 8) String to, @Size(max = 8) String from) {}
-    /** {@code translated=false} means the translation service was unavailable and {@code text} is the original. */
-    public record TranslateResult(String text, String to, boolean translated) {}
+    /**
+     * Translate one message the user tapped "Translate" on (the phone decrypts it and sends only that text).
+     * {@code targetLang} is a BCP-47 tag; {@code to}/{@code from} are older aliases still accepted.
+     */
+    public record TranslateRequest(@NotBlank @Size(max = 4000) String text, @Size(max = 35) String targetLang,
+                                   @Size(max = 35) String to, @Size(max = 35) String from) {
+        String target() { return targetLang != null && !targetLang.isBlank() ? targetLang.trim() : to == null ? null : to.trim(); }
+    }
+    /** {@code sourceLang}: the detected language of the original (null when unknown). */
+    public record TranslateResult(String text, String sourceLang) {}
+
+    /** "Writing help": rewrite a draft the user typed, in one of a few styles. */
+    public record RewriteRequest(@NotBlank @Size(max = 4000) String text,
+                                 @jakarta.validation.constraints.NotNull @jakarta.validation.constraints.Pattern(regexp = "polish|friendly|formal|shorter|fix",
+                                         message = "style must be polish, friendly, formal, shorter or fix") String style) {}
+    public record RewriteResult(String text) {}
+
+    static final String TRANSLATE_UNAVAILABLE = "Translation isn't available right now.";
+    static final String REWRITE_UNAVAILABLE = "Writing help isn't available right now.";
+    private static final java.util.regex.Pattern LANG_TAG = java.util.regex.Pattern.compile("[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}");
 
     private static final Map<String, String> LANG_NAMES = Map.of("en", "English", "te", "Telugu", "ta", "Tamil", "hi", "Hindi",
             "kn", "Kannada", "ml", "Malayalam", "mr", "Marathi", "bn", "Bengali", "gu", "Gujarati", "pa", "Punjabi");
@@ -109,11 +125,72 @@ public class AssistantService implements AccountDataEraser {
     /** Language codes the translator is prompted for by name (others are passed through as given). */
     public static java.util.Set<String> translatableLanguages() { return LANG_NAMES.keySet(); }
 
-    @Transactional(readOnly = true)
+    /** Message translation. The text is sent to the provider for this one request and never logged or stored. */
     public TranslateResult translate(AuthenticatedUser me, TranslateRequest req) {
-        rateLimiter.check("exi:tr:" + me.userId(), 240, Duration.ofMinutes(1)); // captions fire every few seconds
-        Optional<String> out = translateText(req.text(), req.to(), req.from());
-        return new TranslateResult(out.orElse(req.text()), req.to(), out.isPresent());
+        String target = req.target();
+        if (target == null || !LANG_TAG.matcher(target).matches()) throw ApiException.badRequest("Choose a language to translate into.");
+        if (!answerer.enabled()) throw ApiException.invalidState(TRANSLATE_UNAVAILABLE);
+        rateLimiter.check("exi:msgtr:" + me.userId(), 60, Duration.ofHours(1));
+        String to = LANG_NAMES.getOrDefault(target.toLowerCase(Locale.ROOT), target);
+        String system = "You translate chat messages. Translate the user's message into " + to + " (language tag " + target + ")."
+                + " Keep names, numbers, emoji, links and line breaks as they are, and keep the tone."
+                + " Respond ONLY with a JSON object: {\"sourceLang\":\"<BCP-47 tag of the original language>\",\"text\":\"<the translation>\"}."
+                + " If the message is already in " + to + ", return it unchanged.";
+        String content = completeOnce(system, req.text()).orElseThrow(() -> ApiException.invalidState(TRANSLATE_UNAVAILABLE));
+        metrics.counter("exiwave.assistant.translate").increment();
+        return parseTranslation(content, mapper);
+    }
+
+    /** Writing help: polish / friendly / formal / shorter / fix spelling and grammar. Same privacy as translation. */
+    public RewriteResult rewrite(AuthenticatedUser me, RewriteRequest req) {
+        if (!answerer.enabled()) throw ApiException.invalidState(REWRITE_UNAVAILABLE);
+        rateLimiter.check("exi:rewrite:" + me.userId(), 30, Duration.ofHours(1));
+        String how = switch (req.style()) {
+            case "friendly" -> "Make it warmer and more friendly";
+            case "formal" -> "Make it more formal and professional";
+            case "shorter" -> "Make it shorter and more concise, keeping the meaning";
+            case "fix" -> "Fix only spelling, grammar and punctuation; change nothing else";
+            default -> "Polish it so it reads clearly and naturally";
+        };
+        String system = "You help people write chat messages. " + how + ". Keep the same language as the message, the same meaning,"
+                + " names, numbers, emoji and links. Respond with ONLY the rewritten message: no quotes, no explanation, no options.";
+        String out = completeOnce(system, req.text()).map(AssistantService::stripQuotes).filter(s -> !s.isBlank())
+                .orElseThrow(() -> ApiException.invalidState(REWRITE_UNAVAILABLE));
+        metrics.counter("exiwave.assistant.rewrite", "style", req.style()).increment();
+        return new RewriteResult(out);
+    }
+
+    /** One plain chat-completions round (no tools, no Exi persona). Empty when the provider is unavailable. */
+    private Optional<String> completeOnce(String system, String text) {
+        try {
+            List<Map<String, Object>> messages = List.of(Map.of("role", "system", "content", system), Map.of("role", "user", "content", text));
+            return answerer.complete(messages, List.of()).map(AssistantAnswerer.Reply::content).map(String::trim).filter(s -> !s.isEmpty());
+        } catch (RuntimeException e) {
+            log.warn("assistant text request failed: {}", e.getClass().getSimpleName());
+            return Optional.empty();
+        }
+    }
+
+    /** Tolerates code fences and plain-text answers (then the whole answer is the translation). Package-private for tests. */
+    static TranslateResult parseTranslation(String content, ObjectMapper mapper) {
+        String c = content.trim();
+        if (c.startsWith("```")) c = c.replaceFirst("^```(?:json)?\\s*", "").replaceFirst("\\s*```$", "").trim();
+        try {
+            var node = mapper.readTree(c);
+            if (node != null && node.isObject() && node.path("text").isTextual()) {
+                String src = node.path("sourceLang").asText("").trim();
+                return new TranslateResult(node.path("text").asText(), LANG_TAG.matcher(src).matches() ? src.toLowerCase(Locale.ROOT) : null);
+            }
+        } catch (Exception ignored) {
+            // not JSON: fall through
+        }
+        return new TranslateResult(stripQuotes(c), null);
+    }
+
+    private static String stripQuotes(String s) {
+        String t = s.trim();
+        if (t.length() >= 2 && ((t.startsWith("\"") && t.endsWith("\"")) || (t.startsWith("“") && t.endsWith("”")))) t = t.substring(1, t.length() - 1).trim();
+        return t;
     }
 
     /** One spoken sentence → target language. Empty when the model is unavailable. The text is never logged or stored. */
@@ -163,7 +240,10 @@ public class AssistantService implements AccountDataEraser {
 
     private Result route(AuthenticatedUser me, Request req, ZoneId zone) {
         Intent intent = parser.parse(req.text(), List.of());
-        boolean trivial = intent.type() == Intent.Type.ADD_SHOPPING_ITEM || intent.type() == Intent.Type.SEARCH_YOUTUBE || intent.type() == Intent.Type.SEARCH_SPOTIFY;
+        // A shopping add is handled by the rules when the items are unambiguous ("milk", "curd and milk").
+        // Several words with no separator ("curd milk") go to the model, which can tell one item from two.
+        boolean simpleAdd = intent.type() == Intent.Type.ADD_SHOPPING_ITEM && simpleItems(intent.slot("item"));
+        boolean trivial = simpleAdd || intent.type() == Intent.Type.SEARCH_YOUTUBE || intent.type() == Intent.Type.SEARCH_SPOTIFY;
         if (answerer.enabled() && !trivial) {
             Optional<Result> planned = orchestrate(me, req, zone);
             if (planned.isPresent()) return planned.get();
@@ -295,6 +375,12 @@ public class AssistantService implements AccountDataEraser {
         throw ApiException.invalidState("Unknown action.");
     }
 
+    static boolean simpleItems(String item) {
+        if (item == null) return true;
+        for (String part : AssistantTools.splitItems(item)) if (part.trim().split("\\s+").length > 1 && !part.matches(".*\\d.*")) return false;
+        return true;
+    }
+
     private Result addItem(AuthenticatedUser me, Intent intent) {
         String item = intent.slot("item");
         if (item == null || item.isBlank()) return Result.of(Status.NEEDS_CLARIFICATION, "shopping.add", "What should I add?", Map.of());
@@ -305,9 +391,16 @@ public class AssistantService implements AccountDataEraser {
             created = lists.create(me, new ListDtos.CreateList(intent.slot("list") == null ? "Shopping" : intent.slot("list")));
         }
         UUID listId = created != null ? created.id() : list.getId();
-        var saved = lists.addItemInternal(me.userId(), listId, new ListDtos.AddItem(null, item, null));
         String listName = created != null ? created.name() : list.getName();
-        return Result.of(Status.DONE, "shopping.add", "Added \"" + saved.getText() + "\" to " + listName + ".", Map.of("listId", listId, "itemId", saved.getId()));
+        // "curd and milk" -> two items.
+        List<String> added = new ArrayList<>();
+        UUID lastId = null;
+        for (String it : AssistantTools.splitItems(item)) {
+            var saved = lists.addItemInternal(me.userId(), listId, new ListDtos.AddItem(null, it, null));
+            added.add(saved.getText());
+            lastId = saved.getId();
+        }
+        return Result.of(Status.DONE, "shopping.add", "Added " + AssistantTools.join(added) + " to " + listName + ".", Map.of("listId", listId, "itemId", lastId, "items", added));
     }
 
     private Result createReminder(AuthenticatedUser me, Intent intent, ZoneId zone) {

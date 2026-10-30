@@ -48,6 +48,10 @@ public class CircleController {
     @DeleteMapping("/{circleId}")
     public ApiResponse<Void> delete(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID circleId) { circles.delete(me, circleId); return ApiResponse.ok(); }
 
+    /** The community's announcement group (created if missing). Community admins only. */
+    @PostMapping("/{circleId}/announcements")
+    public ApiResponse<Map<String, UUID>> announcements(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID circleId) { return ApiResponse.ok(circles.ensureAnnouncements(me, circleId)); }
+
     @GetMapping("/{circleId}/members")
     public ApiResponse<List<MemberView>> members(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID circleId) { return ApiResponse.ok(circles.listMembers(me, circleId)); }
 

@@ -44,7 +44,8 @@ public class DeviceLinkService {
 
     public record StartResult(UUID linkId, String code, String qrPayload, String claimToken, Instant expiresAt) {}
     public record ApproveRequest(UUID linkId, String nonce, @jakarta.validation.constraints.Size(max = 16) String code) {}
-    public record ApprovedView(String status, String deviceName) {}
+    /** {@code deviceId}: the new linked device, so the phone can hand it the chat history (end-to-end encrypted). */
+    public record ApprovedView(String status, String deviceName, UUID deviceId) {}
     public record ClaimRequest(@NotNull UUID linkId, @NotBlank @jakarta.validation.constraints.Size(max = 64) String claimToken) {}
     public record ClaimResult(String status, AuthResponse session) {}
 
@@ -80,7 +81,7 @@ public class DeviceLinkService {
         AuthResponse session = auth.openLinkedSession(me.userId(), new DeviceInfo("ExiWave Web", Platform.WEB, null), now);
         link.approve(session.userId(), session.deviceId(), session.sessionId(), session.refreshToken(), session.token(), session.accessTokenExpiresAt(), now);
         links.save(link);
-        return new ApprovedView("APPROVED", "ExiWave Web");
+        return new ApprovedView("APPROVED", "ExiWave Web", session.deviceId());
     }
 
     /** Polled by the web client; returns the session exactly once after approval. */

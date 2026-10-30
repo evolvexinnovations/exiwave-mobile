@@ -34,3 +34,21 @@ allowed_origins = "https://app.exiwave.com"
 # redis_node_type      = "cache.t4g.small"
 # alarm_sns_topic_arn  = "arn:aws:sns:ap-south-1:0000:exiwave-alarms"
 # monthly_budget_usd   = 500
+
+# OTP SMS through MSG91 (India). Store the auth key first:
+#   aws secretsmanager put-secret-value --secret-id <name>/msg91-auth-key --secret-string <key>
+# sms_provider         = "msg91"
+# msg91_template_id    = "<MSG91 template id>"
+# msg91_otp_var        = "otp"
+# msg91_secret_enabled = true
+
+# Exi "play on YouTube / Spotify" (optional). Store the secrets first:
+#   aws secretsmanager put-secret-value --secret-id <name>/youtube-api-key --secret-string <key>
+#   aws secretsmanager put-secret-value --secret-id <name>/spotify-client-secret --secret-string <secret>
+# youtube_secret_enabled = true
+# spotify_client_id      = "<Spotify Client ID>"
+# spotify_secret_enabled = true
+
+# GIF and sticker search in chats (optional). Store the key first:
+#   aws secretsmanager put-secret-value --secret-id <name>/giphy-api-key --secret-string <key>
+# giphy_secret_enabled = true

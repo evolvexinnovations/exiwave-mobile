@@ -35,10 +35,12 @@ public class PublicTriggerService {
     private final RateLimiter rateLimiter;
     private final AuditService audit;
     private final ConnectRepositories.Executions executionRepo;
+    private final java.time.Clock clock;
 
     public PublicTriggerService(ApiCredentialService credentials, ConnectRepositories.Workflows workflows, ExecutionService executions,
-                                SecretCipher cipher, RateLimiter rateLimiter, AuditService audit, ConnectRepositories.Executions executionRepo) {
+                                SecretCipher cipher, RateLimiter rateLimiter, AuditService audit, ConnectRepositories.Executions executionRepo, java.time.Clock clock) {
         this.executionRepo = executionRepo;
+        this.clock = clock;
         this.credentials = credentials;
         this.workflows = workflows;
         this.executions = executions;
@@ -59,18 +61,36 @@ public class PublicTriggerService {
         return start(w, rawBody, idempotencyKey, "TRIGGER_API");
     }
 
+    /** Max clock difference between the sender's timestamp and ours (replay window). */
+    public static final long WEBHOOK_TOLERANCE_SECONDS = 300;
+
+    /**
+     * Signed webhook. The sender signs {@code <timestamp>.<raw body>} with the workflow's secret:
+     * {@code X-ExiWave-Signature: sha256=hex(HMAC-SHA256(secret, timestamp + "." + body))}, {@code X-ExiWave-Timestamp: <unix seconds>}.
+     * Requests older (or newer) than 5 minutes are refused, and every event carries an id ({@code Idempotency-Key}
+     * or {@code X-ExiWave-Event-Id}): a repeated id never starts a second run — together this stops replays.
+     */
     @Transactional(noRollbackFor = ApiException.class)
-    public Accepted webhook(String token, String signature, String rawBody, String idempotencyKey) {
+    public Accepted webhook(String token, String signature, String timestamp, String eventId, String rawBody) {
         if (token == null || !token.matches("[A-Za-z0-9]{8,64}")) throw ApiException.notFound("Webhook");
         rateLimiter.check("connect:webhook:" + token, 120, Duration.ofMinutes(1));
         Workflow w = workflows.findByWebhookToken(token).orElseThrow(() -> ApiException.notFound("Webhook"));
         if (!"TRIGGER_WEBHOOK".equals(w.getTriggerType()) || w.getWebhookSecretCt() == null) throw ApiException.notFound("Webhook");
-        String expected = "sha256=" + Hashing.hmacSha256Hex(cipher.decrypt(w.getWebhookSecretCt()), rawBody == null ? "" : rawBody);
+        long ts;
+        try { ts = Long.parseLong(timestamp == null ? "" : timestamp.trim()); } catch (NumberFormatException e) { ts = Long.MIN_VALUE; }
+        long now = clock.instant().getEpochSecond();
+        if (ts == Long.MIN_VALUE || Math.abs(now - ts) > WEBHOOK_TOLERANCE_SECONDS) {
+            audit.recordOrg(w.getOrgId(), null, null, "WEBHOOK_TIMESTAMP_REJECTED", "workflow", w.getId().toString(), "DENIED", timestamp == null ? "missing" : "skew");
+            throw new ApiException(ErrorCode.UNAUTHENTICATED, "Missing or stale X-ExiWave-Timestamp (must be within " + WEBHOOK_TOLERANCE_SECONDS / 60 + " minutes).");
+        }
+        String expected = "sha256=" + Hashing.hmacSha256Hex(cipher.decrypt(w.getWebhookSecretCt()), ts + "." + (rawBody == null ? "" : rawBody));
         if (signature == null || !Hashing.constantTimeEquals(expected, signature.trim().toLowerCase())) {
             audit.recordOrg(w.getOrgId(), null, null, "WEBHOOK_SIGNATURE_INVALID", "workflow", w.getId().toString(), "DENIED", null);
             throw new ApiException(ErrorCode.UNAUTHENTICATED, "Invalid webhook signature.");
         }
-        return start(w, rawBody, idempotencyKey, "TRIGGER_WEBHOOK");
+        if (eventId == null || !eventId.trim().matches("[A-Za-z0-9._:-]{1,100}"))
+            throw ApiException.badRequest("Every webhook event needs an id: send Idempotency-Key (or X-ExiWave-Event-Id), up to 100 letters, digits, . _ : -");
+        return start(w, rawBody, eventId.trim(), "TRIGGER_WEBHOOK");
     }
 
     private Accepted start(Workflow w, String rawBody, String idempotencyKey, String trigger) {

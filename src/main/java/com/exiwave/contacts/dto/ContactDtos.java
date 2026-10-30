@@ -24,7 +24,7 @@ public final class ContactDtos {
 
     public record AddContactRequest(@NotNull UUID userId, @Size(max = 80) String alias) {}
 
-    public record ContactView(UUID userId, String displayName, String about, String alias, Instant addedAt, boolean blocked) {}
+    public record ContactView(UUID userId, String displayName, String about, String alias, Instant addedAt, boolean blocked, List<String> languages) {}
 
     public record BlockView(UUID userId, String displayName, Instant blockedAt) {}
 }

@@ -46,15 +46,21 @@ public class AbuseService {
     }
 
     public record ReportRequest(UUID reportedUserId, UUID groupId, UUID statusId, @NotNull @Pattern(regexp = "SPAM|HARASSMENT|ILLEGAL|OTHER") String category,
-                                @Size(max = 500) String note, boolean alsoBlock) {}
+                                @Size(max = 500) String note, boolean alsoBlock, UUID channelId) {
+        public ReportRequest(UUID reportedUserId, UUID groupId, UUID statusId, String category, String note, boolean alsoBlock) {
+            this(reportedUserId, groupId, statusId, category, note, alsoBlock, null);
+        }
+    }
     public record ReportView(UUID id, UUID reporterId, UUID reportedUserId, UUID groupId, UUID statusId, String category, String note, String state, Instant createdAt) {}
 
     @Transactional
     public ReportView report(AuthenticatedUser me, ReportRequest req) {
         rateLimiter.check("abuse:report:" + me.userId(), 30, Duration.ofDays(1));
-        if (req.reportedUserId() == null && req.groupId() == null && req.statusId() == null) throw ApiException.badRequest("Report a user, group or status.");
+        if (req.reportedUserId() == null && req.groupId() == null && req.statusId() == null && req.channelId() == null) throw ApiException.badRequest("Report a user, group, status or channel.");
         if (req.reportedUserId() != null && req.reportedUserId().equals(me.userId())) throw ApiException.badRequest("You cannot report yourself.");
-        AbuseReport r = reports.save(new AbuseReport(me.userId(), req.reportedUserId(), req.groupId(), req.statusId(), req.category(), req.note(), clock.instant()));
+        AbuseReport draft = new AbuseReport(me.userId(), req.reportedUserId(), req.groupId(), req.statusId(), req.category(), req.note(), clock.instant());
+        draft.setChannelId(req.channelId());
+        AbuseReport r = reports.save(draft);
         if (req.alsoBlock() && req.reportedUserId() != null) contacts.block(me, req.reportedUserId());
         audit.success(me.userId(), me.deviceId(), "ABUSE_REPORTED", "report", r.getId().toString());
         metrics.counter("exiwave.abuse.reports", "category", req.category()).increment();

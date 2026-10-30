@@ -42,10 +42,28 @@ public final class GroupDtos {
                                     boolean showTypingIndicators, boolean showRecordingIndicators,
                                     Audience whoCanSendMessages, Audience whoCanAddMembers, Audience whoCanEditGroupInfo,
                                     String lastSeenPolicy, String onlineStatusPolicy,
-                                    boolean canEdit, UUID updatedBy, Instant updatedAt) {}
+                                    boolean canEdit, UUID updatedBy, Instant updatedAt,
+                                    boolean joinApproval, long pendingJoinRequests) {}
 
     /** Partial update; null = unchanged. Admin-only (validated on the server). */
     public record UpdateGroupSettings(Boolean showReadReceipts, Boolean trackReadReceipts, Boolean showReadTimestamps, Boolean showDeliveryInfo,
                                       Boolean showTypingIndicators, Boolean showRecordingIndicators,
-                                      Audience whoCanSendMessages, Audience whoCanAddMembers) {}
+                                      Audience whoCanSendMessages, Audience whoCanAddMembers, Boolean joinApproval) {
+        public UpdateGroupSettings(Boolean showReadReceipts, Boolean trackReadReceipts, Boolean showReadTimestamps, Boolean showDeliveryInfo,
+                                   Boolean showTypingIndicators, Boolean showRecordingIndicators, Audience whoCanSendMessages, Audience whoCanAddMembers) {
+            this(showReadReceipts, trackReadReceipts, showReadTimestamps, showDeliveryInfo, showTypingIndicators, showRecordingIndicators, whoCanSendMessages, whoCanAddMembers, null);
+        }
+    }
+
+    /** The group's invite link (token + a shareable URL). */
+    public record InviteLinkView(UUID groupId, String token, String url, Instant createdAt) {}
+
+    /** What a link shows before joining: enough to decide, nothing about the members. */
+    public record GroupPreview(UUID id, String name, String description, long memberCount, Instant avatarUpdatedAt,
+                               boolean joinApproval, boolean alreadyMember, boolean requestPending) {}
+
+    /** JOINED (you're in) or REQUESTED (an admin must approve). */
+    public record JoinResult(String status, GroupView group) {}
+
+    public record JoinRequestView(UUID userId, String displayName, Instant requestedAt) {}
 }

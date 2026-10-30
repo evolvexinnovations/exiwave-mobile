@@ -45,6 +45,9 @@ public class Circle {
     private boolean verificationReviewNeeded;
     @Column(name = "expiry_notified_at")
     private Instant expiryNotifiedAt;
+    /** The community's announcement group (only admins post; members mirror the community). Null for old communities until created. */
+    @Column(name = "announcement_group_id")
+    private UUID announcementGroupId;
     @Version
     private long version;
 
@@ -69,6 +72,8 @@ public class Circle {
     public Instant getUpdatedAt() { return updatedAt; }
     public long getVersion() { return version; }
     public boolean isDeleted() { return deletedAt != null; }
+    public UUID getAnnouncementGroupId() { return announcementGroupId; }
+    public void setAnnouncementGroupId(UUID groupId) { this.announcementGroupId = groupId; }
 
     public String getSector() { return sector; }
     public String getVerificationStatus() { return verificationStatus; }

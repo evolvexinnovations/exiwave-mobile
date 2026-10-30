@@ -43,6 +43,7 @@ public class WorkflowService {
     private final ConnectRepositories.Connectors connectors;
     private final ConnectRepositories.Services services;
     private final ConnectRepositories.Organizations orgs;
+    private final ConnectRepositories.BusinessAccounts businessAccounts;
     private final ConnectAccess access;
     private final UserDirectory directory;
     private final SecretCipher cipher;
@@ -52,7 +53,9 @@ public class WorkflowService {
 
     public WorkflowService(ConnectRepositories.Workflows workflows, ConnectRepositories.Versions versions, ConnectRepositories.Executions executions,
                            ConnectRepositories.Connectors connectors, ConnectRepositories.Services services, ConnectRepositories.Organizations orgs,
+                           ConnectRepositories.BusinessAccounts businessAccounts,
                            ConnectAccess access, UserDirectory directory, SecretCipher cipher, ConnectProperties props, AuditService audit, Clock clock) {
+        this.businessAccounts = businessAccounts;
         this.workflows = workflows;
         this.versions = versions;
         this.executions = executions;
@@ -242,6 +245,31 @@ public class WorkflowService {
         return detail(w);
     }
 
+    /**
+     * Makes an earlier published version live again (no new version is created; the draft is untouched).
+     * New chats and runs use it at once; chats already in progress stay on the version they started with.
+     */
+    @Transactional
+    public WorkflowDetail rollback(AuthenticatedUser me, UUID orgId, UUID id, UUID versionId) {
+        OrgContext ctx = access.require(me, orgId, Permission.WORKFLOW_PUBLISH);
+        Workflow w = load(ctx, id);
+        if (w.getStatus() == WorkflowStatus.ARCHIVED) throw ApiException.invalidState("Archived workflows cannot be rolled back.");
+        WorkflowVersion v = versions.findByIdAndOrgId(versionId, ctx.orgId()).filter(x -> x.getWorkflowId().equals(w.getId()))
+                .orElseThrow(() -> ApiException.notFound("Version"));
+        if (v.getId().equals(w.getCurrentVersionId())) throw ApiException.invalidState("v" + v.getVersionNo() + " is already the live version.");
+        WorkflowDefinition def = definition(v.getDefinition());
+        WorkflowValidator.Result check = validate(ctx.orgId(), def);
+        if (!check.valid()) throw new ApiException(ErrorCode.VALIDATION_FAILED, "v" + v.getVersionNo() + " is no longer valid (" + check.issues().stream().filter(i -> i.severity().equals("ERROR")).findFirst().map(WorkflowValidator.Issue::message).orElse("invalid") + "). Fix it in the draft and publish instead.");
+        Instant now = clock.instant();
+        int from = w.getCurrentVersionNo();
+        w.setCurrentVersionId(v.getId()).setCurrentVersionNo(v.getVersionNo()).setDraftDirty(!Objects.equals(w.getDraftDefinition(), v.getDefinition())).setUpdatedAt(now);
+        if (w.getStatus() != WorkflowStatus.DISABLED) w.setStatus(WorkflowStatus.PUBLISHED);
+        configureTrigger(w, def, now);
+        workflows.save(w);
+        audit.recordOrg(orgId, me.userId(), me.deviceId(), "WORKFLOW_ROLLED_BACK", "workflow", id.toString(), "SUCCESS", "v" + from + " -> v" + v.getVersionNo());
+        return detail(w);
+    }
+
     /** Reveals (audited) or rotates the webhook signing secret. */
     @Transactional
     public WebhookSecret webhookSecret(AuthenticatedUser me, UUID orgId, UUID id, boolean rotate) {
@@ -264,7 +292,9 @@ public class WorkflowService {
     public WorkflowValidator.Result validate(UUID orgId, WorkflowDefinition def) {
         return WorkflowValidator.validate(def, WorkflowValidator.lookups(
                 cid -> connectors.findByIdAndOrgId(cid, orgId).map(c -> c.getType().name()),
-                sid -> services.findByIdAndOrgId(sid, orgId).isPresent()),
+                sid -> services.findByIdAndOrgId(sid, orgId).isPresent(),
+                bid -> businessAccounts.findByIdAndOrgId(bid, orgId).isPresent(),
+                () -> orgs.findById(orgId).map(Organization::getAllowedLinkDomains).orElse(List.of())),
                 props.engine().maxRetryAttempts(), props.engine().maxRetryBackoff().toMillis());
     }
 
@@ -283,7 +313,15 @@ public class WorkflowService {
     private void configureTrigger(Workflow w, WorkflowDefinition def, Instant now) {
         WorkflowDefinition.Node t = def.trigger();
         String type = t == null ? null : t.type();
-        w.setTriggerType(type).setScheduleIntervalS(null).setNextRunAt(null);
+        w.setTriggerType(type).setScheduleIntervalS(null).setNextRunAt(null).setBusinessAccountId(null);
+        NodeType tt = type == null ? null : NodeType.parse(type).orElse(null);
+        if (tt != null && tt.isConversationTrigger()) {
+            try {
+                w.setBusinessAccountId(UUID.fromString(String.valueOf(t.cfg().get("businessAccountId"))));
+            } catch (IllegalArgumentException ignored) {
+                // the validator requires an existing business account of this organization
+            }
+        }
         if ("TRIGGER_SCHEDULE".equals(type)) {
             int minutes = (int) Double.parseDouble(String.valueOf(t.cfg().get("intervalMinutes")));
             w.setScheduleIntervalS(minutes * 60).setNextRunAt(now.plus(Duration.ofMinutes(minutes)));

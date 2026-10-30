@@ -50,6 +50,21 @@ public class User {
     @Enumerated(EnumType.STRING)
     @Column(name = "photo_visibility", nullable = false, length = 20)
     private PhotoVisibility photoVisibility = PhotoVisibility.EVERYONE;
+    @Enumerated(EnumType.STRING)
+    @Column(name = "group_add_visibility", nullable = false, length = 20)
+    private Visibility groupAddVisibility = Visibility.EVERYONE;
+    @Enumerated(EnumType.STRING)
+    @Column(name = "about_visibility", nullable = false, length = 20)
+    private Visibility aboutVisibility = Visibility.EVERYONE;
+    @Column(length = 32)
+    private String username;
+    /** Languages the person speaks (shown under their name), comma-separated lower-case codes, e.g. "en,te". */
+    @Column(nullable = false, length = 32)
+    private String languages = "";
+    @Column(name = "two_step_pin_hash", length = 100)
+    private String twoStepPinHash;
+    @Column(name = "two_step_reset_at")
+    private Instant twoStepResetAt;
     @Column(name = "deletion_requested_at")
     private Instant deletionRequestedAt;
     /** PERSON (signs in with a phone) or BUSINESS (an ExiWave Connect business account; never signs in). */
@@ -114,12 +129,31 @@ public class User {
     public String getCity() { return city; }
     public boolean isMarketingOptIn() { return marketingOptIn; }
     public boolean hasPassword() { return passwordHash != null && !passwordHash.isBlank(); }
+    public String getUsername() { return username; }
+    public void setUsername(String username, Instant now) { this.username = username; this.updatedAt = now; }
+    public java.util.List<String> getLanguages() {
+        return languages == null || languages.isBlank() ? java.util.List.of() : java.util.List.of(languages.split(","));
+    }
+    public void setLanguages(java.util.List<String> codes, Instant now) { this.languages = String.join(",", codes); this.updatedAt = now; }
+    /** Change number (WhatsApp): the account, chats and groups move to the new number. */
+    public void changePhone(String phoneHash, String region, String e164, Instant now) { this.phoneHash = phoneHash; this.phoneRegion = region; this.phoneE164 = e164; this.updatedAt = now; }
+    public boolean hasTwoStepPin() { return twoStepPinHash != null && !twoStepPinHash.isBlank(); }
+    public String getTwoStepPinHash() { return twoStepPinHash; }
+    public Instant getTwoStepResetAt() { return twoStepResetAt; }
+    public void setTwoStepPin(String hash, Instant now) { this.twoStepPinHash = hash; this.twoStepResetAt = null; this.updatedAt = now; }
+    /** "Forgot PIN": the PIN can be skipped after the waiting period (WhatsApp: 7 days). */
+    public void requestTwoStepReset(Instant at) { if (this.twoStepResetAt == null) this.twoStepResetAt = at; }
+    public boolean twoStepResetDue(Instant now) { return twoStepResetAt != null && !twoStepResetAt.isAfter(now); }
     public UserState getState() { return state; }
     public Instant getAvatarUpdatedAt() { return avatarUpdatedAt; }
     public void markAvatar(Instant now) { this.avatarUpdatedAt = now; this.updatedAt = now; }
     public void clearAvatar(Instant now) { this.avatarUpdatedAt = null; this.updatedAt = now; }
     public PhotoVisibility getPhotoVisibility() { return photoVisibility; }
     public void setPhotoVisibility(PhotoVisibility v) { if (v != null) this.photoVisibility = v; }
+    public Visibility getGroupAddVisibility() { return groupAddVisibility == null ? Visibility.EVERYONE : groupAddVisibility; }
+    public void setGroupAddVisibility(Visibility v) { if (v != null) this.groupAddVisibility = v; }
+    public Visibility getAboutVisibility() { return aboutVisibility == null ? Visibility.EVERYONE : aboutVisibility; }
+    public void setAboutVisibility(Visibility v) { if (v != null) this.aboutVisibility = v; }
     public Instant getDeletionRequestedAt() { return deletionRequestedAt; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
@@ -180,6 +214,12 @@ public class User {
         this.marketingOptIn = false;
         this.avatarUpdatedAt = null;
         this.photoVisibility = PhotoVisibility.EVERYONE;
+        this.groupAddVisibility = Visibility.EVERYONE;
+        this.twoStepPinHash = null;
+        this.twoStepResetAt = null;
+        this.username = null;
+        this.languages = "";
+        this.aboutVisibility = Visibility.EVERYONE;
         this.state = UserState.DELETED;
         this.updatedAt = now;
     }

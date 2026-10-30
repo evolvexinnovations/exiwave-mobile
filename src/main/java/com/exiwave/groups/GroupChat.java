@@ -41,10 +41,15 @@ public class GroupChat {
     private boolean showTyping = GroupSettingsDefaults.SHOW_TYPING;
     @Column(name = "show_recording", nullable = false)
     private boolean showRecording = GroupSettingsDefaults.SHOW_RECORDING;
+    @Column(name = "join_approval", nullable = false)
+    private boolean joinApproval;
     @Column(name = "settings_updated_by")
     private UUID settingsUpdatedBy;
     @Column(name = "settings_updated_at")
     private Instant settingsUpdatedAt;
+    /** Set when this is a community's announcement group: membership then mirrors the community. */
+    @Column(name = "community_id")
+    private UUID communityId;
     @Version
     private long version;
 
@@ -80,6 +85,23 @@ public class GroupChat {
     public boolean isShowTyping() { return showTyping; }
     public boolean isShowRecording() { return showRecording; }
     public UUID getSettingsUpdatedBy() { return settingsUpdatedBy; }
+    public boolean isJoinApproval() { return joinApproval; }
+    public UUID getCommunityId() { return communityId; }
+    public boolean isCommunityManaged() { return communityId != null; }
+    /** A community's announcement group: only admins post, only admins add (members come from the community). */
+    public static GroupChat announcements(UUID communityId, String name, UUID createdBy, Instant now) {
+        GroupChat g = new GroupChat(name, "", createdBy, now);
+        g.communityId = communityId;
+        g.onlyAdminsPost = true;
+        g.onlyAdminsInvite = true;
+        return g;
+    }
+    /** "Approve new members" (WhatsApp): people joining by link must be approved by an admin. */
+    public boolean setJoinApproval(Boolean on, UUID by, Instant now) {
+        if (on == null || on == joinApproval) return false;
+        joinApproval = on; settingsUpdatedBy = by; settingsUpdatedAt = now; updatedAt = now;
+        return true;
+    }
     public Instant getSettingsUpdatedAt() { return settingsUpdatedAt; }
 
     /** Apply a partial settings change (nulls = unchanged). Returns the names of the settings that changed. */

@@ -28,6 +28,7 @@ public class CatalogItem {
     @Column(length = 500) private String url;
     @Column(name = "workflow_id") private UUID workflowId;
     @Column(name = "service_id") private UUID serviceId;
+    @Column(name = "source_id") private UUID sourceId;
     @Column(nullable = false, columnDefinition = "text") private String localized = "{}";
     @Enumerated(EnumType.STRING) @Column(nullable = false, length = 16) private CatalogStatus status;
     @Column(name = "created_by") private UUID createdBy;
@@ -79,4 +80,6 @@ public class CatalogItem {
     public Instant getUpdatedAt() { return updatedAt; }
     public CatalogItem setUpdatedAt(Instant v) { this.updatedAt = v; return this; }
     public long getVersion() { return version; }
+    public UUID getSourceId() { return sourceId; }
+    public CatalogItem setSourceId(UUID v) { this.sourceId = v; return this; }
 }

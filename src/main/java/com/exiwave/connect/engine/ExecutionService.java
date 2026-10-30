@@ -14,6 +14,7 @@ import com.exiwave.connect.domain.*;
 import com.exiwave.connect.domain.ConnectEnums.*;
 import com.exiwave.connect.support.Json;
 import com.exiwave.connect.web.ConnectDtos.*;
+import com.exiwave.connect.workflow.NodeType;
 import com.exiwave.connect.workflow.WorkflowDefinition;
 import com.exiwave.connect.workflow.WorkflowService;
 import com.exiwave.connect.workflow.WorkflowValidator;
@@ -50,10 +51,12 @@ public class ExecutionService {
     private final ConnectProperties props;
     private final AuditService audit;
     private final Clock clock;
+    private final ConnectRepositories.Conversations conversations;
 
     public ExecutionService(ConnectRepositories.Executions executions, ConnectRepositories.NodeExecutions nodeRuns, ConnectRepositories.Workflows workflows,
                             ConnectRepositories.Versions versions, ConnectRepositories.Organizations orgs, ConnectRepositories.Requests requests,
-                            ConnectAccess access, WorkflowService workflowService, UserDirectory directory, ConnectProperties props, AuditService audit, Clock clock) {
+                            ConnectAccess access, WorkflowService workflowService, UserDirectory directory, ConnectProperties props, AuditService audit, Clock clock,
+                            ConnectRepositories.Conversations conversations) {
         this.executions = executions;
         this.nodeRuns = nodeRuns;
         this.workflows = workflows;
@@ -66,6 +69,7 @@ public class ExecutionService {
         this.props = props;
         this.audit = audit;
         this.clock = clock;
+        this.conversations = conversations;
     }
 
     // ---------------------------------------------------------------- starting
@@ -74,6 +78,7 @@ public class ExecutionService {
     public ExecutionView run(AuthenticatedUser me, UUID orgId, UUID workflowId, RunRequest req) {
         OrgContext ctx = access.require(me, orgId, Permission.WORKFLOW_RUN);
         Workflow w = workflowService.load(ctx, workflowId);
+        requireBatch(WorkflowService.definition(w.getDraftDefinition()));
         WorkflowExecution e = startInternal(w, "TRIGGER_MANUAL", req == null || req.input() == null ? Map.of() : req.input(),
                 req == null ? null : req.idempotencyKey(), me.userId());
         audit.recordOrg(orgId, me.userId(), me.deviceId(), "WORKFLOW_RUN", "execution", e.getId().toString(), "SUCCESS", null);
@@ -86,6 +91,7 @@ public class ExecutionService {
         OrgContext ctx = access.require(me, orgId, Permission.WORKFLOW_EDIT);
         Workflow w = workflowService.load(ctx, workflowId);
         WorkflowDefinition def = WorkflowService.definition(w.getDraftDefinition());
+        requireBatch(def);
         WorkflowValidator.Result v = workflowService.validate(ctx.orgId(), def);
         if (!v.valid()) throw new ApiException(ErrorCode.VALIDATION_FAILED, "Fix the workflow's errors before testing it.");
         Map<String, Object> input = req != null && req.input() != null ? req.input() : sampleInput(def);
@@ -96,6 +102,13 @@ public class ExecutionService {
                 .setInput(Json.write(input, MAX_INPUT_CHARS, "Input")).setDefinition(w.getDraftDefinition()).setTriggeredBy(me.userId()).setCreatedAt(now);
         executions.save(e);
         return view(e, w.getName(), directory.ref(me.userId()));
+    }
+
+    /** Chat workflows run turn by turn in a business conversation; Run/Test would start them without a chat. */
+    private static void requireBatch(WorkflowDefinition def) {
+        var t = def.trigger() == null ? null : com.exiwave.connect.workflow.NodeType.parse(def.trigger().type()).orElse(null);
+        if (t != null && t.isConversationTrigger())
+            throw ApiException.badRequest("This is a chat workflow: try it with Simulate chat, or message the business account in ExiWave.");
     }
 
     /**
@@ -146,6 +159,8 @@ public class ExecutionService {
         if (!(old.getStatus() == ExecutionStatus.FAILED || old.getStatus() == ExecutionStatus.TIMED_OUT || old.getStatus() == ExecutionStatus.CANCELLED))
             throw ApiException.invalidState("Only failed, timed-out or cancelled executions can be retried.");
         if (old.isTestRun()) throw ApiException.invalidState("Run the test again from the editor instead.");
+        if (NodeType.parse(old.getTriggerType()).map(NodeType::isConversationTrigger).orElse(false))
+            throw ApiException.invalidState("A business chat can't be replayed; the customer starts a new one by messaging the business.");
         Workflow w = workflows.findByIdAndOrgId(old.getWorkflowId(), ctx.orgId()).orElseThrow(() -> ApiException.notFound("Workflow"));
         if (w.getStatus() == WorkflowStatus.DISABLED || w.getStatus() == WorkflowStatus.ARCHIVED) throw ApiException.invalidState("The workflow is disabled.");
         backpressure(ctx.orgId());
@@ -168,6 +183,11 @@ public class ExecutionService {
         if (e.getStatus().terminal()) throw ApiException.invalidState("The execution has already finished.");
         Instant now = clock.instant();
         if (e.getStatus() == ExecutionStatus.QUEUED) e.setStatus(ExecutionStatus.CANCELLED).setFinishedAt(now).setErrorCode("CANCELLED").setErrorMessage("Cancelled before it started.");
+        else if (e.getStatus() == ExecutionStatus.WAITING_INPUT) {
+            // A business chat waiting for the customer: stop it now; the customer's next message starts afresh.
+            e.setStatus(ExecutionStatus.CANCELLED).setFinishedAt(now).setErrorCode("CANCELLED").setErrorMessage("Chat stopped by a team member.");
+            conversations.findByExecutionId(e.getId()).ifPresent(c -> conversations.save(c.close(ConnectEnums.ConversationStatus.CLOSED, "CANCELLED", now)));
+        }
         else e.setCancelRequested(true);
         executions.save(e);
         audit.recordOrg(orgId, me.userId(), me.deviceId(), "EXECUTION_CANCELLED", "execution", executionId.toString(), "SUCCESS", null);

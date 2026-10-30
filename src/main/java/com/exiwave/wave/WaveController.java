@@ -14,7 +14,7 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/v1/wave")
 @Tag(name = "Wave (nearby share)")
 public class WaveController {
-    public record StartRequest(@Size(max = 255) String fileName, @Min(1) long size) {}
+    public record StartRequest(@Size(max = 255) String fileName, @Min(1) long size, Boolean transfer) {}
     public record JoinRequest(@NotBlank @Pattern(regexp = "\\d{6}") String code) {}
 
     private final WaveService wave;
@@ -22,7 +22,7 @@ public class WaveController {
 
     @PostMapping
     public ApiResponse<WaveService.StartResult> start(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody StartRequest req) {
-        return ApiResponse.ok(wave.start(me, req.fileName(), req.size()));
+        return ApiResponse.ok(wave.start(me, req.fileName(), req.size(), Boolean.TRUE.equals(req.transfer())));
     }
 
     @PostMapping("/join")

@@ -41,9 +41,12 @@ public class NodeHandlers {
     private final ConnectRepositories.Requests requests;
     private final UserRepository users;
     private final Clock clock;
+    private final com.exiwave.connect.alerts.AlertService alerts;
 
     public NodeHandlers(IntegrationGateway gateway, ConnectRepositories.Connectors connectors, ConnectRepositories.Notifications notifications,
-                        ConnectRepositories.Tasks tasks, ConnectRepositories.Requests requests, UserRepository users, Clock clock) {
+                        ConnectRepositories.Tasks tasks, ConnectRepositories.Requests requests, UserRepository users, Clock clock,
+                        com.exiwave.connect.alerts.AlertService alerts) {
+        this.alerts = alerts;
         this.gateway = gateway;
         this.connectors = connectors;
         this.notifications = notifications;
@@ -83,6 +86,12 @@ public class NodeHandlers {
             case UPDATE_RECORD -> updateRecord(node, ctx, vars);
             case CREATE_REVIEW_TASK -> task(node, ctx, vars, TaskKind.REVIEW);
             case CREATE_SUPPORT_TICKET -> task(node, ctx, vars, TaskKind.SUPPORT_TICKET);
+            case SEND_ALERT -> alerts.send(node, ctx, vars);
+            case TRIGGER_GREETING, TRIGGER_KEYWORD, TRIGGER_MESSAGE, TRIGGER_MENU_SELECTION -> new NodeResult("out", vars.get("input"));
+            case SWITCH -> switchCase(c, vars);
+            // Chat steps only run inside a business conversation (ConversationEngine), never in the batch engine.
+            case SEND_TEXT, SERVICE_MENU, BUTTON_MENU, PRODUCT_LIST, PRODUCT_DETAILS, CHECKOUT_LINK, USER_INPUT, CONFIRMATION, HANDOFF, END_CONVERSATION, FALLBACK ->
+                    throw new NodeFailure("CONVERSATION_ONLY", "\"" + type.label() + "\" runs only in a business chat (use a conversation trigger).", false);
         };
     }
 
@@ -163,6 +172,18 @@ public class NodeHandlers {
             // another attempt already recorded this node's message
         }
         return sent(n);
+    }
+
+    /** SWITCH: first case whose value equals (case-insensitive, trimmed) the resolved value; otherwise 'default'. */
+    public static NodeResult switchCase(Map<String, Object> c, Map<String, Object> vars) {
+        String value = Templates.str(c.get("value"), vars);
+        String v = value == null ? "" : value.trim();
+        for (Map<String, Object> opt : list(c.get("cases"))) {
+            Object match = opt.get("label");
+            String m = match == null ? "" : String.valueOf(Templates.resolve(match, vars)).trim();
+            if (!m.isEmpty() && m.equalsIgnoreCase(v)) return new NodeResult(String.valueOf(opt.get("id")), Map.of("value", v, "matched", String.valueOf(opt.get("id"))));
+        }
+        return new NodeResult("default", Map.of("value", v, "matched", "default"));
     }
 
     private static NodeResult sent(ConnectNotification n) {

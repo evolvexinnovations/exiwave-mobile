@@ -1,0 +1,657 @@
+package com.exiwave.connect.conversation;
+
+import com.exiwave.common.events.DomainEvents;
+import com.exiwave.common.ratelimit.RateLimiter;
+import com.exiwave.connect.ConnectProperties;
+import com.exiwave.connect.business.BusinessMessenger;
+import com.exiwave.connect.catalog.CatalogService;
+import com.exiwave.connect.domain.*;
+import com.exiwave.connect.domain.ConnectEnums.*;
+import com.exiwave.connect.engine.ExecutionContext;
+import com.exiwave.connect.engine.NodeHandlers;
+import com.exiwave.connect.engine.NodeHandlers.NodeResult;
+import com.exiwave.connect.integration.SecretCipher;
+import com.exiwave.connect.support.Json;
+import com.exiwave.connect.workflow.NodeType;
+import com.exiwave.connect.workflow.WorkflowDefinition;
+import com.exiwave.connect.workflow.WorkflowDefinition.Node;
+import com.exiwave.connect.workflow.WorkflowService;
+import com.exiwave.identity.UserRepository;
+import com.exiwave.messaging.DeliveryState;
+import com.exiwave.messaging.MessagingService;
+import com.exiwave.messaging.dto.MessagingDtos.*;
+import io.micrometer.core.instrument.MeterRegistry;
+import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.security.SecureRandom;
+import java.sql.Timestamp;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * Milestone 3: the live business chat. Customers message a business account like any person; its hosted agent device
+ * (decision D-2) receives the end-to-end encrypted message here, the matching published conversation workflow
+ * answers through {@link ConversationEngine}, and the replies go back sealed to each of the customer's devices.
+ *
+ * <p>Routing of a customer message, first match wins:</p>
+ * <ol>
+ *   <li>a chat that is waiting for this customer (menu tap, answer to a question) continues — on the workflow version
+ *       it started with, even if a newer one was published since;</li>
+ *   <li>a handed-off chat stays with the team (the message is kept for the console; the bot stays quiet);</li>
+ *   <li>a menu tap with no waiting chat: Main menu → the entry greeting workflow; a catalog item → a Catalog
+ *       Selection workflow; anything else → "that menu has expired";</li>
+ *   <li>"menu" / "0" → the entry greeting workflow; then keyword workflows; then greeting workflows; then an Any
+ *       Message workflow;</li>
+ *   <li>otherwise a short fallback that offers the main menu.</li>
+ * </ol>
+ *
+ * <p>Delivery is at-least-once and ordered per business: one worker per business at a time (a transaction-scoped
+ * Postgres advisory lock, so several API instances are safe), one customer message per transaction, acknowledged in
+ * the same transaction as the replies it caused. A message that cannot be processed is acknowledged and counted
+ * rather than retried forever.</p>
+ *
+ * <p>What is stored: the conversation's working state (encrypted), run history with step and branch names only (no
+ * message text, no answers), and — only after a handoff to a person — the messages of that chat, encrypted, for
+ * the team to read; they are deleted 30 days after the chat closes.</p>
+ */
+@Service
+public class BusinessChatRuntime {
+    private static final Logger log = LoggerFactory.getLogger(BusinessChatRuntime.class);
+    public static final Duration IDLE_EXPIRY = Duration.ofHours(24);
+    public static final Duration HANDOFF_EXPIRY = Duration.ofDays(7);
+    public static final Duration REPLY_WINDOW = Duration.ofHours(24);
+    public static final Duration HANDOFF_RETENTION = Duration.ofDays(30);
+    public static final int MAX_INBOUND_TEXT = 2000;
+    static final int PER_CUSTOMER_PER_MINUTE = 20;
+    private static final int DRAIN_BUDGET = 200;
+    private static final Set<String> SYSTEM_TYPES = Set.of("receipt", "group-event");
+    private static final SecureRandom RANDOM = new SecureRandom();
+
+    private final ConnectRepositories.BusinessAccounts businesses;
+    private final ConnectRepositories.Organizations orgs;
+    private final ConnectRepositories.Workflows workflows;
+    private final ConnectRepositories.Versions versions;
+    private final ConnectRepositories.Executions executions;
+    private final ConnectRepositories.NodeExecutions nodeRuns;
+    private final ConnectRepositories.Conversations conversations;
+    private final ConnectRepositories.ConversationMessages messages;
+    private final ConnectRepositories.Tasks tasks;
+    private final BusinessMessenger messenger;
+    private final MessagingService messaging;
+    private final NodeHandlers handlers;
+    private final com.exiwave.connect.alerts.AlertService alerts;
+    private final CatalogService catalog;
+    private final SecretCipher cipher;
+    private final UserRepository users;
+    private final RateLimiter rateLimiter;
+    private final NamedParameterJdbcTemplate jdbc;
+    private final TransactionTemplate tx;
+    private final ConnectProperties props;
+    private final Clock clock;
+    private final MeterRegistry metrics;
+    private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r, "exi-chat"); t.setDaemon(true); return t; });
+    private final Set<UUID> scheduled = ConcurrentHashMap.newKeySet();
+    /** agent device id → business account id; refreshed by the poll loop. */
+    private volatile Map<UUID, UUID> agentDevices = Map.of();
+    /** Parsed definitions of immutable published versions. */
+    private final Map<UUID, WorkflowDefinition> definitions = new ConcurrentHashMap<>();
+
+    public BusinessChatRuntime(ConnectRepositories.BusinessAccounts businesses, ConnectRepositories.Organizations orgs, ConnectRepositories.Workflows workflows,
+                               ConnectRepositories.Versions versions, ConnectRepositories.Executions executions, ConnectRepositories.NodeExecutions nodeRuns,
+                               ConnectRepositories.Conversations conversations, ConnectRepositories.ConversationMessages messages, ConnectRepositories.Tasks tasks,
+                               BusinessMessenger messenger, MessagingService messaging, NodeHandlers handlers, CatalogService catalog, SecretCipher cipher,
+                               UserRepository users, RateLimiter rateLimiter, NamedParameterJdbcTemplate jdbc, PlatformTransactionManager txm,
+                               ConnectProperties props, Clock clock, MeterRegistry metrics, com.exiwave.connect.alerts.AlertService alerts) {
+        this.alerts = alerts;
+        this.businesses = businesses;
+        this.orgs = orgs;
+        this.workflows = workflows;
+        this.versions = versions;
+        this.executions = executions;
+        this.nodeRuns = nodeRuns;
+        this.conversations = conversations;
+        this.messages = messages;
+        this.tasks = tasks;
+        this.messenger = messenger;
+        this.messaging = messaging;
+        this.handlers = handlers;
+        this.catalog = catalog;
+        this.cipher = cipher;
+        this.users = users;
+        this.rateLimiter = rateLimiter;
+        this.jdbc = jdbc;
+        this.tx = new TransactionTemplate(txm);
+        this.props = props;
+        this.clock = clock;
+        this.metrics = metrics;
+    }
+
+    @PreDestroy
+    void stop() { worker.shutdown(); }
+
+    // ------------------------------------------------------------------ scheduling
+
+    /** Safety net and cache refresh: every business with queued messages is drained. */
+    @Scheduled(fixedDelayString = "${exiwave.connect.chat.poll-interval:PT2S}", initialDelayString = "PT5S")
+    public void poll() {
+        if (!props.engine().enabled()) return;
+        try {
+            Map<UUID, UUID> map = new HashMap<>();
+            jdbc.query("select id, agent_device_id from business_account where status = 'ACTIVE'", Map.of(),
+                    rs -> { map.put(rs.getObject(2, UUID.class), rs.getObject(1, UUID.class)); });
+            agentDevices = map;
+            List<UUID> pending = jdbc.queryForList("select b.id from business_account b where b.status = 'ACTIVE' and exists (select 1 from message_delivery d "
+                    + "where d.recipient_device_id = b.agent_device_id and d.state in ('QUEUED','DELIVERED'))", Map.of(), UUID.class);
+            pending.forEach(this::schedule);
+        } catch (RuntimeException e) {
+            log.warn("chat poll failed: {}", e.toString());
+        }
+    }
+
+    /** Low latency: a message queued for an agent device is processed right after its transaction commits. */
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    public void onFrame(DomainEvents.RealtimeFrame f) {
+        if (!"message.new".equals(f.type()) || f.deviceId() == null) return;
+        UUID biz = agentDevices.get(f.deviceId());
+        if (biz != null && props.engine().enabled()) schedule(biz);
+    }
+
+    private void schedule(UUID businessId) {
+        if (!scheduled.add(businessId)) return;
+        try {
+            worker.execute(() -> {
+                scheduled.remove(businessId);
+                drain(businessId);
+            });
+        } catch (RejectedExecutionException e) {
+            scheduled.remove(businessId);
+        }
+    }
+
+    /** Processes the business's queued customer messages in order. Returns how many were handled. */
+    public int drain(UUID businessId) {
+        int done = 0;
+        while (done < DRAIN_BUDGET) {
+            AtomicReference<UUID> current = new AtomicReference<>();
+            Step s;
+            try {
+                s = tx.execute(st -> processOne(businessId, current));
+            } catch (RuntimeException e) {
+                UUID env = current.get();
+                log.error("business chat message {} for business {} failed", env, businessId, e);
+                metrics.counter("exiwave.connect.chat.failed").increment();
+                if (env == null) return done;
+                try {
+                    tx.executeWithoutResult(st -> discard(businessId, env));
+                } catch (RuntimeException e2) {
+                    log.error("could not discard message {}", env, e2);
+                    return done;
+                }
+                s = Step.DONE;
+            }
+            if (s != Step.DONE) return done;
+            done++;
+        }
+        schedule(businessId); // more left: yield, then continue
+        return done;
+    }
+
+    private enum Step { DONE, EMPTY, BUSY, GONE }
+
+    private boolean lock(UUID businessId) {
+        Boolean ok = jdbc.queryForObject("select pg_try_advisory_xact_lock(hashtextextended(:k, 0))", Map.of("k", "connect-chat:" + businessId), Boolean.class);
+        return Boolean.TRUE.equals(ok);
+    }
+
+    private Step processOne(UUID businessId, AtomicReference<UUID> current) {
+        if (!lock(businessId)) return Step.BUSY;
+        BusinessAccount b = businesses.findById(businessId).orElse(null);
+        if (b == null) return Step.GONE;
+        BusinessMessenger.Agent agent = messenger.agent(b);
+        SyncResponse r = messaging.sync(agent.principal(), 1);
+        if (r.envelopes().isEmpty()) return Step.EMPTY;
+        InboundEnvelope env = r.envelopes().get(0);
+        current.set(env.envelopeId());
+        handle(agent, env);
+        messaging.ack(agent.principal(), new AckRequest(List.of(new Ack(env.envelopeId(), DeliveryState.READ))));
+        return Step.DONE;
+    }
+
+    private void discard(UUID businessId, UUID envelopeId) {
+        lock(businessId);
+        BusinessAccount b = businesses.findById(businessId).orElseThrow();
+        messaging.ack(new com.exiwave.common.security.AuthenticatedUser(b.getUserId(), b.getAgentDeviceId(), null),
+                new AckRequest(List.of(new Ack(envelopeId, DeliveryState.READ))));
+    }
+
+    // ------------------------------------------------------------------ one inbound message
+
+    private void handle(BusinessMessenger.Agent agent, InboundEnvelope env) {
+        BusinessAccount b = agent.account();
+        if (SYSTEM_TYPES.contains(env.contentType()) || !MessagingService.DIRECT.equals(env.conversationType())) return;
+        UUID customer = env.senderId();
+        if (customer == null || customer.equals(b.getUserId())) return;
+        Organization org = orgs.findById(b.getOrgId()).orElse(null);
+        // Paused or suspended businesses (or organizations) answer nothing; the message is still acknowledged.
+        if (org == null || org.getStatus() != OrgStatus.ACTIVE || b.getStatus() != BusinessStatus.ACTIVE) { metrics.counter("exiwave.connect.chat.inactive").increment(); return; }
+        boolean media = "media".equals(env.contentType());
+        if (!media && !"text".equals(env.contentType())) return; // reactions, edits, deletes, timers, votes, resend requests
+        String plain = messenger.open(agent, env.ciphertext());
+        if (plain == null) return;
+        Map<String, Object> body = Json.map(plain);
+        if (!rateLimiter.tryAcquire("connect:chat:" + b.getId() + ":" + customer, PER_CUSTOMER_PER_MINUTE, Duration.ofMinutes(1))) {
+            metrics.counter("exiwave.connect.chat.rate_limited").increment();
+            return;
+        }
+        Instant now = clock.instant();
+        metrics.counter("exiwave.connect.chat.inbound").increment();
+
+        List<Map<String, Object>> out = new ArrayList<>();
+        if (firstContact(b.getId(), customer, now)) out.add(ConversationEngine.textBody(disclosure(b)));
+
+        ConversationEngine.Inbound in = media ? null : inbound(body);
+        if (media || (in == null && body.get("transferId") != null)) {
+            Conversation handoff = conversations.findOpen(b.getId(), customer).filter(c -> c.getStatus() == ConversationStatus.HANDOFF).orElse(null);
+            if (handoff != null) keep(handoff, "IN", null, "[" + Objects.toString(body.get("fileName"), "attachment") + " — open the chat in the app to see attachments]", now);
+            else out.add(ConversationEngine.textBody("I can only read text messages in this chat. Please type your message, or send Hi to see the menu."));
+        } else if (in != null) {
+            // Alerts first: LINK <code>, STOP ALERTS and "Was this you?" answers never reach a workflow.
+            String alertReply = alerts.handleChat(agent.account(), customer, in.text(), in.choice());
+            if (alertReply != null) out.add(ConversationEngine.textBody(alertReply));
+            else out.addAll(route(agent, org, customer, in, now));
+        }
+        messenger.send(agent, customer, out);
+    }
+
+    /** bselect = a tap on a menu, button or product the business sent; anything else with text is typed text. */
+    static ConversationEngine.Inbound inbound(Map<String, Object> body) {
+        if ("bselect".equals(body.get("kind")) && body.get("bselect") instanceof Map<?, ?> sel && sel.get("id") != null) {
+            String id = String.valueOf(sel.get("id"));
+            if (id.length() > 64) return null;
+            return ConversationEngine.Inbound.choice(id, sel.get("token") == null ? null : String.valueOf(sel.get("token")));
+        }
+        Object t = body.get("text");
+        if (t == null || String.valueOf(t).isBlank() || body.get("transferId") != null) return null;
+        String text = String.valueOf(t).trim();
+        return ConversationEngine.Inbound.text(text.length() > MAX_INBOUND_TEXT ? text.substring(0, MAX_INBOUND_TEXT) : text);
+    }
+
+    static String disclosure(BusinessAccount b) {
+        String n = b.getDisplayName();
+        return "You're chatting with the automated assistant of " + n + ", run by ExiWave Connect for the business. ExiWave processes the messages "
+                + "you send here so the assistant can answer, and if you ask for a person, the " + n + " team can read this chat. Send \"menu\" any time to see the options.";
+    }
+
+    // ------------------------------------------------------------------ routing
+
+    private List<Map<String, Object>> route(BusinessMessenger.Agent agent, Organization org, UUID customer, ConversationEngine.Inbound in, Instant now) {
+        BusinessAccount b = agent.account();
+        Conversation conv = conversations.findOpen(b.getId(), customer).orElse(null);
+        WorkflowExecution ex = conv == null ? null : executions.findById(conv.getExecutionId()).orElse(null);
+        if (conv != null && conv.getExpiresAt().isBefore(now)) {
+            expire(conv, ex, now);
+            conv = null;
+        } else if (conv != null && conv.getStatus() == ConversationStatus.ACTIVE && (ex == null || ex.getStatus().terminal())) {
+            save(conv.close(ConversationStatus.CLOSED, "STOPPED", now));
+            conv = null;
+        }
+
+        if (conv != null && conv.getStatus() == ConversationStatus.HANDOFF) {
+            ConnectTask t = conv.getHandoffTaskId() == null ? null : tasks.findById(conv.getHandoffTaskId()).orElse(null);
+            if (t != null && t.getStatus() == TaskStatus.RESOLVED) {
+                save(conv.close(ConversationStatus.CLOSED, "RESOLVED", now));
+                conv = null;
+            } else {
+                keep(conv, "IN", null, in.text() != null ? in.text() : "[tapped: " + in.choice() + "]", now);
+                conv.setLastInboundAt(now).setExpiresAt(now.plus(HANDOFF_EXPIRY));
+                conversations.save(conv);
+                return List.of(); // a person is handling it
+            }
+        }
+
+        List<Workflow> published = workflows.findByBusinessAccountIdAndStatusOrderByCreatedAtAsc(b.getId(), WorkflowStatus.PUBLISHED);
+        Context c = new Context(agent, org, customer, published, now);
+
+        if (conv != null) { // a chat is waiting for this customer
+            if (in.text() != null && TriggerMatcher.isMenuCommand(in.text())) {
+                finish(conv, ex, ConversationStatus.ENDED, "MENU", ExecutionStatus.SUCCEEDED, null, null, now);
+                return entry(c, in);
+            }
+            Pinned p = pinned(conv.getVersionId());
+            ConversationEngine.State st = state(conv);
+            if (p == null || st == null) {
+                finish(conv, ex, ConversationStatus.FAILED, "STATE_LOST", ExecutionStatus.FAILED, "CHAT_STATE_LOST", "The chat could not be continued.", now);
+                return List.of(ConversationEngine.textBody("Sorry, I lost track of our conversation. Send Hi to start again."));
+            }
+            Workflow w = workflows.findById(conv.getWorkflowId()).orElse(null);
+            LiveEffects fx = new LiveEffects(ex, w == null ? "" : w.getName(), b, customer);
+            ConversationEngine.Turn turn = new ConversationEngine(p.def(), fx, customerOf(customer), businessOf(b)).resume(st, in);
+            if (turn.state() != null && turn.state().status() == ConversationEngine.Status.RESTART) {
+                finish(conv, ex, ConversationStatus.ENDED, "MENU", ExecutionStatus.SUCCEEDED, null, null, now);
+                return entry(c, in);
+            }
+            conv.setLastInboundAt(now);
+            apply(conv, ex, p.def(), turn, fx, now);
+            return turn.replies();
+        }
+
+        if (in.choice() != null) {
+            if (ConversationEngine.MAIN_MENU.equals(in.choice())) return entry(c, in);
+            for (Workflow w : c.ofType(NodeType.TRIGGER_MENU_SELECTION)) {
+                Map<String, Object> item = catalog.publishedItem(org.getId(), in.choice());
+                if (item != null) return start(c, w, mapOf("item", item));
+            }
+            return expired(c);
+        }
+        String text = in.text();
+        if (TriggerMatcher.isMenuCommand(text) && c.entry() != null) return entry(c, in);
+        for (Workflow w : c.ofType(NodeType.TRIGGER_KEYWORD)) {
+            Map<String, Object> cfg = c.trigger(w).cfg();
+            String k = TriggerMatcher.keyword(text, strings(cfg.get("keywords")), cfg.get("match") == null ? null : String.valueOf(cfg.get("match")));
+            if (k != null) return start(c, w, mapOf("text", text, "keyword", k));
+        }
+        for (Workflow w : c.ofType(NodeType.TRIGGER_GREETING)) {
+            if (TriggerMatcher.isGreeting(text, strings(c.trigger(w).cfg().get("greetings")))) return start(c, w, mapOf("text", text));
+        }
+        for (Workflow w : c.ofType(NodeType.TRIGGER_MESSAGE)) return start(c, w, mapOf("text", text));
+        return fallback(c);
+    }
+
+    private List<Map<String, Object>> entry(Context c, ConversationEngine.Inbound in) {
+        Workflow w = c.entry();
+        if (w == null) return fallback(c);
+        return start(c, w, mapOf("text", in.text() == null ? "menu" : in.text()));
+    }
+
+    private List<Map<String, Object>> expired(Context c) {
+        if (c.entry() == null) return List.of(ConversationEngine.textBody("That option has expired."));
+        return List.of(menuButton("That option has expired. Tap Main menu to see the current options."));
+    }
+
+    private List<Map<String, Object>> fallback(Context c) {
+        metrics.counter("exiwave.connect.chat.unrouted").increment();
+        if (c.entry() == null) return List.of(ConversationEngine.textBody(c.agent().account().getDisplayName() + " can't answer chats here yet. Please try again later."));
+        return List.of(menuButton("Sorry, I didn't understand that. Tap Main menu to see what I can help with."));
+    }
+
+    private static Map<String, Object> menuButton(String text) {
+        Map<String, Object> b = new LinkedHashMap<>();
+        b.put("kind", "bbuttons");
+        b.put("text", text);
+        b.put("bbuttons", Map.of("text", text, "buttons", List.of(Map.of("id", ConversationEngine.MAIN_MENU, "label", "Main menu")), "token", newToken()));
+        return b;
+    }
+
+    /** Starts {@code w}'s live version for this customer. */
+    private List<Map<String, Object>> start(Context c, Workflow w, Map<String, Object> triggerInput) {
+        Pinned p = w.getCurrentVersionId() == null ? null : pinned(w.getCurrentVersionId());
+        if (p == null) return fallback(c);
+        BusinessAccount b = c.agent().account();
+        Instant now = c.now();
+        Map<String, Object> input = new LinkedHashMap<>(triggerInput);
+        input.put("customer", customerOf(c.customer()));
+        // Run history records how the chat started, never what the customer wrote.
+        Map<String, Object> recorded = new LinkedHashMap<>();
+        recorded.put("customerUserId", c.customer().toString());
+        recorded.put("businessAccountId", b.getId().toString());
+        if (triggerInput.get("keyword") != null) recorded.put("keyword", triggerInput.get("keyword"));
+        if (triggerInput.get("item") instanceof Map<?, ?> item) recorded.put("itemId", item.get("id"));
+        WorkflowExecution ex = executions.save(WorkflowExecution.create().setOrgId(w.getOrgId()).setWorkflowId(w.getId()).setVersionId(p.versionId())
+                .setVersionNo(p.versionNo()).setTriggerType(p.def().trigger().type()).setStatus(ExecutionStatus.RUNNING).setTestRun(false)
+                .setInput(Json.write(recorded)).setTriggeredBy(c.customer()).setCreatedAt(now).setStartedAt(now));
+        LiveEffects fx = new LiveEffects(ex, w.getName(), b, c.customer());
+        ConversationEngine.Turn turn = new ConversationEngine(p.def(), fx, customerOf(c.customer()), businessOf(b)).start(input);
+        Conversation conv = Conversation.create().setOrgId(w.getOrgId()).setBusinessAccountId(b.getId()).setCustomerUserId(c.customer())
+                .setWorkflowId(w.getId()).setVersionId(p.versionId()).setVersionNo(p.versionNo()).setExecutionId(ex.getId())
+                .setStatus(ConversationStatus.ACTIVE).setStartedAt(now).setLastInboundAt(now).setExpiresAt(now.plus(IDLE_EXPIRY));
+        metrics.counter("exiwave.connect.chat.started", "trigger", p.def().trigger().type()).increment();
+        apply(conv, ex, p.def(), turn, fx, now);
+        return turn.replies();
+    }
+
+    /** Persists a turn: conversation state, run history (names and branches only) and the execution's status. */
+    private void apply(Conversation conv, WorkflowExecution ex, WorkflowDefinition def, ConversationEngine.Turn turn, LiveEffects fx, Instant now) {
+        int seq = (int) nodeRuns.countByExecutionId(ex.getId());
+        for (ConversationEngine.Trace t : turn.trace()) {
+            Node n = def.node(t.nodeId());
+            boolean failed = "error".equals(t.port()) && "failed".equals(t.note());
+            String port = t.port() != null ? t.port() : t.note() != null && t.note().startsWith("waiting") ? "waiting" : null;
+            nodeRuns.save(NodeExecution.create().setExecutionId(ex.getId()).setNodeId(t.nodeId()).setNodeType(t.type())
+                    .setLabel(n == null ? null : cut(n.label(), 120)).setStatus(failed ? NodeRunStatus.FAILED : NodeRunStatus.SUCCEEDED).setAttempts(1)
+                    .setPort(cut(port, 16)).setError(failed ? "The step failed." : null)
+                    .setStartedAt(now).setFinishedAt(now).setDurationMs(0).setSeq(seq++));
+        }
+        ConversationEngine.State st = turn.state();
+        if (!turn.replies().isEmpty()) conv.setLastOutboundAt(now);
+        conv.setTurns(st == null ? conv.getTurns() : st.turns());
+        ex.setNodeCount(seq);
+        switch (st == null ? ConversationEngine.Status.FAILED : st.status()) {
+            case WAITING -> {
+                conv.setStatus(ConversationStatus.ACTIVE).setWaitingNode(st.waitingNode()).setStateEnc(cipher.encrypt(Json.write(st))).setExpiresAt(now.plus(IDLE_EXPIRY));
+                ex.setStatus(ExecutionStatus.WAITING_INPUT);
+                save(conv);
+                executions.save(ex);
+            }
+            case HANDOFF -> {
+                conv.setStatus(ConversationStatus.HANDOFF).setWaitingNode(null).setStateEnc(null).setHandoffTaskId(fx.handoffTask).setExpiresAt(now.plus(HANDOFF_EXPIRY));
+                save(conv);
+                done(ex, ExecutionStatus.SUCCEEDED, fx.handoffTask == null ? null : Map.of("handoffTaskId", fx.handoffTask.toString()), null, null, now);
+                metrics.counter("exiwave.connect.chat.handoff").increment();
+            }
+            case ENDED, RESTART -> finish(conv, ex, ConversationStatus.ENDED, "COMPLETED", ExecutionStatus.SUCCEEDED, null, null, now);
+            case FAILED -> finish(conv, ex, ConversationStatus.FAILED, "ERROR", ExecutionStatus.FAILED, "CHAT_STEP_FAILED", "A step of the chat failed; the customer was told to try again later.", now);
+        }
+    }
+
+    private void save(Conversation conv) {
+        try {
+            conversations.saveAndFlush(conv); // flush now: Hibernate would otherwise insert a new open chat before closing this one
+        } catch (DataIntegrityViolationException e) {
+            // ux_conversation_open: cannot happen while the business lock is held; fail loudly if it does
+            throw new IllegalStateException("a second open conversation for the same customer", e);
+        }
+    }
+
+    private void finish(Conversation conv, WorkflowExecution ex, ConversationStatus to, String reason, ExecutionStatus status, String code, String message, Instant now) {
+        conv.close(to, reason, now);
+        save(conv);
+        if (ex != null) done(ex, status, null, code, message, now);
+    }
+
+    private void done(WorkflowExecution ex, ExecutionStatus status, Object output, String code, String message, Instant now) {
+        if (ex.getStatus().terminal()) return;
+        ex.setStatus(status).setFinishedAt(now).setErrorCode(code).setErrorMessage(message).setOutput(output == null ? null : Json.write(output));
+        if (ex.getStartedAt() != null) ex.setDurationMs(Duration.between(ex.getStartedAt(), now).toMillis());
+        executions.save(ex);
+        metrics.counter("exiwave.connect.execution.finished", "status", status.name()).increment();
+    }
+
+    private void expire(Conversation conv, WorkflowExecution ex, Instant now) {
+        boolean waiting = conv.getStatus() == ConversationStatus.ACTIVE;
+        conv.close(ConversationStatus.EXPIRED, waiting ? "NO_REPLY" : "HANDOFF_IDLE", now);
+        save(conv);
+        if (ex != null && waiting) done(ex, ExecutionStatus.TIMED_OUT, null, "CUSTOMER_IDLE", "The customer did not reply within " + IDLE_EXPIRY.toHours() + " hours.", now);
+    }
+
+    // ------------------------------------------------------------------ housekeeping
+
+    /** Expires idle chats and purges the stored messages of chats that closed long ago. */
+    @Scheduled(fixedDelayString = "PT60S", initialDelayString = "PT40S")
+    public void housekeeping() {
+        if (!props.engine().enabled()) return;
+        try {
+            Instant now = clock.instant();
+            for (UUID id : conversations.findExpired(now, PageRequest.of(0, 200))) {
+                tx.executeWithoutResult(s -> conversations.findById(id).ifPresent(c -> {
+                    if (!lock(c.getBusinessAccountId()) || !c.getStatus().open() || !c.getExpiresAt().isBefore(now)) return;
+                    expire(c, executions.findById(c.getExecutionId()).orElse(null), now);
+                }));
+            }
+            Integer purged = tx.execute(s -> messages.purgeClosedBefore(now.minus(HANDOFF_RETENTION)));
+            if (purged != null && purged > 0) metrics.counter("exiwave.connect.chat.messages_purged").increment(purged);
+        } catch (RuntimeException e) {
+            log.warn("chat housekeeping failed: {}", e.toString());
+        }
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    /** Records the customer (reply window) and returns true the first time they write to this business. */
+    private boolean firstContact(UUID businessId, UUID customer, Instant now) {
+        Map<String, Object> p = Map.of("b", businessId, "c", customer, "now", Timestamp.from(now));
+        Timestamp disclosed = jdbc.query("insert into business_customer (business_account_id, customer_user_id, first_inbound_at, last_inbound_at) values (:b, :c, :now, :now) "
+                + "on conflict (business_account_id, customer_user_id) do update set last_inbound_at = excluded.last_inbound_at returning disclosed_at", p,
+                rs -> rs.next() ? rs.getTimestamp(1) : null);
+        if (disclosed != null) return false;
+        jdbc.update("update business_customer set disclosed_at = :now where business_account_id = :b and customer_user_id = :c", p);
+        return true;
+    }
+
+    private void keep(Conversation conv, String direction, UUID author, String text, Instant now) {
+        messages.save(new ConversationMessage(conv.getId(), direction, author, cipher.encrypt(Json.write(Map.of("text", text))), now));
+    }
+
+    private ConversationEngine.State state(Conversation conv) {
+        try {
+            return conv.getStateEnc() == null ? null : Json.read(cipher.decrypt(conv.getStateEnc()), ConversationEngine.State.class);
+        } catch (RuntimeException e) {
+            log.warn("conversation {} state unreadable: {}", conv.getId(), e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    private record Pinned(UUID versionId, int versionNo, WorkflowDefinition def) {}
+
+    private Pinned pinned(UUID versionId) {
+        WorkflowVersion v = versions.findById(versionId).orElse(null);
+        if (v == null) return null;
+        if (definitions.size() > 500) definitions.clear();
+        WorkflowDefinition def = definitions.computeIfAbsent(versionId, id -> WorkflowService.definition(v.getDefinition()));
+        return def.trigger() == null ? null : new Pinned(v.getId(), v.getVersionNo(), def);
+    }
+
+    private final class Context {
+        private final BusinessMessenger.Agent agent;
+        private final Organization org;
+        private final UUID customer;
+        private final List<Workflow> published;
+        private final Instant now;
+        private final Map<UUID, Node> triggers = new HashMap<>();
+
+        Context(BusinessMessenger.Agent agent, Organization org, UUID customer, List<Workflow> published, Instant now) {
+            this.agent = agent; this.org = org; this.customer = customer; this.published = published; this.now = now;
+        }
+        BusinessMessenger.Agent agent() { return agent; }
+        UUID customer() { return customer; }
+        Instant now() { return now; }
+
+        Node trigger(Workflow w) {
+            return triggers.computeIfAbsent(w.getId(), id -> {
+                Pinned p = w.getCurrentVersionId() == null ? null : pinned(w.getCurrentVersionId());
+                return p == null ? null : p.def().trigger();
+            });
+        }
+
+        List<Workflow> ofType(NodeType type) {
+            List<Workflow> out = new ArrayList<>();
+            for (Workflow w : published) {
+                Node t = trigger(w);
+                if (t != null && type.name().equals(t.type()) && agent.account().getId().toString().equals(String.valueOf(t.cfg().get("businessAccountId")))) out.add(w);
+            }
+            return out;
+        }
+
+        /** The greeting workflow marked as the main menu, else the first greeting workflow. */
+        Workflow entry() {
+            List<Workflow> g = ofType(NodeType.TRIGGER_GREETING);
+            for (Workflow w : g) if (ConversationEngine.bool(trigger(w).cfg().get("entry"))) return w;
+            return g.isEmpty() ? null : g.get(0);
+        }
+    }
+
+    /** Live side effects of one turn, attributed to the conversation's execution. */
+    private final class LiveEffects implements ConversationEngine.Effects {
+        private final WorkflowExecution ex;
+        private final String workflowName;
+        private final BusinessAccount business;
+        private final UUID customer;
+        UUID handoffTask;
+
+        LiveEffects(WorkflowExecution ex, String workflowName, BusinessAccount business, UUID customer) {
+            this.ex = ex; this.workflowName = workflowName; this.business = business; this.customer = customer;
+        }
+
+        @Override public NodeResult run(Node node, NodeType type, Map<String, Object> ctx, Map<String, Object> vars) {
+            return handlers.execute(node, type, ExecutionContext.conversation(ex, workflowName, ctx, vars, clock.instant().plus(props.engine().maxExecutionTime())));
+        }
+        @Override public List<Map<String, Object>> catalog(String category, String type, int limit) { return catalog.published(business.getOrgId(), category, type, limit); }
+        @Override public Map<String, Object> catalogItem(String id) { return catalog.publishedItem(business.getOrgId(), id); }
+        @Override public Map<String, Object> handoff(Node node, String title, String priority, Map<String, Object> ctx) {
+            ConnectTask t = tasks.findByExecutionIdAndNodeId(ex.getId(), node.id()).orElse(null);
+            if (t == null) {
+                Instant now = clock.instant();
+                String who = users.findById(customer).map(u -> u.getDisplayName()).filter(s -> s != null && !s.isBlank()).orElse("A customer");
+                t = tasks.save(ConnectTask.create().setOrgId(business.getOrgId()).setKind(TaskKind.SUPPORT_TICKET).setTitle(cut(title, 200))
+                        .setDetails(cut(who + " asked for a person in the " + business.getDisplayName() + " chat (" + workflowName + "). Reply to them from Conversations; resolving this task hands the chat back to the assistant.", 2000))
+                        .setPriority(List.of("LOW", "NORMAL", "HIGH").contains(priority) ? priority : "NORMAL").setStatus(TaskStatus.OPEN)
+                        .setExecutionId(ex.getId()).setNodeId(node.id()).setCreatedAt(now).setUpdatedAt(now));
+            }
+            handoffTask = t.getId();
+            return Map.of("taskId", t.getId().toString());
+        }
+        @Override public String token() { return newToken(); }
+        @Override public String link(String url) {
+            List<String> domains = orgs.findById(business.getOrgId()).map(Organization::getAllowedLinkDomains).orElse(List.of());
+            return com.exiwave.connect.support.LinkPolicy.allowedOrNull(url, domains);
+        }
+    }
+
+    private Map<String, Object> customerOf(UUID id) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("userId", id.toString());
+        m.put("name", users.findById(id).map(u -> u.getDisplayName()).filter(s -> s != null && !s.isBlank()).orElse("there"));
+        return m;
+    }
+
+    private static Map<String, Object> businessOf(BusinessAccount b) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("name", b.getDisplayName());
+        m.put("handle", b.getHandle());
+        return m;
+    }
+
+    private static String newToken() { byte[] b = new byte[9]; RANDOM.nextBytes(b); return "t_" + HexFormat.of().formatHex(b); }
+
+    private static Map<String, Object> mapOf(Object... kv) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        for (int i = 0; i < kv.length; i += 2) m.put(String.valueOf(kv[i]), kv[i + 1]);
+        return m;
+    }
+
+    static List<String> strings(Object o) {
+        List<String> out = new ArrayList<>();
+        if (o instanceof List<?> l) {
+            for (Object x : l) if (x != null) out.add(String.valueOf(x));
+        } else if (o instanceof String s) {
+            for (String p : s.split(",")) if (!p.isBlank()) out.add(p.trim());
+        }
+        return out;
+    }
+
+    private static String cut(String s, int max) { return s == null ? null : s.length() <= max ? s : s.substring(0, max); }
+}

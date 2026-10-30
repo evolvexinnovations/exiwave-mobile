@@ -57,6 +57,49 @@ public class GroupController {
         return ApiResponse.ok(groups.acceptInvite(me, inviteId));
     }
 
+    @GetMapping("/join/{token}")
+    public ApiResponse<GroupPreview> preview(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable String token) {
+        return ApiResponse.ok(groups.preview(me, token));
+    }
+
+    @PostMapping("/join/{token}")
+    public ApiResponse<JoinResult> join(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable String token) {
+        return ApiResponse.ok(groups.join(me, token));
+    }
+
+    @DeleteMapping("/join/{token}/request")
+    public ApiResponse<Void> cancelJoin(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable String token) {
+        groups.cancelJoinRequest(me, token);
+        return ApiResponse.ok();
+    }
+
+    @GetMapping("/{groupId}/invite-link")
+    public ApiResponse<InviteLinkView> inviteLink(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID groupId) {
+        return ApiResponse.ok(groups.inviteLink(me, groupId));
+    }
+
+    @PostMapping("/{groupId}/invite-link/reset")
+    public ApiResponse<InviteLinkView> resetInviteLink(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID groupId) {
+        return ApiResponse.ok(groups.resetInviteLink(me, groupId));
+    }
+
+    @GetMapping("/{groupId}/join-requests")
+    public ApiResponse<List<JoinRequestView>> joinRequests(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID groupId) {
+        return ApiResponse.ok(groups.joinRequests(me, groupId));
+    }
+
+    @PostMapping("/{groupId}/join-requests/{userId}/approve")
+    public ApiResponse<Void> approve(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID groupId, @PathVariable UUID userId) {
+        groups.decideJoinRequest(me, groupId, userId, true);
+        return ApiResponse.ok();
+    }
+
+    @PostMapping("/{groupId}/join-requests/{userId}/reject")
+    public ApiResponse<Void> reject(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID groupId, @PathVariable UUID userId) {
+        groups.decideJoinRequest(me, groupId, userId, false);
+        return ApiResponse.ok();
+    }
+
     @PostMapping("/invites/{inviteId}/decline")
     public ApiResponse<Void> decline(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID inviteId) {
         groups.declineInvite(me, inviteId);

@@ -26,7 +26,8 @@ public final class CircleDtos {
     }
     public record CircleView(UUID id, String name, String kind, String description, UUID createdBy, long memberCount,
                              CircleMember.Role myRole, String myState, Instant createdAt, Instant updatedAt,
-                             String sector, com.exiwave.circles.verification.VerificationDtos.BadgeView verification) {}
+                             String sector, com.exiwave.circles.verification.VerificationDtos.BadgeView verification,
+                             UUID announcementGroupId) {}
     public record MemberView(UUID userId, String displayName, CircleMember.Role role, String state, Instant joinedAt) {}
     public record InviteMembers(@NotEmpty @Size(max = 100) List<UUID> userIds) {}
     public record CreateItem(@NotNull @Pattern(regexp = "UPDATE|TASK|EVENT") String type, @NotBlank @Size(max = 200) String title,

@@ -18,6 +18,18 @@ public final class GroupRepositories {
 
     public interface GroupAvatars extends JpaRepository<GroupAvatar, UUID> {}
 
+    public interface InviteLinks extends JpaRepository<GroupInviteLink, UUID> {
+        Optional<GroupInviteLink> findByToken(String token);
+    }
+
+    public interface JoinRequests extends JpaRepository<GroupJoinRequest, UUID> {
+        List<GroupJoinRequest> findByGroupIdAndStateOrderByCreatedAtAsc(UUID groupId, String state);
+        Optional<GroupJoinRequest> findByGroupIdAndUserIdAndState(UUID groupId, UUID userId, String state);
+        long countByGroupIdAndState(UUID groupId, String state);
+        @Modifying @Query("delete from GroupJoinRequest r where r.userId = :userId")
+        int deleteByUserId(UUID userId);
+    }
+
     public interface Members extends JpaRepository<GroupMember, UUID> {
         Optional<GroupMember> findByGroupIdAndUserId(UUID groupId, UUID userId);
         List<GroupMember> findByGroupId(UUID groupId);

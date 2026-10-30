@@ -29,7 +29,9 @@ public class PublicConnectController {
 
     @PostMapping("/hooks/{token}")
     public ApiResponse<PublicTriggerService.Accepted> hook(@PathVariable String token, @RequestHeader(value = "X-ExiWave-Signature", required = false) String sig,
-                                                           @RequestHeader(value = "Idempotency-Key", required = false) String idem, @RequestBody(required = false) String body) {
-        return ApiResponse.ok("Accepted", triggers.webhook(token, sig, body, idem));
+                                                           @RequestHeader(value = "X-ExiWave-Timestamp", required = false) String ts,
+                                                           @RequestHeader(value = "Idempotency-Key", required = false) String idem,
+                                                           @RequestHeader(value = "X-ExiWave-Event-Id", required = false) String eventId, @RequestBody(required = false) String body) {
+        return ApiResponse.ok("Accepted", triggers.webhook(token, sig, ts, idem != null ? idem : eventId, body));
     }
 }

@@ -83,7 +83,7 @@ variable "allowed_origins" {
 variable "sms_provider" {
   type        = string
   default     = "none"
-  description = "OTP SMS provider: none | log-metadata | sns. Use sns in production (needs the task role sns:Publish and completed SMS/DLT registration)."
+  description = "OTP SMS provider: none | log-metadata | sns | msg91. msg91 needs msg91_template_id and the msg91-auth-key secret (msg91_secret_enabled = true)."
 }
 
 variable "sms_sender_id" {
@@ -192,4 +192,46 @@ variable "connect_secret_enabled" {
   type        = bool
   default     = false
   description = "Set true after storing a base64 32-byte key in <name>/connect-secret-key (openssl rand -base64 32). Enables connector credentials and webhook secrets."
+}
+
+variable "msg91_template_id" {
+  type        = string
+  default     = ""
+  description = "MSG91 template (flow) id for the OTP SMS — MSG91's own id, not the DLT template id. The DLT details are linked to it in the MSG91 panel."
+}
+
+variable "msg91_otp_var" {
+  type        = string
+  default     = "otp"
+  description = "Variable name in the MSG91 template where the code goes (##otp## -> otp)."
+}
+
+variable "msg91_secret_enabled" {
+  type        = bool
+  default     = false
+  description = "Set true after storing the MSG91 auth key in <name>/msg91-auth-key. An empty secret blocks task start."
+}
+
+variable "youtube_secret_enabled" {
+  type        = bool
+  default     = false
+  description = "Set true after storing a YouTube Data API v3 key in <name>/youtube-api-key. Lets Exi open the exact video."
+}
+
+variable "spotify_client_id" {
+  type        = string
+  default     = ""
+  description = "Spotify developer app Client ID (not secret). The Client Secret goes in <name>/spotify-client-secret."
+}
+
+variable "spotify_secret_enabled" {
+  type        = bool
+  default     = false
+  description = "Set true after storing the Spotify Client Secret in <name>/spotify-client-secret. Lets Exi open the exact song."
+}
+
+variable "giphy_secret_enabled" {
+  type        = bool
+  default     = false
+  description = "Set true after storing a GIPHY API key in <name>/giphy-api-key. Turns on GIF and sticker search in chats."
 }

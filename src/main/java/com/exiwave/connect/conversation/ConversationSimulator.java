@@ -1,0 +1,207 @@
+package com.exiwave.connect.conversation;
+
+import com.exiwave.common.error.ApiException;
+import com.exiwave.common.security.AuthenticatedUser;
+import com.exiwave.connect.access.ConnectAccess;
+import com.exiwave.connect.access.OrgContext;
+import com.exiwave.connect.access.Permission;
+import com.exiwave.connect.catalog.CatalogService;
+import com.exiwave.connect.domain.BusinessAccount;
+import com.exiwave.connect.domain.ConnectRepositories;
+import com.exiwave.connect.domain.Workflow;
+import com.exiwave.connect.engine.NodeHandlers;
+import com.exiwave.connect.engine.NodeHandlers.NodeResult;
+import com.exiwave.connect.workflow.*;
+import com.exiwave.connect.workflow.WorkflowDefinition.Node;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.security.SecureRandom;
+import java.util.*;
+
+/**
+ * Console chat simulator: replays a scripted conversation against a workflow's DRAFT with the real
+ * {@link ConversationEngine}. Read-only — nothing is sent, no connector is called, no task is created; the org's
+ * published catalog is read so product lists look real.
+ */
+@Service
+public class ConversationSimulator {
+    /** {@code label} is display-only (what the tapped option said); the engine acts on {@code choice}. */
+    public record SimMessage(@Size(max = 1000) String text, @Size(max = 64) String choice, @Size(max = 64) String token, @Size(max = 120) String label) {}
+    public record SimulateRequest(@NotNull @Size(min = 1, max = 40) List<@Valid SimMessage> messages) {}
+    public record Line(String from, Map<String, Object> body, String note) {}
+    public record SimulateResult(List<Line> transcript, List<ConversationEngine.Trace> trace, String status, String waitingNode,
+                                 Map<String, Object> vars, WorkflowValidator.Result validation) {}
+
+    private static final SecureRandom RANDOM = new SecureRandom();
+
+    private final ConnectAccess access;
+    private final WorkflowService workflows;
+    private final CatalogService catalog;
+    private final ConnectRepositories.BusinessAccounts businesses;
+
+    public ConversationSimulator(ConnectAccess access, WorkflowService workflows, CatalogService catalog, ConnectRepositories.BusinessAccounts businesses) {
+        this.access = access;
+        this.workflows = workflows;
+        this.catalog = catalog;
+        this.businesses = businesses;
+    }
+
+    @Transactional(readOnly = true)
+    public SimulateResult simulate(AuthenticatedUser me, UUID orgId, UUID workflowId, SimulateRequest req) {
+        OrgContext ctx = access.require(me, orgId, Permission.WORKFLOW_VIEW);
+        Workflow w = workflows.load(ctx, workflowId);
+        WorkflowDefinition def = WorkflowService.definition(w.getDraftDefinition());
+        WorkflowValidator.Result validation = workflows.validate(ctx.orgId(), def);
+        Node trigger = def.trigger();
+        NodeType tt = trigger == null ? null : NodeType.parse(trigger.type()).orElse(null);
+        if (tt == null || !tt.isConversationTrigger()) throw ApiException.badRequest("Only conversation workflows (Greeting, Keyword, Any Message or Catalog Selection trigger) can be simulated as a chat.");
+
+        Map<String, Object> business = new LinkedHashMap<>();
+        Object bid = trigger.cfg().get("businessAccountId");
+        BusinessAccount b = null;
+        try { b = bid == null ? null : businesses.findByIdAndOrgId(UUID.fromString(String.valueOf(bid)), ctx.orgId()).orElse(null); } catch (IllegalArgumentException ignored) { }
+        business.put("name", b == null ? ctx.org().getName() : b.getDisplayName());
+        if (b != null) business.put("handle", b.getHandle());
+        Map<String, Object> customer = Map.of("userId", "simulated-customer", "name", "Test customer");
+
+        ConversationEngine engine = new ConversationEngine(def, effects(ctx.orgId(), ctx.org().getAllowedLinkDomains()), customer, business);
+        List<Line> transcript = new ArrayList<>();
+        List<ConversationEngine.Trace> trace = new ArrayList<>();
+        ConversationEngine.State state = null;
+
+        for (SimMessage m : req.messages()) {
+            Map<String, Object> said = new LinkedHashMap<>();
+            if (m.text() != null) said.put("text", m.text());
+            if (m.choice() != null) { said.put("choice", m.choice()); if (m.label() != null) said.put("label", m.label()); }
+            transcript.add(new Line("customer", said, null));
+            ConversationEngine.Turn turn;
+            if (state == null || state.status() != ConversationEngine.Status.WAITING) {
+                if (state != null && state.status() == ConversationEngine.Status.RESTART) {
+                    transcript.add(new Line("system", null, "Main menu: in the live chat this opens the business's main-menu workflow. The simulator restarts this workflow."));
+                }
+                Map<String, Object> input = triggerInput(tt, trigger, m, ctx.orgId(), customer);
+                if (input == null) {
+                    transcript.add(new Line("system", null, describeMiss(tt, m)));
+                    continue;
+                }
+                turn = engine.start(input);
+            } else {
+                // The simulator UI taps the latest options, so a choice without a token means "the current menu".
+                ConversationEngine.Inbound in = m.choice() != null
+                        ? ConversationEngine.Inbound.choice(m.choice(), m.token() == null ? state.token() : m.token())
+                        : ConversationEngine.Inbound.text(m.text());
+                turn = engine.resume(state, in);
+                if (turn.state() != null && turn.state().status() == ConversationEngine.Status.RESTART) {
+                    state = turn.state();
+                    transcript.add(new Line("system", null, "Main menu tapped."));
+                    turn = engine.start(Map.of("text", "menu", "customer", customer));
+                }
+            }
+            for (Map<String, Object> r : turn.replies()) transcript.add(new Line("business", r, null));
+            trace.addAll(turn.trace());
+            state = turn.state();
+            if (state != null && state.status() != ConversationEngine.Status.WAITING)
+                transcript.add(new Line("system", null, switch (state.status()) {
+                    case HANDOFF -> "Handed to your team (in the live chat a support task is opened).";
+                    case FAILED -> "The flow stopped with an error.";
+                    default -> "Conversation ended. The next message starts again.";
+                }));
+        }
+        return new SimulateResult(transcript, trace, state == null ? "NOT_STARTED" : state.status().name(), state == null ? null : state.waitingNode(),
+                state == null ? Map.of() : state.vars(), validation);
+    }
+
+    private Map<String, Object> triggerInput(NodeType tt, Node trigger, SimMessage m, UUID orgId, Map<String, Object> customer) {
+        Map<String, Object> c = trigger.cfg();
+        Map<String, Object> in = new LinkedHashMap<>();
+        in.put("customer", customer);
+        switch (tt) {
+            case TRIGGER_GREETING -> {
+                if (m.text() == null) return null;
+                boolean entry = Boolean.TRUE.equals(c.get("entry")) || "true".equals(String.valueOf(c.get("entry")));
+                if (!TriggerMatcher.isGreeting(m.text(), strings(c.get("greetings"))) && !(entry && TriggerMatcher.isMenuCommand(m.text()))) return null;
+                in.put("text", m.text());
+            }
+            case TRIGGER_KEYWORD -> {
+                String k = m.text() == null ? null : TriggerMatcher.keyword(m.text(), strings(c.get("keywords")), c.get("match") == null ? null : String.valueOf(c.get("match")));
+                if (k == null) return null;
+                in.put("text", m.text());
+                in.put("keyword", k);
+            }
+            case TRIGGER_MESSAGE -> {
+                if (m.text() == null) return null;
+                in.put("text", m.text());
+            }
+            case TRIGGER_MENU_SELECTION -> {
+                Map<String, Object> item = m.choice() == null ? null : catalog.publishedItem(orgId, m.choice());
+                if (item == null) {
+                    List<Map<String, Object>> any = catalog.published(orgId, null, "ANY", 1);
+                    item = any.isEmpty() ? Map.of("id", "sample", "name", "Sample item") : any.get(0);
+                }
+                in.put("item", item);
+            }
+            default -> { return null; }
+        }
+        return in;
+    }
+
+    private static String describeMiss(NodeType tt, SimMessage m) {
+        String said = m.text() == null ? "That tap" : "“" + m.text() + "”";
+        return switch (tt) {
+            case TRIGGER_GREETING -> said + " would not start this workflow: the whole message must be a greeting (e.g. Hi, Hello).";
+            case TRIGGER_KEYWORD -> said + " would not start this workflow: it contains none of the keywords.";
+            default -> said + " would not start this workflow.";
+        };
+    }
+
+    private ConversationEngine.Effects effects(UUID orgId, List<String> allowedDomains) {
+        return new ConversationEngine.Effects() {
+            @Override public NodeResult run(Node node, NodeType type, Map<String, Object> ctx, Map<String, Object> vars) {
+                Map<String, Object> c = node.cfg();
+                return switch (type) {
+                    case CONDITION -> {
+                        boolean r = Conditions.evaluate(list(c.get("conditions")), String.valueOf(c.getOrDefault("match", "ALL")), ctx);
+                        yield new NodeResult(r ? "true" : "false", Map.of("result", r));
+                    }
+                    case VALIDATE -> {
+                        List<String> errors = Conditions.validate(list(c.get("rules")), ctx);
+                        yield new NodeResult(errors.isEmpty() ? "valid" : "invalid", Map.of("valid", errors.isEmpty(), "errors", errors));
+                    }
+                    case TRANSFORM -> {
+                        Map<String, Object> set = new LinkedHashMap<>();
+                        if (c.get("set") instanceof Map<?, ?> m) m.forEach((k, v) -> { Object val = Templates.resolve(v, ctx); set.put(String.valueOf(k), val); vars.put(String.valueOf(k), val); });
+                        yield new NodeResult("out", set);
+                    }
+                    case SWITCH -> NodeHandlers.switchCase(c, ctx);
+                    default -> new NodeResult("out", Map.of("simulated", true, "note", type.label() + " is not run in the simulator."));
+                };
+            }
+            @Override public List<Map<String, Object>> catalog(String category, String type, int limit) { return catalog.published(orgId, category, type, limit); }
+            @Override public Map<String, Object> catalogItem(String id) { return catalog.publishedItem(orgId, id); }
+            @Override public Map<String, Object> handoff(Node node, String title, String priority, Map<String, Object> ctx) { return Map.of("taskId", "simulated", "title", title, "priority", priority); }
+            @Override public String token() { byte[] b = new byte[9]; RANDOM.nextBytes(b); return "t_" + HexFormat.of().formatHex(b); }
+            @Override public String link(String url) { return com.exiwave.connect.support.LinkPolicy.allowedOrNull(url, allowedDomains); }
+        };
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> list(Object o) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        if (o instanceof List<?> l) for (Object x : l) if (x instanceof Map<?, ?> m) out.add((Map<String, Object>) m);
+        return out;
+    }
+
+    private static List<String> strings(Object o) {
+        List<String> out = new ArrayList<>();
+        if (o instanceof List<?> l) {
+            for (Object x : l) if (x != null) out.add(String.valueOf(x));
+        } else if (o instanceof String s) {
+            for (String p : s.split(",")) if (!p.isBlank()) out.add(p.trim());
+        }
+        return out;
+    }
+}

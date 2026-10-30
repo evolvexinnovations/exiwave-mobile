@@ -44,10 +44,19 @@ public class TransferService implements AccountDataEraser {
     private final Clock clock;
     private final MeterRegistry metrics;
     private final StatusMediaAccess statusAccess;
+    private final DeviceDownloads deviceDownloads;
 
     public TransferService(TransferRepositories.Sessions sessions, TransferBlobStore blobs, CommunicationAuthorizationService authz,
                            GroupMembershipQuery groups, RateLimiter rateLimiter, ExiWaveProperties props, Clock clock, MeterRegistry metrics,
                            StatusMediaAccess statusAccess) {
+        this(sessions, blobs, authz, groups, rateLimiter, props, clock, metrics, statusAccess, DeviceDownloads.SINGLE_DEVICE);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public TransferService(TransferRepositories.Sessions sessions, TransferBlobStore blobs, CommunicationAuthorizationService authz,
+                           GroupMembershipQuery groups, RateLimiter rateLimiter, ExiWaveProperties props, Clock clock, MeterRegistry metrics,
+                           StatusMediaAccess statusAccess, DeviceDownloads deviceDownloads) {
+        this.deviceDownloads = deviceDownloads;
         this.sessions = sessions;
         this.blobs = blobs;
         this.authz = authz;
@@ -164,19 +173,28 @@ public class TransferService implements AccountDataEraser {
         byte[] data = blobs.get(sessionId).orElseThrow(() -> ApiException.invalidState("The content is no longer available."));
         s.downloaded();
         sessions.save(s);
+        if (isDirectRecipient(me, s)) deviceDownloads.record(sessionId, me.deviceId(), clock.instant());
         metrics.counter("exiwave.transfer.downloaded").increment();
         return new Downloaded(s.getFileName(), s.getContentType(), data);
     }
 
     public record Downloaded(String fileName, String contentType, byte[] data) {}
 
-    /** Sender or recipient marks it done; the relay copy is deleted immediately. */
+    /**
+     * Sender or recipient marks it done. The sender ends it at once. The recipient's "done" counts for
+     * THIS device only: the relay copy is deleted once every active device of the recipient has it, so
+     * a phone finishing never removes a file a linked web device still has to fetch.
+     */
     @Transactional
     public TransferView complete(AuthenticatedUser me, UUID sessionId) {
         TransferSession s = authorized(me, sessionId);
         if ((s.getGroupId() != null || s.isStatusMedia()) && !s.getSenderId().equals(me.userId())) {
             // In groups and for status media only the sender ends the session (others may still need it); expiry bounds it anyway.
             return view(s);
+        }
+        if (isDirectRecipient(me, s)) {
+            deviceDownloads.record(sessionId, me.deviceId(), clock.instant());
+            if (!deviceDownloads.allDevicesHave(sessionId, me.userId())) return view(s);
         }
         blobs.delete(sessionId);
         if (s.getSenderId().equals(me.userId()) && "CREATED".equals(s.getState())) s.cancel(); else s.complete(clock.instant());
@@ -234,6 +252,10 @@ public class TransferService implements AccountDataEraser {
 
     @Override
     public String domain() { return "transfer"; }
+
+    private static boolean isDirectRecipient(AuthenticatedUser me, TransferSession s) {
+        return s.getGroupId() == null && !s.isStatusMedia() && me.userId().equals(s.getRecipientUserId()) && !me.userId().equals(s.getSenderId());
+    }
 
     @Override
     public void eraseUserData(UUID userId) {

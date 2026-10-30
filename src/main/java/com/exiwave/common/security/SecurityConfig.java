@@ -55,7 +55,8 @@ public class SecurityConfig {
                 .requestMatchers("/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/v1/auth/register", "/api/v1/auth/password/login",
                         "/api/v1/auth/otp/request", "/api/v1/auth/otp/verify", "/api/v1/auth/firebase/verify",
-                        "/api/v1/auth/refresh", "/api/v1/auth/logout").permitAll()
+                        "/api/v1/auth/refresh", "/api/v1/auth/logout", "/api/v1/auth/two-step/verify", "/api/v1/auth/two-step/forgot",
+                        "/api/v1/auth/passkeys/login/options", "/api/v1/auth/passkeys/login").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/v1/link/start", "/api/v1/link/claim").permitAll()
                 .requestMatchers("/api/v1/public/**").permitAll()
                 .requestMatchers("/ws/**").permitAll()   // authenticated at STOMP CONNECT (see realtime)

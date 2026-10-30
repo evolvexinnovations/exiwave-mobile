@@ -31,7 +31,21 @@ public final class WorkflowValidator {
     public interface Lookups {
         Optional<String> connectorType(UUID id);
         boolean serviceExists(UUID id);
+        /** Business account id → belongs to the org. */
+        default boolean businessAccountExists(UUID id) { return false; }
+        /** The organization's allowed link domains (checkout links). */
+        default List<String> allowedLinkDomains() { return List.of(); }
     }
+
+    public static final int MAX_WAITS = 25;
+    /** Alerts that ask the customer to send secrets are what fraudsters send; never let a workflow do it. */
+    private static final java.util.regex.Pattern SENSITIVE_ASK = java.util.regex.Pattern.compile(
+            "(?i)(?<!never )(?<!not )(?<!n't )\\b(send|share|reply|enter|type|tell|give|provide)\\b[^.?!]{0,40}\\b(otp|one[- ]time (pass)?code|pin|cvv|password|passcode|card number)\\b");
+    private static final java.util.regex.Pattern OPTION_ID = java.util.regex.Pattern.compile("[a-z0-9][a-z0-9_-]{0,31}");
+    private static final java.util.regex.Pattern VARIABLE = java.util.regex.Pattern.compile("[A-Za-z][A-Za-z0-9_]{0,31}");
+    /** Chat answers must never be stored under names that suggest credentials or payment data. */
+    private static final java.util.regex.Pattern SECRET_LIKE = java.util.regex.Pattern.compile("(?i)(?!pincode)(.*(password|passcode|passwd|cvv|cvc|cardnumber|cardno|creditcard|debitcard|secret|token|iban|aadhaar|upipin|mpin).*|(otp|pin|pan|ssn|pwd|card)([0-9_].*|number|no|code)?)");
+    private static final java.util.Set<String> STATIC_PORT_NAMES = java.util.Set.of("out", "error", "other", "selected", "invalid", "yes", "no", "default", "true", "false", "valid");
 
     private WorkflowValidator() {}
 
@@ -61,7 +75,7 @@ public final class WorkflowValidator {
             if (e.source().equals(e.target())) { out.add(Issue.error(e.source(), "A node cannot connect to itself.")); continue; }
             NodeType st = NodeType.parse(s.type()).orElse(null), tt = NodeType.parse(t.type()).orElse(null);
             if (tt != null && tt.isTrigger()) out.add(Issue.error(t.id(), "A trigger cannot have incoming connections."));
-            if (st != null && !st.ports().contains(e.port())) out.add(Issue.error(s.id(), "\"" + st.label() + "\" has no '" + e.port() + "' output."));
+            if (st != null && !st.portsFor(s.cfg()).contains(e.port())) out.add(Issue.error(s.id(), "\"" + label(s) + "\" has no '" + e.port() + "' output."));
             if (!seen.add(e.source() + ">" + e.port() + ">" + e.target())) out.add(Issue.warning(s.id(), "Duplicate connection."));
             outgoing.computeIfAbsent(e.source(), k -> new ArrayList<>()).add(e);
         }
@@ -100,6 +114,29 @@ public final class WorkflowValidator {
         }
 
         for (Node n : nodes) NodeType.parse(n.type()).ifPresent(t -> config(n, t, outgoing.getOrDefault(n.id(), List.of()), lookups, maxRetryAttempts, maxBackoffMs, out));
+
+        // conversation rules: chat steps need a conversation trigger, and bounded waiting
+        boolean chat = triggers.size() == 1 && NodeType.parse(triggers.get(0).type()).map(NodeType::isConversationTrigger).orElse(false);
+        long waits = 0;
+        for (Node n : nodes) {
+            NodeType t = NodeType.parse(n.type()).orElse(null);
+            if (t == null) continue;
+            if (t.kind() == NodeType.Kind.CONVERSATION && !chat)
+                out.add(Issue.error(n.id(), "\"" + label(n) + "\" is a chat step: use a conversation trigger (Greeting, Keyword, Any Message or Catalog Selection)."));
+            if (t.waitsForInput()) waits++;
+            if (t.waitsForInput() || t == NodeType.SWITCH) {
+                Set<String> connected = new HashSet<>();
+                for (Edge e : outgoing.getOrDefault(n.id(), List.of())) connected.add(e.port());
+                for (String port : t.portsFor(n.cfg())) if (!connected.contains(port) && !port.equals("other") && !port.equals("default") && !port.equals("invalid"))
+                    out.add(Issue.warning(n.id(), "\"" + label(n) + "\": '" + port + "' is not connected — choosing it ends the conversation."));
+            }
+        }
+        if (waits > MAX_WAITS) out.add(Issue.error(null, "A conversation can ask at most " + MAX_WAITS + " questions."));
+        if (chat) {
+            Map<String, Integer> perPort = new HashMap<>();
+            for (Edge e : def.edges()) if (perPort.merge(e.source() + "\u0000" + e.port(), 1, Integer::sum) == 2)
+                out.add(Issue.error(e.source(), "\"" + label(byId.getOrDefault(e.source(), new Node(e.source(), null, null, null, null, null, null))) + "\": in a chat flow each output connects to one step (the conversation follows a single path)."));
+        }
         return new Result(out);
     }
 
@@ -132,11 +169,78 @@ public final class WorkflowValidator {
         }
         if (t == NodeType.VALIDATE && (!(c.get("rules") instanceof List<?> l) || l.isEmpty()))
             out.add(Issue.error(n.id(), "\"" + label(n) + "\": add at least one rule."));
+        if (!blank(c.get("businessAccountId")) && t.fields().stream().anyMatch(f -> f.kind().equals("BUSINESS"))) {
+            UUID id = uuid(c.get("businessAccountId"));
+            if (id == null || !lookups.businessAccountExists(id)) out.add(Issue.error(n.id(), "\"" + label(n) + "\": the selected business account does not exist."));
+        }
+        for (NodeType.F f : t.fields()) {
+            Object v = c.get(f.name());
+            if (f.kind().equals("OPTIONS") && !blank(v)) options(n, f, v, t == NodeType.BUTTON_MENU ? 24 : t == NodeType.SWITCH ? 100 : 40, out);
+            if (f.kind().equals("LIST") && !blank(v)) {
+                if (!(v instanceof List<?> l) || l.size() > 20 || l.stream().anyMatch(x -> !(x instanceof String str) || str.isBlank() || str.length() > 40))
+                    out.add(Issue.error(n.id(), "\"" + label(n) + "\": " + f.label() + " must be up to 20 entries of at most 40 characters."));
+            }
+        }
+        if (t == NodeType.USER_INPUT) {
+            String var = c.get("variable") == null ? "" : String.valueOf(c.get("variable"));
+            if (!var.isBlank() && !VARIABLE.matcher(var).matches()) out.add(Issue.error(n.id(), "\"" + label(n) + "\": variable name must start with a letter and use letters, digits or _ (max 32)."));
+            else if (SECRET_LIKE.matcher(var).matches()) out.add(Issue.error(n.id(), "\"" + label(n) + "\": never collect passwords, OTPs, PINs or card details in a chat."));
+            Object p = c.get("pattern");
+            if (!blank(p)) { try { java.util.regex.Pattern.compile(String.valueOf(p)); } catch (Exception ex) { out.add(Issue.error(n.id(), "\"" + label(n) + "\": the pattern is not a valid regular expression.")); } }
+            Integer att = intOf(c.get("attempts"));
+            if (c.get("attempts") != null && (att == null || att < 1 || att > 3)) out.add(Issue.error(n.id(), "\"" + label(n) + "\": attempts must be 1 – 3."));
+        }
+        if (t == NodeType.CHECKOUT_LINK && !blank(c.get("url"))) {
+            String url = String.valueOf(c.get("url")).trim();
+            // The host must be fixed: placeholders may only fill the path and query.
+            String probe = url.replaceAll("\\{\\{[^}]{0,200}}}", "x");
+            int hostEnd = url.indexOf('/', Math.min(url.length(), 8));
+            String hostPart = hostEnd < 0 ? url : url.substring(0, hostEnd);
+            if (hostPart.contains("{{")) out.add(Issue.error(n.id(), "\"" + label(n) + "\": the link's domain must be written out, not a placeholder."));
+            else if (lookups.allowedLinkDomains().isEmpty()) out.add(Issue.error(n.id(), "\"" + label(n) + "\": add your shop's domain to the allowed link domains (Settings) first."));
+            else {
+                try { com.exiwave.connect.support.LinkPolicy.requireAllowed(probe, lookups.allowedLinkDomains(), "The link"); }
+                catch (com.exiwave.common.error.ApiException e) { out.add(Issue.error(n.id(), "\"" + label(n) + "\": " + e.getMessage())); }
+            }
+        }
+        if (t == NodeType.SEND_ALERT) {
+            for (String f : List.of("title", "message")) {
+                String v = c.get(f) == null ? "" : String.valueOf(c.get(f));
+                if (SENSITIVE_ASK.matcher(v).find()) out.add(Issue.error(n.id(), "\"" + label(n) + "\": an alert must never ask for an OTP, PIN, password or card number."));
+            }
+        }
+        if (t == NodeType.PRODUCT_LIST && c.get("limit") != null) {
+            Integer lim = intOf(c.get("limit"));
+            if (lim == null || lim < 1 || lim > 10) out.add(Issue.error(n.id(), "\"" + label(n) + "\": show between 1 and 10 items."));
+        }
         if (n.retry() != null) {
             if (n.retry().maxAttempts() < 1 || n.retry().maxAttempts() > maxAttempts) out.add(Issue.error(n.id(), "Retry attempts must be between 1 and " + maxAttempts + "."));
             if (n.retry().backoffMs() < 0 || n.retry().backoffMs() > maxBackoff) out.add(Issue.error(n.id(), "Retry backoff must be at most " + maxBackoff + " ms."));
         }
         if (n.timeoutMs() != null && (n.timeoutMs() < 1000 || n.timeoutMs() > 60000)) out.add(Issue.error(n.id(), "Node timeout must be between 1000 and 60000 ms."));
+    }
+
+    private static void options(Node n, NodeType.F f, Object v, int maxLabel, List<Issue> out) {
+        int max = f.options() == null || f.options().isEmpty() ? 10 : Integer.parseInt(f.options().get(0));
+        if (!(v instanceof List<?> l)) { out.add(Issue.error(n.id(), "\"" + label(n) + "\": " + f.label() + " must be a list.")); return; }
+        if (l.size() > max) out.add(Issue.error(n.id(), "\"" + label(n) + "\": at most " + max + " " + f.label().toLowerCase() + "."));
+        Set<String> ids = new HashSet<>();
+        for (Object o : l) {
+            if (!(o instanceof Map<?, ?> m)) { out.add(Issue.error(n.id(), "\"" + label(n) + "\": every option needs an id and a label.")); continue; }
+            String id = m.get("id") == null ? "" : String.valueOf(m.get("id"));
+            String lab = m.get("label") == null ? "" : String.valueOf(m.get("label"));
+            if (!OPTION_ID.matcher(id).matches()) out.add(Issue.error(n.id(), "\"" + label(n) + "\": option id '" + id + "' must be lower-case letters, digits, - or _ (max 32)."));
+            else if (STATIC_PORT_NAMES.contains(id)) out.add(Issue.error(n.id(), "\"" + label(n) + "\": '" + id + "' is reserved; choose another option id."));
+            else if (!ids.add(id)) out.add(Issue.error(n.id(), "\"" + label(n) + "\": option id '" + id + "' is used twice."));
+            if (lab.isBlank()) out.add(Issue.error(n.id(), "\"" + label(n) + "\": option '" + id + "' needs a label."));
+            else if (lab.length() > maxLabel) out.add(Issue.error(n.id(), "\"" + label(n) + "\": '" + lab + "' is longer than " + maxLabel + " characters."));
+        }
+    }
+
+    static Integer intOf(Object v) {
+        if (v instanceof Number num) return num.intValue();
+        if (v instanceof String s && s.matches("-?\\d{1,6}")) return Integer.valueOf(s);
+        return null;
     }
 
     static String label(Node n) {
@@ -157,9 +261,20 @@ public final class WorkflowValidator {
 
     /** Convenience for tests. */
     public static Lookups lookups(Function<UUID, Optional<String>> connectors, Predicate<UUID> services) {
+        return lookups(connectors, services, id -> false);
+    }
+
+    public static Lookups lookups(Function<UUID, Optional<String>> connectors, Predicate<UUID> services, Predicate<UUID> businesses) {
+        return lookups(connectors, services, businesses, List::of);
+    }
+
+    public static Lookups lookups(Function<UUID, Optional<String>> connectors, Predicate<UUID> services, Predicate<UUID> businesses,
+                                  java.util.function.Supplier<List<String>> allowedDomains) {
         return new Lookups() {
             public Optional<String> connectorType(UUID id) { return connectors.apply(id); }
             public boolean serviceExists(UUID id) { return services.test(id); }
+            public boolean businessAccountExists(UUID id) { return businesses.test(id); }
+            public List<String> allowedLinkDomains() { return allowedDomains.get(); }
         };
     }
 }

@@ -53,6 +53,38 @@ public class AuthController {
         return ApiResponse.ok(auth.verifyFirebase(req, ipHash(http)));
     }
 
+    @PostMapping("/two-step/verify")
+    @Operation(summary = "Finish a sign-in on a new phone with the account's two-step PIN")
+    public ApiResponse<AuthResponse> verifyTwoStep(@Valid @RequestBody TwoStepVerify req, HttpServletRequest http) {
+        return ApiResponse.ok(auth.verifyTwoStep(req, ipHash(http)));
+    }
+
+    @PostMapping("/two-step/forgot")
+    @Operation(summary = "Forgot the PIN: sign-in without it becomes possible after 7 days")
+    public ApiResponse<TwoStepForgotResult> forgotTwoStep(@Valid @RequestBody TwoStepForgot req) {
+        return ApiResponse.ok(auth.forgotTwoStep(req));
+    }
+
+    @PutMapping("/two-step")
+    @Operation(summary = "Turn on or change two-step verification (6-digit PIN)")
+    public ApiResponse<Void> setTwoStep(@org.springframework.security.core.annotation.AuthenticationPrincipal com.exiwave.common.security.AuthenticatedUser me, @Valid @RequestBody TwoStepSet req) {
+        auth.setTwoStepPin(me, req);
+        return ApiResponse.ok();
+    }
+
+    @DeleteMapping("/two-step")
+    @Operation(summary = "Turn off two-step verification")
+    public ApiResponse<Void> disableTwoStep(@org.springframework.security.core.annotation.AuthenticationPrincipal com.exiwave.common.security.AuthenticatedUser me) {
+        auth.disableTwoStep(me);
+        return ApiResponse.ok();
+    }
+
+    @PostMapping("/two-step/check")
+    @Operation(summary = "Check the PIN (the app's periodic reminder)")
+    public ApiResponse<java.util.Map<String, Boolean>> checkTwoStep(@org.springframework.security.core.annotation.AuthenticationPrincipal com.exiwave.common.security.AuthenticatedUser me, @Valid @RequestBody TwoStepCheck req) {
+        return ApiResponse.ok(java.util.Map.of("ok", auth.checkTwoStepPin(me, req)));
+    }
+
     @PostMapping("/refresh")
     @Operation(summary = "Rotate the refresh token (X-Refresh-Token header) and issue a new access token")
     public ApiResponse<AuthResponse> refresh(@RequestHeader(value = "X-Refresh-Token", required = false) String refreshToken) {
@@ -85,7 +117,7 @@ public class AuthController {
     }
 
     /** Client IP is only ever used hashed, as a rate-limit key. */
-    static String ipHash(HttpServletRequest req) {
+    public static String ipHash(HttpServletRequest req) {
         String ip = req.getRemoteAddr();
         return Hashing.sha256Hex(ip == null ? "unknown" : ip).substring(0, 32);
     }

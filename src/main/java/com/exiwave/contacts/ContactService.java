@@ -105,8 +105,8 @@ public class ContactService implements RelationshipQuery, AccountDataEraser, Acc
         Set<UUID> blocked = blockedEitherDirectionAmong(me.userId(), ids);
         return PageResponse.from(p, c -> {
             UserDtos.PublicProfile prof = profiles.get(c.getContactUserId());
-            return new ContactView(c.getContactUserId(), prof == null ? "" : prof.displayName(), prof == null ? "" : prof.about(),
-                    c.getAlias(), c.getCreatedAt(), blocked.contains(c.getContactUserId()));
+            return new ContactView(c.getContactUserId(), prof == null ? "" : prof.displayName(), prof == null ? "" : userService.visibleAbout(c.getContactUserId(), me.userId(), prof.about()),
+                    c.getAlias(), c.getCreatedAt(), blocked.contains(c.getContactUserId()), prof == null ? List.of() : prof.languages());
         });
     }
 
@@ -203,6 +203,6 @@ public class ContactService implements RelationshipQuery, AccountDataEraser, Acc
     }
 
     private static ContactView view(Contact c, UserDtos.PublicProfile p) {
-        return new ContactView(c.getContactUserId(), p.displayName(), p.about(), c.getAlias(), c.getCreatedAt(), false);
+        return new ContactView(c.getContactUserId(), p.displayName(), p.about(), c.getAlias(), c.getCreatedAt(), false, p.languages());
     }
 }

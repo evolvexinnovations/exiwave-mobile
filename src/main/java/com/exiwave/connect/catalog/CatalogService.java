@@ -139,8 +139,55 @@ public class CatalogService {
     static CatalogItemView view(CatalogItem i) {
         return new CatalogItemView(i.getId(), i.getOrgId(), i.getType(), i.getName(), i.getDescription(), i.getCategory(), i.getImageUrl(), i.getDisplayOrder(),
                 i.getAvailability(), i.getPriceMinor(), i.getCurrency(), i.getExternalId(), i.getActionType(), i.getUrl(), i.getWorkflowId(), i.getServiceId(),
-                Json.map(i.getLocalized()), i.getStatus(), i.getCreatedAt(), i.getUpdatedAt(), i.getVersion());
+                Json.map(i.getLocalized()), i.getStatus(), i.getCreatedAt(), i.getUpdatedAt(), i.getVersion(), i.getSourceId());
     }
 
     private static String trim(String s) { return s == null ? "" : s.trim(); }
+
+    public static final java.util.Set<String> ZERO_DECIMAL = java.util.Set.of("JPY", "KRW", "VND", "IDR", "CLP", "ISK", "UGX", "XAF", "XOF");
+
+    /** What a customer sees of an item in the business chat (no internal fields). */
+    public static Map<String, Object> customerItem(CatalogItem i) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", i.getId().toString());
+        m.put("name", i.getName());
+        if (!i.getDescription().isBlank()) m.put("description", i.getDescription());
+        if (!i.getCategory().isBlank()) m.put("category", i.getCategory());
+        m.put("type", i.getType().name());
+        m.put("availability", i.getAvailability().name());
+        if (i.getPriceMinor() != null && i.getCurrency() != null) {
+            int digits = ZERO_DECIMAL.contains(i.getCurrency()) ? 0 : 2;
+            m.put("price", new java.math.BigDecimal(i.getPriceMinor()).movePointLeft(digits).setScale(digits, java.math.RoundingMode.UNNECESSARY).toPlainString());
+            m.put("priceMinor", i.getPriceMinor());
+            m.put("currency", i.getCurrency());
+        }
+        if (i.getImageUrl() != null) m.put("imageUrl", i.getImageUrl());
+        if (i.getUrl() != null) m.put("url", i.getUrl());
+        if (i.getExternalId() != null) m.put("externalId", i.getExternalId());
+        m.put("action", i.getActionType());
+        if (i.getWorkflowId() != null) m.put("workflowId", i.getWorkflowId().toString());
+        return m;
+    }
+
+    /** Published items for the chat: optional category (case-insensitive) and type (PRODUCT, SERVICE, … or ANY). */
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> published(UUID orgId, String category, String type, int limit) {
+        return items.findAll((r, cq, cb) -> {
+            List<jakarta.persistence.criteria.Predicate> ps = new ArrayList<>();
+            ps.add(cb.equal(r.get("orgId"), orgId));
+            ps.add(cb.equal(r.get("status"), CatalogStatus.PUBLISHED));
+            if (category != null && !category.isBlank()) ps.add(cb.equal(cb.lower(r.get("category")), category.trim().toLowerCase(Locale.ROOT)));
+            if (type != null && !type.isBlank() && !"ANY".equals(type)) {
+                try { ps.add(cb.equal(r.get("type"), CatalogItemType.valueOf(type))); } catch (IllegalArgumentException ignored) { }
+            }
+            return cb.and(ps.toArray(new jakarta.persistence.criteria.Predicate[0]));
+        }, PageRequest.of(0, Math.max(1, Math.min(limit, 10)), Sort.by("displayOrder").and(Sort.by("name")))).getContent().stream().map(CatalogService::customerItem).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Object> publishedItem(UUID orgId, String id) {
+        UUID uid;
+        try { uid = UUID.fromString(id); } catch (IllegalArgumentException e) { return null; }
+        return items.findByIdAndOrgId(uid, orgId).filter(i -> i.getStatus() == CatalogStatus.PUBLISHED).map(CatalogService::customerItem).orElse(null);
+    }
 }

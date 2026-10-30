@@ -60,6 +60,12 @@ public class AuthService {
     private final Clock clock;
     private final MeterRegistry metrics;
     private final FirebaseTokenVerifier firebase;
+    private TwoStepChallengeRepository twoStep;
+    private static final Duration TWO_STEP_TTL = Duration.ofMinutes(10);
+    private static final Duration TWO_STEP_RESET_WAIT = Duration.ofDays(7);
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setTwoStepRepository(TwoStepChallengeRepository twoStep) { this.twoStep = twoStep; }
 
     public AuthService(UserRepository users, DeviceRepository devices, AuthSessionRepository sessions,
                        OtpChallengeRepository challenges, PhoneNumbers phones, SmsProvider sms, PasswordHasher passwords,
@@ -176,6 +182,29 @@ public class AuthService {
             newAccount = true;
             events.publishEvent(new DomainEvents.AccountStateChanged(user.getId(), "CREATED"));
         }
+        if (user.getState() == UserState.DELETED) throw new IllegalStateException("deleted user still addressable by phone hash");
+        admitSignIn(user, now);
+
+        user.setPhoneE164(phone.e164(), now); // record/backfill the plaintext number (WhatsApp-style identity)
+        users.save(user);
+        return finishSignIn(user, newAccount, info, deviceId, now, method);
+    }
+
+    /**
+     * Sign-in by an already-verified credential other than the phone number (passkeys). Ends exactly like
+     * an OTP sign-in: the same account-state rules, two-step PIN on a new phone, single-device rule and session.
+     */
+    @Transactional
+    public AuthResponse signInVerifiedUser(UUID userId, DeviceInfo info, UUID deviceId, String method) {
+        Instant now = clock.instant();
+        User user = users.findById(userId).filter(u -> u.getState() != UserState.DELETED)
+                .orElseThrow(() -> new ApiException(ErrorCode.VALIDATION_FAILED, "That passkey isn't recognised."));
+        admitSignIn(user, now);
+        return finishSignIn(user, false, info, deviceId, now, method);
+    }
+
+    /** Account-state gate shared by every sign-in path: suspended accounts stay out; signing in cancels a pending deletion. */
+    private void admitSignIn(User user, Instant now) {
         switch (user.getState()) {
             case SUSPENDED -> throw new ApiException(ErrorCode.ACCOUNT_SUSPENDED, "This account is suspended.");
             case DELETION_REQUESTED -> {
@@ -185,12 +214,25 @@ public class AuthService {
                 events.publishEvent(new DomainEvents.AccountStateChanged(user.getId(), "ACTIVE"));
                 audit.success(user.getId(), null, "ACCOUNT_DELETION_CANCELLED", "user", user.getId().toString());
             }
-            case DELETED -> throw new IllegalStateException("deleted user still addressable by phone hash");
             default -> {}
         }
+    }
 
-        user.setPhoneE164(phone.e164(), now); // record/backfill the plaintext number (WhatsApp-style identity)
-        users.save(user);
+    /** Shared tail: two-step PIN on a new phone, else device + single-device rule + session. */
+    private AuthResponse finishSignIn(User user, boolean newAccount, DeviceInfo info, UUID deviceId, Instant now, String method) {
+        // Two-step verification: a new phone needs the account's PIN too (the same, still-signed-in
+        // phone re-verifying its number does not). After a "forgot PIN" wait has passed, the PIN is dropped.
+        if (!newAccount && user.hasTwoStepPin() && twoStep != null && !isActiveDeviceOf(user, deviceId)) {
+            if (user.twoStepResetDue(now)) {
+                user.setTwoStepPin(null, now);
+                users.save(user);
+                audit.success(user.getId(), null, "TWO_STEP_RESET", "user", user.getId().toString());
+            } else {
+                TwoStepChallenge ch = twoStep.save(new TwoStepChallenge(user.getId(), info.name(), info.platform(), info.appVersion(), deviceId, now, now.plus(TWO_STEP_TTL)));
+                audit.record(user.getId(), null, "TWO_STEP_REQUIRED", "user", user.getId().toString(), "PENDING", null);
+                return new AuthResponse(null, null, null, null, null, null, false, new TwoStepRequired(ch.getId(), ch.getExpiresAt(), user.getTwoStepResetAt()));
+            }
+        }
         Device device = resolveDevice(user, info, deviceId, now);
         enforceSingleDevice(user, device, now);
         AuthResponse response = openSession(user, device, now, newAccount);
@@ -221,6 +263,77 @@ public class AuthService {
     }
 
     static boolean isPhone(Platform p) { return p != Platform.WEB; }
+
+    private boolean isActiveDeviceOf(User user, UUID deviceId) {
+        return deviceId != null && devices.findByIdAndUserId(deviceId, user.getId()).filter(Device::isActive).isPresent();
+    }
+
+    // ------------------------------------------------------------- two-step verification
+
+    /** Finish a sign-in with the account's PIN. Wrong PINs count against the challenge (5) and the account. */
+    @Transactional(noRollbackFor = ApiException.class)
+    public AuthResponse verifyTwoStep(TwoStepVerify req, String clientIpHash) {
+        rateLimiter.check("2sv:ip:" + clientIpHash, 30, Duration.ofMinutes(10));
+        Instant now = clock.instant();
+        TwoStepChallenge ch = twoStep.findById(req.challengeId()).orElseThrow(() -> new ApiException(ErrorCode.VALIDATION_FAILED, "Please verify your number again."));
+        rateLimiter.check("2sv:acct:" + ch.getUserId(), 10, Duration.ofHours(1));
+        if (!ch.isUsable(now)) throw new ApiException(ErrorCode.VALIDATION_FAILED, "Please verify your number again.");
+        User user = users.findById(ch.getUserId()).orElseThrow(() -> new ApiException(ErrorCode.VALIDATION_FAILED, "Please verify your number again."));
+        if (user.getState() == UserState.SUSPENDED) throw new ApiException(ErrorCode.ACCOUNT_SUSPENDED, "This account is suspended.");
+        if (user.hasTwoStepPin() && !passwords.matches(req.pin(), user.getTwoStepPinHash())) {
+            ch.recordAttempt();
+            twoStep.save(ch);
+            audit.record(user.getId(), null, "TWO_STEP_FAILED", "user", user.getId().toString(), "DENIED", null);
+            metrics.counter("exiwave.auth.two_step_failed").increment();
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "Incorrect PIN.");
+        }
+        ch.consume(now);
+        twoStep.save(ch);
+        Device device = resolveDevice(user, new DeviceInfo(ch.getDeviceName(), ch.getPlatform(), ch.getAppVersion()), ch.getDeviceId(), now);
+        enforceSingleDevice(user, device, now);
+        AuthResponse response = openSession(user, device, now, false);
+        audit.success(user.getId(), device.getId(), "AUTH_SIGN_IN", "device", device.getId().toString());
+        metrics.counter("exiwave.auth.sign_in", "new", "false", "method", "two-step").increment();
+        return response;
+    }
+
+    /** "Forgot PIN": you can sign in without it after 7 days (WhatsApp). Returns when. */
+    @Transactional
+    public TwoStepForgotResult forgotTwoStep(TwoStepForgot req) {
+        Instant now = clock.instant();
+        TwoStepChallenge ch = twoStep.findById(req.challengeId()).filter(c -> c.isUsable(now))
+                .orElseThrow(() -> new ApiException(ErrorCode.VALIDATION_FAILED, "Please verify your number again."));
+        User user = users.findById(ch.getUserId()).orElseThrow();
+        user.requestTwoStepReset(now.plus(TWO_STEP_RESET_WAIT));
+        users.save(user);
+        audit.success(user.getId(), null, "TWO_STEP_RESET_REQUESTED", "user", user.getId().toString());
+        return new TwoStepForgotResult(user.getTwoStepResetAt());
+    }
+
+    @Transactional
+    public void setTwoStepPin(AuthenticatedUser me, TwoStepSet req) {
+        rateLimiter.check("2sv:set:" + me.userId(), 20, Duration.ofHours(1));
+        User user = users.findById(me.userId()).orElseThrow(() -> ApiException.notFound("User"));
+        user.setTwoStepPin(passwords.hash(req.pin()), clock.instant());
+        users.save(user);
+        audit.success(me.userId(), me.deviceId(), "TWO_STEP_SET", "user", me.userId().toString());
+    }
+
+    @Transactional
+    public void disableTwoStep(AuthenticatedUser me) {
+        User user = users.findById(me.userId()).orElseThrow(() -> ApiException.notFound("User"));
+        user.setTwoStepPin(null, clock.instant());
+        users.save(user);
+        audit.success(me.userId(), me.deviceId(), "TWO_STEP_DISABLED", "user", me.userId().toString());
+    }
+
+    /** The app's periodic "enter your PIN" reminder (helps people remember it). */
+    @Transactional(readOnly = true)
+    public boolean checkTwoStepPin(AuthenticatedUser me, TwoStepCheck req) {
+        rateLimiter.check("2sv:check:" + me.userId(), 20, Duration.ofHours(1));
+        User user = users.findById(me.userId()).orElseThrow(() -> ApiException.notFound("User"));
+        return user.hasTwoStepPin() && passwords.matches(req.pin(), user.getTwoStepPinHash());
+    }
 
     // ------------------------------------------------------------- password registration / login
 
@@ -354,6 +467,67 @@ public class AuthService {
         Device device = devices.save(new Device(user.getId(), info.name(), info.platform(), info.appVersion(), now));
         enforceSingleDevice(user, device, now); // one linked laptop/web at a time
         return openSession(user, device, now, false);
+    }
+
+    private static final String PURPOSE_CHANGE_NUMBER = "CHANGE_NUMBER";
+
+    /**
+     * Change number (WhatsApp): a code goes to the NEW number; once it's verified the account
+     * (chats, groups, contacts' view of you) moves there. The code is bound to this account, so a
+     * code requested by someone else for the same number can't be used.
+     */
+    @Transactional
+    public java.util.Map<String, Object> requestChangeNumber(AuthenticatedUser me, String newNumber, String clientIpHash) {
+        if (newNumber == null || newNumber.isBlank()) throw ApiException.badRequest("Enter your new phone number.");
+        PhoneNumbers.Normalized phone = phones.normalize(newNumber);
+        String phoneHash = phones.hash(phone.e164());
+        User user = users.findById(me.userId()).orElseThrow(() -> ApiException.notFound("User"));
+        if (phoneHash.equals(user.getPhoneHash())) throw ApiException.badRequest("That's already your number.");
+        if (users.findByPhoneHash(phoneHash).filter(u -> u.getState() != UserState.DELETED).isPresent())
+            throw ApiException.conflict("That number already has an ExiWave account. Delete that account first.");
+        var otp = props.auth().otp();
+        rateLimiter.check("chnum:req:user:" + me.userId(), 5, Duration.ofDays(1));
+        rateLimiter.check("otp:req:ip:" + clientIpHash, 20, Duration.ofMinutes(10));
+        Instant now = clock.instant();
+        Optional<OtpChallenge> last = challenges.findFirstByPhoneHashAndPurposeOrderByCreatedAtDesc(phoneHash, PURPOSE_CHANGE_NUMBER);
+        if (last.isPresent() && last.get().getCreatedAt().plus(otp.resendCooldown()).isAfter(now)) {
+            long wait = Duration.between(now, last.get().getCreatedAt().plus(otp.resendCooldown())).getSeconds();
+            throw new ApiException(ErrorCode.TOO_MANY_ATTEMPTS, "Please wait " + Math.max(1, wait) + " seconds before requesting another code.");
+        }
+        var testNumbers = otp.testNumbers();
+        boolean numberAllowed = testNumbers == null || testNumbers.isEmpty() || testNumbers.contains("*") || testNumbers.contains(phone.e164());
+        boolean devCode = otp.devCode() != null && !otp.devCode().isBlank() && numberAllowed;
+        String code = devCode ? otp.devCode() : Hashing.randomDigits(otp.length());
+        challenges.save(new OtpChallenge(phoneHash, hashCode(phoneHash, me.userId() + ":" + code), PURPOSE_CHANGE_NUMBER, now, now.plus(otp.ttl())));
+        boolean delivered = devCode || sms.sendOtp(phone.e164(), code);
+        return java.util.Map.of("codeLength", code.length(), "expiresInSeconds", otp.ttl().getSeconds(),
+                "resendAfterSeconds", otp.resendCooldown().getSeconds(), "delivered", delivered);
+    }
+
+    @Transactional
+    public String verifyChangeNumber(AuthenticatedUser me, String newNumber, String code) {
+        if (newNumber == null || code == null) throw new ApiException(ErrorCode.VALIDATION_FAILED, INVALID_CODE);
+        PhoneNumbers.Normalized phone = phones.normalize(newNumber);
+        String phoneHash = phones.hash(phone.e164());
+        rateLimiter.check("chnum:verify:user:" + me.userId(), 10, Duration.ofMinutes(15));
+        Instant now = clock.instant();
+        OtpChallenge challenge = challenges.findFirstByPhoneHashAndPurposeOrderByCreatedAtDesc(phoneHash, PURPOSE_CHANGE_NUMBER)
+                .orElseThrow(() -> new ApiException(ErrorCode.VALIDATION_FAILED, INVALID_CODE));
+        if (!challenge.isUsable(now, props.auth().otp().maxAttempts())) throw new ApiException(ErrorCode.VALIDATION_FAILED, INVALID_CODE);
+        if (!Hashing.constantTimeEquals(challenge.getCodeHash(), hashCode(phoneHash, me.userId() + ":" + code.trim()))) {
+            challenge.recordAttempt();
+            challenges.save(challenge);
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, INVALID_CODE);
+        }
+        challenge.consume(now);
+        challenges.save(challenge);
+        if (users.findByPhoneHash(phoneHash).filter(u -> u.getState() != UserState.DELETED).isPresent())
+            throw ApiException.conflict("That number already has an ExiWave account.");
+        User user = users.findById(me.userId()).orElseThrow(() -> ApiException.notFound("User"));
+        user.changePhone(phoneHash, phone.region(), phone.e164(), now);
+        users.save(user);
+        audit.success(me.userId(), me.deviceId(), "PHONE_CHANGED", "user", me.userId().toString());
+        return phone.e164();
     }
 
     private String hashCode(String phoneHash, String code) {

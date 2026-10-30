@@ -31,7 +31,8 @@ public class UserService {
     public MeView me(AuthenticatedUser me) {
         User u = require(me.userId());
         return new MeView(u.getId(), u.getDisplayName(), u.getAbout(), u.getPhoneRegion(), u.getPhoneE164(), u.getState().name(),
-                u.getAvatarUpdatedAt(), u.getPhotoVisibility(), u.getCreatedAt(), u.getDeletionRequestedAt());
+                u.getAvatarUpdatedAt(), u.getPhotoVisibility(), u.getCreatedAt(), u.getDeletionRequestedAt(),
+                u.getGroupAddVisibility(), u.getAboutVisibility(), u.hasTwoStepPin(), u.getUsername(), u.getLanguages());
     }
 
     @Transactional
@@ -40,8 +41,23 @@ public class UserService {
         u.updateProfile(req.displayName() == null ? null : req.displayName().trim(), req.about() == null ? null : req.about().trim(),
                 clock.instant());
         if (req.photoVisibility() != null) u.setPhotoVisibility(req.photoVisibility());
+        if (req.groupAddVisibility() != null) u.setGroupAddVisibility(req.groupAddVisibility());
+        if (req.aboutVisibility() != null) u.setAboutVisibility(req.aboutVisibility());
+        if (req.languages() != null) u.setLanguages(normalizeLanguages(req.languages()), clock.instant());
         users.save(u);
         return me(me);
+    }
+
+    /** Lower-cased, de-duplicated (order kept), at most 5 codes of 2–3 letters. Bean validation checks the request too. */
+    static List<String> normalizeLanguages(List<String> raw) {
+        java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
+        for (String c : raw) {
+            String code = c == null ? "" : c.trim().toLowerCase(java.util.Locale.ROOT);
+            if (!code.matches("[a-z]{2,3}")) throw ApiException.badRequest("Use language codes like en, te or hi.");
+            out.add(code);
+        }
+        if (out.size() > 5) throw ApiException.badRequest("Pick up to 5 languages.");
+        return List.copyOf(out);
     }
 
     @Transactional(readOnly = true)
@@ -51,13 +67,20 @@ public class UserService {
         if (u.getState() == UserState.DELETED) throw ApiException.notFound("User");
         // Hide the cache-busting timestamp when the viewer may not see the photo, so the client never fetches it.
         Instant avatarAt = privacy.canSeePhoto(userId, viewerId) ? u.getAvatarUpdatedAt() : null;
-        return new PublicProfile(u.getId(), u.getDisplayName(), u.getAbout(), u.getPhoneE164(), avatarAt);
+        String about = privacy.canSeeAbout(userId, viewerId) ? u.getAbout() : null;
+        return new PublicProfile(u.getId(), u.getDisplayName(), about, u.getPhoneE164(), avatarAt, u.getLanguages());
+    }
+
+    /** The owner's About as {@code viewerId} may see it (null when their About privacy hides it). */
+    @Transactional(readOnly = true)
+    public String visibleAbout(UUID ownerId, UUID viewerId, String about) {
+        return about == null || privacy.canSeeAbout(ownerId, viewerId) ? about : null;
     }
 
     @Transactional(readOnly = true)
     public Map<UUID, PublicProfile> publicProfiles(List<UUID> ids) {
         return users.findAllById(ids).stream().filter(u -> u.getState() != UserState.DELETED).filter(u -> !BotUsers.isBot(u.getId()))
-                .collect(Collectors.toMap(User::getId, u -> new PublicProfile(u.getId(), u.getDisplayName(), u.getAbout(), u.getPhoneE164(), u.getAvatarUpdatedAt())));
+                .collect(Collectors.toMap(User::getId, u -> new PublicProfile(u.getId(), u.getDisplayName(), u.getAbout(), u.getPhoneE164(), u.getAvatarUpdatedAt(), u.getLanguages())));
     }
 
     /** Whether a human account exists and is ACTIVE; computer players ({@link BotUsers}) are never "there". */

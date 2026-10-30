@@ -25,6 +25,7 @@ public class Workflow {
     @Column(name = "webhook_token", length = 64) private String webhookToken;
     @Column(name = "webhook_secret_ct", length = 512) private String webhookSecretCt;
     @Column(name = "owner_id") private UUID ownerId;
+    @Column(name = "business_account_id") private UUID businessAccountId;
     @Column(name = "created_at", nullable = false) private Instant createdAt;
     @Column(name = "updated_at", nullable = false) private Instant updatedAt;
     @Version private long version;
@@ -67,4 +68,6 @@ public class Workflow {
     public Instant getUpdatedAt() { return updatedAt; }
     public Workflow setUpdatedAt(Instant v) { this.updatedAt = v; return this; }
     public long getVersion() { return version; }
+    public UUID getBusinessAccountId() { return businessAccountId; }
+    public Workflow setBusinessAccountId(UUID v) { this.businessAccountId = v; return this; }
 }

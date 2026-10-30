@@ -73,7 +73,7 @@ public class ConnectController {
         for (NodeType t : NodeType.values()) {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("type", t.name()); m.put("kind", t.kind()); m.put("label", t.label()); m.put("description", t.description());
-            m.put("ports", t.ports()); m.put("fields", t.fields()); m.put("output", t.output()); m.put("failure", t.failure()); m.put("sideEffect", t.sideEffect());
+            m.put("ports", t.ports()); m.put("portField", t.portField()); m.put("waitsForInput", t.waitsForInput()); m.put("fields", t.fields()); m.put("output", t.output()); m.put("failure", t.failure()); m.put("sideEffect", t.sideEffect());
             out.add(m);
         }
         return ApiResponse.ok(out);
@@ -106,6 +106,7 @@ public class ConnectController {
     @DeleteMapping("/orgs/{orgId}/workflows/{id}") public ApiResponse<Void> archive(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID id) { workflows.archive(me, orgId, id); return ApiResponse.ok(); }
     @GetMapping("/orgs/{orgId}/workflows/{id}/versions") public ApiResponse<List<VersionView>> versions(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID id) { return ApiResponse.ok(workflows.versions(me, orgId, id)); }
     @GetMapping("/orgs/{orgId}/workflows/{id}/versions/{versionId}") public ApiResponse<VersionDetail> version(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID id, @PathVariable UUID versionId) { return ApiResponse.ok(workflows.version(me, orgId, id, versionId)); }
+    @PostMapping("/orgs/{orgId}/workflows/{id}/versions/{versionId}/rollback") public ApiResponse<WorkflowDetail> rollback(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID id, @PathVariable UUID versionId) { return ApiResponse.ok(workflows.rollback(me, orgId, id, versionId)); }
     @PostMapping("/orgs/{orgId}/workflows/{id}/versions/{versionId}/restore") public ApiResponse<WorkflowDetail> restore(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID id, @PathVariable UUID versionId) { return ApiResponse.ok(workflows.restoreVersion(me, orgId, id, versionId)); }
     @PostMapping("/orgs/{orgId}/workflows/{id}/webhook/reveal") public ApiResponse<WebhookSecret> revealWebhook(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID id) { return ApiResponse.ok(workflows.webhookSecret(me, orgId, id, false)); }
     @PostMapping("/orgs/{orgId}/workflows/{id}/webhook/rotate") public ApiResponse<WebhookSecret> rotateWebhook(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID id) { return ApiResponse.ok(workflows.webhookSecret(me, orgId, id, true)); }

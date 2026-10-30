@@ -160,12 +160,19 @@ exiwave:
       # signs out every other linked device.
       enabled: ${EXIWAVE_SINGLE_DEVICE:true}
   sms:
-    provider: ${EXIWAVE_SMS_PROVIDER:none}     # none | log-metadata | sns
+    provider: ${EXIWAVE_SMS_PROVIDER:none}     # none | log-metadata | sns | msg91
     sender-id: ${EXIWAVE_SMS_SENDER_ID:}       # DLT-registered Sender ID / Header (India), e.g. EXIWVE
     entity-id: ${EXIWAVE_SMS_ENTITY_ID:}       # DLT Principal Entity ID (PEID) — required to deliver to India
     template-id: ${EXIWAVE_SMS_TEMPLATE_ID:}   # DLT Content Template ID for the OTP message — required for India
     # Exact text of the approved DLT content template, with {#var#} where the code goes. Empty = built-in default.
     otp-template: ${EXIWAVE_SMS_OTP_TEMPLATE:}
+    # MSG91 (exiwave.sms.provider=msg91). DLT Sender ID / Entity ID / content template are linked to the
+    # MSG91 template in the MSG91 panel, so only these are needed here. The auth key is a secret.
+    msg91:
+      auth-key: ${EXIWAVE_MSG91_AUTH_KEY:}
+      template-id: ${EXIWAVE_MSG91_TEMPLATE_ID:}   # MSG91 template (flow) id, not the DLT id
+      otp-var: ${EXIWAVE_MSG91_OTP_VAR:otp}         # the template's variable name: ##otp## -> otp
+      url: ${EXIWAVE_MSG91_URL:https://control.msg91.com/api/v5/flow}
   push:
     provider: ${EXIWAVE_PUSH_PROVIDER:none}  # none | expo
     expo:
@@ -216,6 +223,22 @@ exiwave:
       model: ${EXIWAVE_AI_MODEL:}
     timeout: PT8S
     daily-quota-per-user: 500
+    # "Play … on YouTube / Spotify" for Exi. Optional: without them Exi opens the search instead of the exact video/song.
+    youtube-api-key: ${EXIWAVE_YOUTUBE_API_KEY:}             # Google Cloud API key with YouTube Data API v3 enabled
+    spotify-client-id: ${EXIWAVE_SPOTIFY_CLIENT_ID:}          # Spotify developer app (client credentials)
+    spotify-client-secret: ${EXIWAVE_SPOTIFY_CLIENT_SECRET:}
+  # GIF & sticker search (proxied so the key never ships in the apps). Without a key the pickers say "not available".
+  gifs:
+    giphy-api-key: ${EXIWAVE_GIPHY_API_KEY:}
+    rating: pg-13
+  # Passkeys (WebAuthn). rp-id must be the registrable domain the web app runs under; Android also needs
+  # https://<rp-id>/.well-known/assetlinks.json listing the app (delegate_permission/common.get_login_creds).
+  passkeys:
+    rp-id: ${EXIWAVE_PASSKEYS_RP_ID:exiwave.org}
+    rp-name: ExiWave
+    origins: ${EXIWAVE_PASSKEYS_ORIGINS:https://exiwave.org,https://web.exiwave.org,https://www.exiwave.org}
+    # comma-separated "android:apk-key-hash:<base64url SHA-256 of the signing cert>" (one per signing key)
+    android-origins: ${EXIWAVE_PASSKEYS_ANDROID_ORIGINS:}
   connect:
     # base64 32-byte AES key for connector credentials / webhook secrets (Secrets Manager in prod)
     secret-key: ${EXIWAVE_CONNECT_SECRET_KEY:}

@@ -12,6 +12,7 @@ import java.util.UUID;
 
 public interface UserRepository extends JpaRepository<User, UUID> {
     Optional<User> findByPhoneHash(String phoneHash);
+    Optional<User> findByUsername(String username);
 
     @Query("select u from User u where lower(u.email) = lower(:email)")
     Optional<User> findByEmail(String email);

@@ -4,6 +4,7 @@ import com.exiwave.contacts.RelationshipQuery;
 import com.exiwave.identity.UserService;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 
 import java.time.Clock;
@@ -22,9 +23,11 @@ public class CommunicationAuthorizationService {
     private final Clock clock;
     private final Timer timer;
     private final MeterRegistry metrics;
+    private final ObjectProvider<ReplyWindow> replyWindow;
 
     public CommunicationAuthorizationService(PolicyService policies, RelationshipQuery relationships, UserService users,
-                                             Clock clock, MeterRegistry metrics) {
+                                             Clock clock, MeterRegistry metrics, ObjectProvider<ReplyWindow> replyWindow) {
+        this.replyWindow = replyWindow;
         this.policies = policies;
         this.relationships = relationships;
         this.users = users;
@@ -43,6 +46,14 @@ public class CommunicationAuthorizationService {
                         relationships.isBlocked(recipientId, senderId),
                         relationships.isBlocked(senderId, recipientId));
                 Decision d = PolicyEvaluator.evaluate(snap, senderId, rel, channel, clock.instant());
+                if (!d.authorized() && channel == Channel.MESSAGE
+                        && (d.reason() == Decision.Reason.NOT_A_CONTACT || d.reason() == Decision.Reason.UNKNOWN_REJECTED)) {
+                    ReplyWindow w = replyWindow.getIfAvailable();
+                    if (w != null && w.isOpen(senderId, recipientId)) {
+                        d = PolicyEvaluator.evaluate(snap, senderId, new PolicyEvaluator.Relationship(true, rel.recipientBlockedSender(), rel.senderBlockedRecipient()),
+                                channel, clock.instant());
+                    }
+                }
                 metrics.counter("exiwave.policy.decision", "channel", channel.name(), "authorized", String.valueOf(d.authorized()),
                         "reason", d.reason().name()).increment();
                 return d;

@@ -160,9 +160,11 @@ resource "aws_cloudfront_response_headers_policy" "app" {
         "script-src 'self'",
         "style-src 'self' 'unsafe-inline'", # React / React Flow inline style attributes; fonts are self-hosted
         "font-src 'self' data:",
-        "img-src 'self' data: blob:",
-        "media-src 'self' blob:",
-        "connect-src 'self' https://${local.web_api_origin} wss://${local.web_api_origin}",
+        # GIF grid previews (the chosen GIF is re-sent end-to-end encrypted) and live-location map tiles.
+        "img-src 'self' data: blob: https://*.giphy.com https://tile.openstreetmap.org",
+        "media-src 'self' blob: https://*.giphy.com",
+        # LiveKit (calls + screen share from ExiWave Web) and downloading the picked GIF before sending it.
+        "connect-src 'self' https://${local.web_api_origin} wss://${local.web_api_origin} wss://*.livekit.cloud https://*.livekit.cloud https://*.giphy.com",
         "worker-src 'self' blob:",
         "frame-ancestors 'none'",
         "base-uri 'self'",
@@ -174,7 +176,8 @@ resource "aws_cloudfront_response_headers_policy" "app" {
   custom_headers_config {
     items {
       header   = "Permissions-Policy"
-      value    = "camera=(), microphone=(), geolocation=(), payment=()"
+      # Calls need the camera, microphone and screen capture; "Send location" needs geolocation. Our own origin only.
+      value    = "camera=(self), microphone=(self), display-capture=(self), geolocation=(self), payment=()"
       override = true
     }
   }

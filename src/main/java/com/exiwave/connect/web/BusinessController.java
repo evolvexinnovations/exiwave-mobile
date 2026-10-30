@@ -5,6 +5,9 @@ import com.exiwave.common.api.PageResponse;
 import com.exiwave.common.security.AuthenticatedUser;
 import com.exiwave.connect.business.BusinessAccountService;
 import com.exiwave.connect.catalog.CatalogService;
+import com.exiwave.connect.catalog.CatalogSyncService;
+import com.exiwave.connect.catalog.CatalogSyncService.*;
+import com.exiwave.connect.conversation.ConversationSimulator;
 import com.exiwave.connect.domain.ConnectEnums.CatalogItemType;
 import com.exiwave.connect.domain.ConnectEnums.CatalogStatus;
 import com.exiwave.connect.web.ConnectDtos.*;
@@ -25,10 +28,21 @@ import java.util.UUID;
 public class BusinessController {
     private final BusinessAccountService businesses;
     private final CatalogService catalog;
+    private final ConversationSimulator simulator;
+    private final CatalogSyncService sync;
 
-    public BusinessController(BusinessAccountService businesses, CatalogService catalog) {
+    public BusinessController(BusinessAccountService businesses, CatalogService catalog, ConversationSimulator simulator, CatalogSyncService sync) {
+        this.sync = sync;
         this.businesses = businesses;
         this.catalog = catalog;
+        this.simulator = simulator;
+    }
+
+    // ---- conversation simulator (Milestone 2): replays a scripted chat against the workflow draft; read-only
+    @PostMapping("/api/v1/connect/orgs/{orgId}/workflows/{id}/simulate")
+    public ApiResponse<ConversationSimulator.SimulateResult> simulate(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID id,
+                                                                      @Valid @RequestBody ConversationSimulator.SimulateRequest req) {
+        return ApiResponse.ok(simulator.simulate(me, orgId, id, req));
     }
 
     // ---- organization: business accounts
@@ -69,11 +83,33 @@ public class BusinessController {
     public ApiResponse<Void> deleteItem(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID id) { catalog.delete(me, orgId, id); return ApiResponse.ok(null); }
 
     // ---- app users: directory
+    // ---- catalog sources (Milestone 5): import the catalog from the business's own system
+    @GetMapping("/api/v1/connect/orgs/{orgId}/catalog/sources")
+    public ApiResponse<List<SourceView>> sources(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId) { return ApiResponse.ok(sync.list(me, orgId)); }
+
+    @PostMapping("/api/v1/connect/orgs/{orgId}/catalog/sources")
+    public ApiResponse<SourceView> createSource(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @Valid @RequestBody SaveSource req) { return ApiResponse.ok(sync.create(me, orgId, req)); }
+
+    @PutMapping("/api/v1/connect/orgs/{orgId}/catalog/sources/{id}")
+    public ApiResponse<SourceView> updateSource(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID id, @Valid @RequestBody SaveSource req) { return ApiResponse.ok(sync.update(me, orgId, id, req)); }
+
+    @DeleteMapping("/api/v1/connect/orgs/{orgId}/catalog/sources/{id}")
+    public ApiResponse<Void> deleteSource(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID id) { sync.delete(me, orgId, id); return ApiResponse.ok(null); }
+
+    @PostMapping("/api/v1/connect/orgs/{orgId}/catalog/sources/{id}/preview")
+    public ApiResponse<SyncResult> previewSource(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID id) { return ApiResponse.ok(sync.preview(me, orgId, id)); }
+
+    @PostMapping("/api/v1/connect/orgs/{orgId}/catalog/sources/{id}/sync")
+    public ApiResponse<SyncResult> syncSource(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID id) { return ApiResponse.ok(sync.syncNow(me, orgId, id)); }
+
     @GetMapping("/api/v1/businesses")
     public ApiResponse<PageResponse<BusinessDirectoryEntry>> directory(@AuthenticationPrincipal AuthenticatedUser me, @RequestParam(required = false) String q,
                                                                       @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int size) {
         return ApiResponse.ok(businesses.directory(me, q, page, size));
     }
+
+    @GetMapping("/api/v1/businesses/by-user/{userId}")
+    public ApiResponse<BusinessDirectoryEntry> byUser(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID userId) { return ApiResponse.ok(businesses.byUser(me, userId)); }
 
     @GetMapping("/api/v1/businesses/{handle}")
     public ApiResponse<BusinessDirectoryEntry> byHandle(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable String handle) { return ApiResponse.ok(businesses.byHandle(me, handle)); }
