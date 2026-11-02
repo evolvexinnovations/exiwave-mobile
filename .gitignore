@@ -14,3 +14,8 @@ dump.rdb
 
 .env.rds
 .env.local
+
+*.patch
+*.bundle
+enable-gifs-and-deploy.ps1
+_to_delete*
