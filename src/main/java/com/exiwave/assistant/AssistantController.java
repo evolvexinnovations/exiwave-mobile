@@ -14,9 +14,11 @@ import java.util.UUID;
 @Tag(name = "@exi", description = "Everyday assistant: natural-language calling, shopping lists, reminders, media handoff")
 public class AssistantController {
     private final AssistantService assistant;
+    private final AssistantTextService text;
 
-    public AssistantController(AssistantService assistant) {
+    public AssistantController(AssistantService assistant, AssistantTextService text) {
         this.assistant = assistant;
+        this.text = text;
     }
 
     @PostMapping("/ask")
@@ -25,13 +27,18 @@ public class AssistantController {
     }
 
     @PostMapping("/translate")
-    public ApiResponse<AssistantService.TranslateResult> translate(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody AssistantService.TranslateRequest req) {
-        return ApiResponse.ok(assistant.translate(me, req));
+    public ApiResponse<AssistantTextService.TranslateResult> translate(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody AssistantTextService.TranslateRequest req) {
+        return ApiResponse.ok(text.translate(me, req));
     }
 
     @PostMapping("/rewrite")
-    public ApiResponse<AssistantService.RewriteResult> rewrite(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody AssistantService.RewriteRequest req) {
-        return ApiResponse.ok(assistant.rewrite(me, req));
+    public ApiResponse<AssistantTextService.RewriteResult> rewrite(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody AssistantTextService.RewriteRequest req) {
+        return ApiResponse.ok(text.rewrite(me, req));
+    }
+
+    @PostMapping("/summarize")
+    public ApiResponse<AssistantTextService.SummarizeResult> summarize(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody AssistantTextService.SummarizeRequest req) {
+        return ApiResponse.ok(text.summarize(me, req));
     }
 
     /** Exi health (any signed-in user; no secrets). {@code diagnostics} is for developer screens only — never surface the model name as Exi's identity. */

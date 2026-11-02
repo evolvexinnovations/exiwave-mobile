@@ -93,6 +93,7 @@ public class MessagingService implements AccountDataEraser {
         if (SYSTEM_CONTENT_TYPES.contains(req.contentType())) throw ApiException.badRequest("Reserved content type.");
         Optional<MessageEnvelope> existing = envelopes.findBySenderIdAndClientMessageId(me.userId(), req.clientMessageId());
         if (existing.isPresent()) return duplicate(existing.get());
+        if (me.userId().equals(req.recipientUserId())) return sendToSelf(me, req);
 
         Decision decision = authz.authorize(me.userId(), req.recipientUserId(), Channel.MESSAGE);
         if (!decision.authorized()) {
@@ -113,6 +114,29 @@ public class MessagingService implements AccountDataEraser {
         int[] counts = fanOut(env, targets, perDevice, now, expiresAt, Map.of(req.recipientUserId(), decision.notifyAllowed()), "message.new");
         metrics.counter("exiwave.messaging.accepted", "type", "direct").increment();
         return new SendResult(env.getId(), env.getClientMessageId(), env.getSequence(), now, expiresAt, counts[0], counts[1], false);
+    }
+
+    /**
+     * "Message yourself": recipient == sender. No contact/privacy/blocking policy applies to yourself; the
+     * envelope goes to the sender's OTHER active devices only (never back to the sending device), with no push.
+     */
+    private SendResult sendToSelf(AuthenticatedUser me, SendDirectRequest req) {
+        byte[] shared = decode(req.ciphertext());
+        Map<UUID, byte[]> perDevice = decodeMap(req.deviceCiphertexts());
+        Instant now = clock.instant();
+        Instant expiresAt = now.plus(ttl(req.ttlSeconds()));
+        MessageEnvelope env = envelopes.save(new MessageEnvelope(me.userId(), me.deviceId(), req.clientMessageId(), DIRECT,
+                me.userId(), null, req.contentType(), req.header(), shared, envelopes.nextSequence(), now, expiresAt));
+        List<Device> targets = otherDevices(me);
+        int[] counts = fanOut(env, targets, perDevice, now, expiresAt, Map.of(), "message.new");
+        metrics.counter("exiwave.messaging.accepted", "type", "self").increment();
+        return new SendResult(env.getId(), env.getClientMessageId(), env.getSequence(), now, expiresAt, counts[0], counts[1], false);
+    }
+
+    /** The caller's active devices except the one making the request. */
+    private List<Device> otherDevices(AuthenticatedUser me) {
+        return devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(me.userId()).stream()
+                .filter(d -> !d.getId().equals(me.deviceId())).toList();
     }
 
     @Transactional

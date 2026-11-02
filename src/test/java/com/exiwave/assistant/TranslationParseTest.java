@@ -10,21 +10,21 @@ class TranslationParseTest {
 
     @Test
     void json_withDetectedLanguage() {
-        var r = AssistantService.parseTranslation("{\"sourceLang\":\"TE\",\"text\":\"Hello\"}", mapper);
+        var r = AssistantTextService.parseTranslation("{\"sourceLang\":\"TE\",\"text\":\"Hello\"}", mapper);
         assertThat(r.text()).isEqualTo("Hello");
         assertThat(r.sourceLang()).isEqualTo("te");
     }
 
     @Test
     void codeFenceAndBadLanguage() {
-        var r = AssistantService.parseTranslation("```json\n{\"sourceLang\":\"??\",\"text\":\"Namaste\"}\n```", mapper);
+        var r = AssistantTextService.parseTranslation("```json\n{\"sourceLang\":\"??\",\"text\":\"Namaste\"}\n```", mapper);
         assertThat(r.text()).isEqualTo("Namaste");
         assertThat(r.sourceLang()).isNull();
     }
 
     @Test
     void plainTextFallsBackToWholeAnswer() {
-        var r = AssistantService.parseTranslation("\"Good morning\"", mapper);
+        var r = AssistantTextService.parseTranslation("\"Good morning\"", mapper);
         assertThat(r.text()).isEqualTo("Good morning");
         assertThat(r.sourceLang()).isNull();
     }

@@ -90,6 +90,7 @@ public class ExpoPushProvider implements PushProvider {
             case "call.group" -> "Incoming group call";
             case "call.missed" -> "Missed call";
             case "group.event" -> "Group update";
+            case "group.voicechat.started" -> "Voice chat started";
             case "group.added" -> data.getOrDefault("groupName", "").isBlank() ? "Added to a group" : "Added to " + data.get("groupName");
             case "circle.added" -> "Added to a circle";
             case "status.new" -> "New status";
@@ -122,6 +123,7 @@ public class ExpoPushProvider implements PushProvider {
             case "circle.verification" -> "There's an update on your community's verification.";
             case "verification.queue" -> "A community verification request needs review.";
             case "channel.post" -> "New update from a channel you follow.";
+            case "group.voicechat.started" -> "A voice chat started in your group. Tap to join.";
             default -> "Open ExiWave to see what's new.";
         };
     }

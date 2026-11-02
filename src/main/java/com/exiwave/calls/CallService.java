@@ -336,9 +336,22 @@ public class CallService implements AccountDataEraser {
 
     /** Mint a LiveKit access token scoped to one room. Used for 1:1 calls and group calls alike. */
     public LiveKitAccess mintLiveKit(String room, String identity) {
+        // Explicit so screen sharing (video + its audio) keeps working even if the server defaults ever narrow.
+        return mintLiveKit(room, identity, ALL_SOURCES);
+    }
+
+    static final List<String> ALL_SOURCES = List.of("camera", "microphone", "screen_share", "screen_share_audio");
+    /** Drop-in voice chats: the participant may publish their microphone only (no camera, no screen). */
+    public static final List<String> AUDIO_ONLY = List.of("microphone");
+
+    /** Mint a LiveKit access token scoped to one room that may publish only the given track sources. */
+    public LiveKitAccess mintLiveKit(String room, String identity, List<String> publishSources) {
         if (!livekitEnabled()) throw new ApiException(ErrorCode.VALIDATION_FAILED, "Calls are not available right now.");
-        var lk = props.calls().livekit();
-        Instant now = clock.instant();
+        return buildLiveKitAccess(props.calls().livekit(), clock.instant(), room, identity, publishSources);
+    }
+
+    /** Pure token construction (package-private for tests). */
+    static LiveKitAccess buildLiveKitAccess(ExiWaveProperties.Calls.LiveKit lk, Instant now, String room, String identity, List<String> publishSources) {
         Instant exp = now.plus(lk.tokenTtl() == null ? Duration.ofHours(2) : lk.tokenTtl());
         Map<String, Object> grant = new LinkedHashMap<>();
         grant.put("roomJoin", true);
@@ -346,8 +359,7 @@ public class CallService implements AccountDataEraser {
         grant.put("canPublish", true);
         grant.put("canSubscribe", true);
         grant.put("canPublishData", true);
-        // Explicit so screen sharing (video + its audio) keeps working even if the server defaults ever narrow.
-        grant.put("canPublishSources", List.of("camera", "microphone", "screen_share", "screen_share_audio"));
+        grant.put("canPublishSources", List.copyOf(publishSources));
         String token = io.jsonwebtoken.Jwts.builder()
                 .issuer(lk.apiKey())
                 .subject(identity)
