@@ -1,0 +1,2198 @@
+diff --git a/pom.xml b/pom.xml
+index d14f8f8..92669b5 100644
+--- a/pom.xml
++++ b/pom.xml
+@@ -137,6 +137,13 @@
+       <scope>runtime</scope>
+     </dependency>
+ 
++    <!-- Passkeys (WebAuthn): attestation/assertion verification. 0.28.x matches Boot 3.4's Jackson 2.18 line. -->
++    <dependency>
++      <groupId>com.webauthn4j</groupId>
++      <artifactId>webauthn4j-core</artifactId>
++      <version>0.28.6.RELEASE</version>
++    </dependency>
++
+     <!-- Phone number validation (E.164) -->
+     <dependency>
+       <groupId>com.googlecode.libphonenumber</groupId>
+diff --git a/src/main/java/com/exiwave/assistant/AssistantController.java b/src/main/java/com/exiwave/assistant/AssistantController.java
+index b2421a4..cfa6e38 100644
+--- a/src/main/java/com/exiwave/assistant/AssistantController.java
++++ b/src/main/java/com/exiwave/assistant/AssistantController.java
+@@ -29,6 +29,11 @@ public class AssistantController {
+         return ApiResponse.ok(assistant.translate(me, req));
+     }
+ 
++    @PostMapping("/rewrite")
++    public ApiResponse<AssistantService.RewriteResult> rewrite(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody AssistantService.RewriteRequest req) {
++        return ApiResponse.ok(assistant.rewrite(me, req));
++    }
++
+     /** Exi health (any signed-in user; no secrets). {@code diagnostics} is for developer screens only — never surface the model name as Exi's identity. */
+     @GetMapping("/status")
+     public ApiResponse<AssistantService.StatusView> status() {
+diff --git a/src/main/java/com/exiwave/assistant/AssistantService.java b/src/main/java/com/exiwave/assistant/AssistantService.java
+index 196ab5a..4dcc689 100644
+--- a/src/main/java/com/exiwave/assistant/AssistantService.java
++++ b/src/main/java/com/exiwave/assistant/AssistantService.java
+@@ -98,10 +98,26 @@ public class AssistantService implements AccountDataEraser {
+     }
+     public enum Status { DONE, NEEDS_CONFIRMATION, NEEDS_CLARIFICATION, NEEDS_CAPABILITY, UNSUPPORTED, FAILED }
+ 
+-    /** Live-caption translation during calls: short utterances, target = the listener's app language. */
+-    public record TranslateRequest(@NotBlank @Size(max = 600) String text, @NotBlank @Size(max = 8) String to, @Size(max = 8) String from) {}
+-    /** {@code translated=false} means the translation service was unavailable and {@code text} is the original. */
+-    public record TranslateResult(String text, String to, boolean translated) {}
++    /**
++     * Translate one message the user tapped "Translate" on (the phone decrypts it and sends only that text).
++     * {@code targetLang} is a BCP-47 tag; {@code to}/{@code from} are older aliases still accepted.
++     */
++    public record TranslateRequest(@NotBlank @Size(max = 4000) String text, @Size(max = 35) String targetLang,
++                                   @Size(max = 35) String to, @Size(max = 35) String from) {
++        String target() { return targetLang != null && !targetLang.isBlank() ? targetLang.trim() : to == null ? null : to.trim(); }
++    }
++    /** {@code sourceLang}: the detected language of the original (null when unknown). */
++    public record TranslateResult(String text, String sourceLang) {}
++
++    /** "Writing help": rewrite a draft the user typed, in one of a few styles. */
++    public record RewriteRequest(@NotBlank @Size(max = 4000) String text,
++                                 @jakarta.validation.constraints.NotNull @jakarta.validation.constraints.Pattern(regexp = "polish|friendly|formal|shorter|fix",
++                                         message = "style must be polish, friendly, formal, shorter or fix") String style) {}
++    public record RewriteResult(String text) {}
++
++    static final String TRANSLATE_UNAVAILABLE = "Translation isn't available right now.";
++    static final String REWRITE_UNAVAILABLE = "Writing help isn't available right now.";
++    private static final java.util.regex.Pattern LANG_TAG = java.util.regex.Pattern.compile("[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}");
+ 
+     private static final Map<String, String> LANG_NAMES = Map.of("en", "English", "te", "Telugu", "ta", "Tamil", "hi", "Hindi",
+             "kn", "Kannada", "ml", "Malayalam", "mr", "Marathi", "bn", "Bengali", "gu", "Gujarati", "pa", "Punjabi");
+@@ -109,11 +125,72 @@ public class AssistantService implements AccountDataEraser {
+     /** Language codes the translator is prompted for by name (others are passed through as given). */
+     public static java.util.Set<String> translatableLanguages() { return LANG_NAMES.keySet(); }
+ 
+-    @Transactional(readOnly = true)
++    /** Message translation. The text is sent to the provider for this one request and never logged or stored. */
+     public TranslateResult translate(AuthenticatedUser me, TranslateRequest req) {
+-        rateLimiter.check("exi:tr:" + me.userId(), 240, Duration.ofMinutes(1)); // captions fire every few seconds
+-        Optional<String> out = translateText(req.text(), req.to(), req.from());
+-        return new TranslateResult(out.orElse(req.text()), req.to(), out.isPresent());
++        String target = req.target();
++        if (target == null || !LANG_TAG.matcher(target).matches()) throw ApiException.badRequest("Choose a language to translate into.");
++        if (!answerer.enabled()) throw ApiException.invalidState(TRANSLATE_UNAVAILABLE);
++        rateLimiter.check("exi:msgtr:" + me.userId(), 60, Duration.ofHours(1));
++        String to = LANG_NAMES.getOrDefault(target.toLowerCase(Locale.ROOT), target);
++        String system = "You translate chat messages. Translate the user's message into " + to + " (language tag " + target + ")."
++                + " Keep names, numbers, emoji, links and line breaks as they are, and keep the tone."
++                + " Respond ONLY with a JSON object: {\"sourceLang\":\"<BCP-47 tag of the original language>\",\"text\":\"<the translation>\"}."
++                + " If the message is already in " + to + ", return it unchanged.";
++        String content = completeOnce(system, req.text()).orElseThrow(() -> ApiException.invalidState(TRANSLATE_UNAVAILABLE));
++        metrics.counter("exiwave.assistant.translate").increment();
++        return parseTranslation(content, mapper);
++    }
++
++    /** Writing help: polish / friendly / formal / shorter / fix spelling and grammar. Same privacy as translation. */
++    public RewriteResult rewrite(AuthenticatedUser me, RewriteRequest req) {
++        if (!answerer.enabled()) throw ApiException.invalidState(REWRITE_UNAVAILABLE);
++        rateLimiter.check("exi:rewrite:" + me.userId(), 30, Duration.ofHours(1));
++        String how = switch (req.style()) {
++            case "friendly" -> "Make it warmer and more friendly";
++            case "formal" -> "Make it more formal and professional";
++            case "shorter" -> "Make it shorter and more concise, keeping the meaning";
++            case "fix" -> "Fix only spelling, grammar and punctuation; change nothing else";
++            default -> "Polish it so it reads clearly and naturally";
++        };
++        String system = "You help people write chat messages. " + how + ". Keep the same language as the message, the same meaning,"
++                + " names, numbers, emoji and links. Respond with ONLY the rewritten message: no quotes, no explanation, no options.";
++        String out = completeOnce(system, req.text()).map(AssistantService::stripQuotes).filter(s -> !s.isBlank())
++                .orElseThrow(() -> ApiException.invalidState(REWRITE_UNAVAILABLE));
++        metrics.counter("exiwave.assistant.rewrite", "style", req.style()).increment();
++        return new RewriteResult(out);
++    }
++
++    /** One plain chat-completions round (no tools, no Exi persona). Empty when the provider is unavailable. */
++    private Optional<String> completeOnce(String system, String text) {
++        try {
++            List<Map<String, Object>> messages = List.of(Map.of("role", "system", "content", system), Map.of("role", "user", "content", text));
++            return answerer.complete(messages, List.of()).map(AssistantAnswerer.Reply::content).map(String::trim).filter(s -> !s.isEmpty());
++        } catch (RuntimeException e) {
++            log.warn("assistant text request failed: {}", e.getClass().getSimpleName());
++            return Optional.empty();
++        }
++    }
++
++    /** Tolerates code fences and plain-text answers (then the whole answer is the translation). Package-private for tests. */
++    static TranslateResult parseTranslation(String content, ObjectMapper mapper) {
++        String c = content.trim();
++        if (c.startsWith("```")) c = c.replaceFirst("^```(?:json)?\\s*", "").replaceFirst("\\s*```$", "").trim();
++        try {
++            var node = mapper.readTree(c);
++            if (node != null && node.isObject() && node.path("text").isTextual()) {
++                String src = node.path("sourceLang").asText("").trim();
++                return new TranslateResult(node.path("text").asText(), LANG_TAG.matcher(src).matches() ? src.toLowerCase(Locale.ROOT) : null);
++            }
++        } catch (Exception ignored) {
++            // not JSON: fall through
++        }
++        return new TranslateResult(stripQuotes(c), null);
++    }
++
++    private static String stripQuotes(String s) {
++        String t = s.trim();
++        if (t.length() >= 2 && ((t.startsWith("\"") && t.endsWith("\"")) || (t.startsWith("“") && t.endsWith("”")))) t = t.substring(1, t.length() - 1).trim();
++        return t;
+     }
+ 
+     /** One spoken sentence → target language. Empty when the model is unavailable. The text is never logged or stored. */
+diff --git a/src/main/java/com/exiwave/calls/CallService.java b/src/main/java/com/exiwave/calls/CallService.java
+index f0cc177..4ce4ac6 100644
+--- a/src/main/java/com/exiwave/calls/CallService.java
++++ b/src/main/java/com/exiwave/calls/CallService.java
+@@ -346,6 +346,8 @@ public class CallService implements AccountDataEraser {
+         grant.put("canPublish", true);
+         grant.put("canSubscribe", true);
+         grant.put("canPublishData", true);
++        // Explicit so screen sharing (video + its audio) keeps working even if the server defaults ever narrow.
++        grant.put("canPublishSources", List.of("camera", "microphone", "screen_share", "screen_share_audio"));
+         String token = io.jsonwebtoken.Jwts.builder()
+                 .issuer(lk.apiKey())
+                 .subject(identity)
+diff --git a/src/main/java/com/exiwave/circles/Circle.java b/src/main/java/com/exiwave/circles/Circle.java
+index eb0089c..b321b4e 100644
+--- a/src/main/java/com/exiwave/circles/Circle.java
++++ b/src/main/java/com/exiwave/circles/Circle.java
+@@ -45,6 +45,9 @@ public class Circle {
+     private boolean verificationReviewNeeded;
+     @Column(name = "expiry_notified_at")
+     private Instant expiryNotifiedAt;
++    /** The community's announcement group (only admins post; members mirror the community). Null for old communities until created. */
++    @Column(name = "announcement_group_id")
++    private UUID announcementGroupId;
+     @Version
+     private long version;
+ 
+@@ -69,6 +72,8 @@ public class Circle {
+     public Instant getUpdatedAt() { return updatedAt; }
+     public long getVersion() { return version; }
+     public boolean isDeleted() { return deletedAt != null; }
++    public UUID getAnnouncementGroupId() { return announcementGroupId; }
++    public void setAnnouncementGroupId(UUID groupId) { this.announcementGroupId = groupId; }
+ 
+     public String getSector() { return sector; }
+     public String getVerificationStatus() { return verificationStatus; }
+diff --git a/src/main/java/com/exiwave/circles/CircleController.java b/src/main/java/com/exiwave/circles/CircleController.java
+index 6a0075f..176148e 100644
+--- a/src/main/java/com/exiwave/circles/CircleController.java
++++ b/src/main/java/com/exiwave/circles/CircleController.java
+@@ -48,6 +48,10 @@ public class CircleController {
+     @DeleteMapping("/{circleId}")
+     public ApiResponse<Void> delete(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID circleId) { circles.delete(me, circleId); return ApiResponse.ok(); }
+ 
++    /** The community's announcement group (created if missing). Community admins only. */
++    @PostMapping("/{circleId}/announcements")
++    public ApiResponse<Map<String, UUID>> announcements(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID circleId) { return ApiResponse.ok(circles.ensureAnnouncements(me, circleId)); }
++
+     @GetMapping("/{circleId}/members")
+     public ApiResponse<List<MemberView>> members(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID circleId) { return ApiResponse.ok(circles.listMembers(me, circleId)); }
+ 
+diff --git a/src/main/java/com/exiwave/circles/CircleDtos.java b/src/main/java/com/exiwave/circles/CircleDtos.java
+index 03e7194..3c2fbc1 100644
+--- a/src/main/java/com/exiwave/circles/CircleDtos.java
++++ b/src/main/java/com/exiwave/circles/CircleDtos.java
+@@ -26,7 +26,8 @@ public final class CircleDtos {
+     }
+     public record CircleView(UUID id, String name, String kind, String description, UUID createdBy, long memberCount,
+                              CircleMember.Role myRole, String myState, Instant createdAt, Instant updatedAt,
+-                             String sector, com.exiwave.circles.verification.VerificationDtos.BadgeView verification) {}
++                             String sector, com.exiwave.circles.verification.VerificationDtos.BadgeView verification,
++                             UUID announcementGroupId) {}
+     public record MemberView(UUID userId, String displayName, CircleMember.Role role, String state, Instant joinedAt) {}
+     public record InviteMembers(@NotEmpty @Size(max = 100) List<UUID> userIds) {}
+     public record CreateItem(@NotNull @Pattern(regexp = "UPDATE|TASK|EVENT") String type, @NotBlank @Size(max = 200) String title,
+diff --git a/src/main/java/com/exiwave/circles/CircleService.java b/src/main/java/com/exiwave/circles/CircleService.java
+index fb24863..8f37c02 100644
+--- a/src/main/java/com/exiwave/circles/CircleService.java
++++ b/src/main/java/com/exiwave/circles/CircleService.java
+@@ -9,6 +9,8 @@ import com.exiwave.common.lifecycle.AccountDataEraser;
+ import com.exiwave.common.lifecycle.AccountDataExporter;
+ import com.exiwave.common.ratelimit.RateLimiter;
+ import com.exiwave.common.security.AuthenticatedUser;
++import com.exiwave.groups.GroupMember;
++import com.exiwave.groups.GroupService;
+ import com.exiwave.identity.DeviceRepository;
+ import com.exiwave.identity.UserService;
+ import com.exiwave.identity.dto.UserDtos;
+@@ -44,6 +46,11 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
+     private final ApplicationEventPublisher events;
+     private final Clock clock;
+     private final com.exiwave.circles.verification.CommunityVerificationService verification;
++    private GroupService groups;
++
++    /** Setter-injected: announcement groups are optional collaborators (unit tests build the service without them). */
++    @org.springframework.beans.factory.annotation.Autowired(required = false)
++    void setGroupService(GroupService groups) { this.groups = groups; }
+ 
+     public CircleService(CircleRepositories.Circles circles, CircleRepositories.Members members, CircleRepositories.Items items,
+                          UserService users, DeviceRepository devices, CommunicationAuthorizationService authz, RateLimiter rateLimiter,
+@@ -70,6 +77,10 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
+         if (req.sector() != null) c.setSector(req.sector(), now);   // classification only: verification stays UNVERIFIED
+         c = circles.save(c);
+         members.save(new CircleMember(c.getId(), me.userId(), CircleMember.Role.OWNER, "ACTIVE", now));
++        if (groups != null) {
++            c.setAnnouncementGroupId(groups.createAnnouncementGroup(c.getId(), c.getName(), me.userId()));
++            c = circles.save(c);
++        }
+         audit.success(me.userId(), me.deviceId(), "CIRCLE_CREATED", "circle", c.getId().toString());
+         return view(c, me.userId());
+     }
+@@ -117,6 +128,7 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
+         Circle c = active(circleId);
+         if (requireActive(circleId, me.userId()).getRole() != CircleMember.Role.OWNER) throw ApiException.forbidden("Only the owner can delete the circle.");
+         notifyMembers(circleId, "circle.deleted", me.userId());
++        if (groups != null && c.getAnnouncementGroupId() != null) groups.deleteAnnouncementGroup(c.getAnnouncementGroupId(), me.userId());
+         c.delete(clock.instant());
+         circles.save(c);
+         members.deleteAll(members.findByCircleIdAndState(circleId, "ACTIVE"));
+@@ -153,6 +165,7 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
+             CircleMember m = existing.orElseGet(() -> new CircleMember(circleId, userId, CircleMember.Role.MEMBER, "ACTIVE", now));
+             m.setState("ACTIVE", now);
+             members.save(m);
++            syncAnnouncements(circleId, m, me.userId());
+             sent++;
+             events.publishEvent(new DomainEvents.PushRequested(userId, null, "circle.added", "cadd:" + circleId + ":" + userId,
+                     Map.of("circleId", circleId.toString(), "inviterId", me.userId().toString()), false, false));
+@@ -169,6 +182,7 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
+         if (accept) {
+             m.setState("ACTIVE", clock.instant());
+             members.save(m);
++            syncAnnouncements(circleId, m, me.userId());
+             notifyMembers(circleId, "circle.member-joined", me.userId());
+         } else {
+             members.delete(m);
+@@ -187,8 +201,10 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
+                     .thenComparing(CircleMember::getJoinedAt)).findFirst().orElseThrow();
+             next.setRole(CircleMember.Role.OWNER);
+             members.save(next);
++            syncAnnouncements(circleId, next, me.userId());
+         }
+         members.delete(m);
++        unsyncAnnouncements(circleId, me.userId(), me.userId());
+         notifyMembers(circleId, "circle.member-left", me.userId());
+     }
+ 
+@@ -201,6 +217,7 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
+         if (target.getRole() == CircleMember.Role.MODERATOR && actor.getRole() != CircleMember.Role.OWNER) throw ApiException.forbidden("Only the owner can remove a moderator.");
+         target.setState("REMOVED", clock.instant());
+         members.save(target);
++        unsyncAnnouncements(circleId, userId, me.userId());
+         audit.success(me.userId(), me.deviceId(), "CIRCLE_MEMBER_REMOVED", "circle", circleId + ":" + userId);
+     }
+ 
+@@ -217,6 +234,46 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
+         }
+         target.setRole(role);
+         members.save(target);
++        // New owner first, so the group is never left without one.
++        syncAnnouncements(circleId, target, me.userId());
++        if (role == CircleMember.Role.OWNER) syncAnnouncements(circleId, requireActive(circleId, me.userId()), me.userId());
++    }
++
++    // ------------------------------------------------------------------ announcements
++
++    /**
++     * The community's announcement group (WhatsApp Communities): created on demand for communities made
++     * before announcements existed, then filled with every active member. Community admins only.
++     */
++    @Transactional
++    public Map<String, UUID> ensureAnnouncements(AuthenticatedUser me, UUID circleId) {
++        Circle c = active(circleId);
++        requireModerator(circleId, me.userId());
++        if (groups == null) throw ApiException.invalidState("Announcements aren't available right now.");
++        if (c.getAnnouncementGroupId() == null) {
++            UUID owner = members.findByCircleIdAndState(circleId, "ACTIVE").stream().filter(x -> x.getRole() == CircleMember.Role.OWNER)
++                    .map(CircleMember::getUserId).findFirst().orElse(me.userId());
++            c.setAnnouncementGroupId(groups.createAnnouncementGroup(circleId, c.getName(), owner));
++            circles.save(c);
++            for (CircleMember m : members.findByCircleIdAndState(circleId, "ACTIVE")) {
++                if (!m.getUserId().equals(owner)) syncAnnouncements(circleId, m, me.userId());
++            }
++            audit.success(me.userId(), me.deviceId(), "CIRCLE_ANNOUNCEMENTS_CREATED", "circle", circleId.toString());
++        }
++        return Map.of("groupId", c.getAnnouncementGroupId());
++    }
++
++    /** Community admins (owner, moderators) are announcement-group admins; everyone else is a member. */
++    private void syncAnnouncements(UUID circleId, CircleMember m, UUID actor) {
++        if (groups == null || !m.isActive()) return;
++        circles.findById(circleId).map(Circle::getAnnouncementGroupId).ifPresent(gid -> groups.syncCommunityMember(gid, m.getUserId(),
++                switch (m.getRole()) { case OWNER -> GroupMember.Role.OWNER; case MODERATOR -> GroupMember.Role.ADMIN; case MEMBER -> GroupMember.Role.MEMBER; },
++                actor));
++    }
++
++    private void unsyncAnnouncements(UUID circleId, UUID userId, UUID actor) {
++        if (groups == null) return;
++        circles.findById(circleId).map(Circle::getAnnouncementGroupId).ifPresent(gid -> groups.syncCommunityMember(gid, userId, null, actor));
+     }
+ 
+     // ------------------------------------------------------------------ items
+@@ -297,7 +354,7 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
+         return new CircleView(c.getId(), c.getName(), c.getKind(), c.getDescription(), c.getCreatedBy(),
+                 members.countByCircleIdAndState(c.getId(), "ACTIVE"), m.map(CircleMember::getRole).orElse(null),
+                 m.map(CircleMember::getState).orElse(null), c.getCreatedAt(), c.getUpdatedAt(),
+-                c.getSector(), com.exiwave.circles.verification.VerificationDtos.BadgeView.of(c, clock.instant()));
++                c.getSector(), com.exiwave.circles.verification.VerificationDtos.BadgeView.of(c, clock.instant()), c.getAnnouncementGroupId());
+     }
+ 
+     private static ItemView item(CircleItem i) {
+diff --git a/src/main/java/com/exiwave/common/security/SecurityConfig.java b/src/main/java/com/exiwave/common/security/SecurityConfig.java
+index 97dc09d..71667a7 100644
+--- a/src/main/java/com/exiwave/common/security/SecurityConfig.java
++++ b/src/main/java/com/exiwave/common/security/SecurityConfig.java
+@@ -55,7 +55,8 @@ public class SecurityConfig {
+                 .requestMatchers("/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
+                 .requestMatchers(HttpMethod.POST, "/api/v1/auth/register", "/api/v1/auth/password/login",
+                         "/api/v1/auth/otp/request", "/api/v1/auth/otp/verify", "/api/v1/auth/firebase/verify",
+-                        "/api/v1/auth/refresh", "/api/v1/auth/logout", "/api/v1/auth/two-step/verify", "/api/v1/auth/two-step/forgot").permitAll()
++                        "/api/v1/auth/refresh", "/api/v1/auth/logout", "/api/v1/auth/two-step/verify", "/api/v1/auth/two-step/forgot",
++                        "/api/v1/auth/passkeys/login/options", "/api/v1/auth/passkeys/login").permitAll()
+                 .requestMatchers(HttpMethod.POST, "/api/v1/link/start", "/api/v1/link/claim").permitAll()
+                 .requestMatchers("/api/v1/public/**").permitAll()
+                 .requestMatchers("/ws/**").permitAll()   // authenticated at STOMP CONNECT (see realtime)
+diff --git a/src/main/java/com/exiwave/contacts/ContactService.java b/src/main/java/com/exiwave/contacts/ContactService.java
+index 57d7b28..a61e0bf 100644
+--- a/src/main/java/com/exiwave/contacts/ContactService.java
++++ b/src/main/java/com/exiwave/contacts/ContactService.java
+@@ -106,7 +106,7 @@ public class ContactService implements RelationshipQuery, AccountDataEraser, Acc
+         return PageResponse.from(p, c -> {
+             UserDtos.PublicProfile prof = profiles.get(c.getContactUserId());
+             return new ContactView(c.getContactUserId(), prof == null ? "" : prof.displayName(), prof == null ? "" : userService.visibleAbout(c.getContactUserId(), me.userId(), prof.about()),
+-                    c.getAlias(), c.getCreatedAt(), blocked.contains(c.getContactUserId()));
++                    c.getAlias(), c.getCreatedAt(), blocked.contains(c.getContactUserId()), prof == null ? List.of() : prof.languages());
+         });
+     }
+ 
+@@ -203,6 +203,6 @@ public class ContactService implements RelationshipQuery, AccountDataEraser, Acc
+     }
+ 
+     private static ContactView view(Contact c, UserDtos.PublicProfile p) {
+-        return new ContactView(c.getContactUserId(), p.displayName(), p.about(), c.getAlias(), c.getCreatedAt(), false);
++        return new ContactView(c.getContactUserId(), p.displayName(), p.about(), c.getAlias(), c.getCreatedAt(), false, p.languages());
+     }
+ }
+diff --git a/src/main/java/com/exiwave/contacts/dto/ContactDtos.java b/src/main/java/com/exiwave/contacts/dto/ContactDtos.java
+index 1d12e7b..75aa157 100644
+--- a/src/main/java/com/exiwave/contacts/dto/ContactDtos.java
++++ b/src/main/java/com/exiwave/contacts/dto/ContactDtos.java
+@@ -24,7 +24,7 @@ public final class ContactDtos {
+ 
+     public record AddContactRequest(@NotNull UUID userId, @Size(max = 80) String alias) {}
+ 
+-    public record ContactView(UUID userId, String displayName, String about, String alias, Instant addedAt, boolean blocked) {}
++    public record ContactView(UUID userId, String displayName, String about, String alias, Instant addedAt, boolean blocked, List<String> languages) {}
+ 
+     public record BlockView(UUID userId, String displayName, Instant blockedAt) {}
+ }
+diff --git a/src/main/java/com/exiwave/gifs/GifController.java b/src/main/java/com/exiwave/gifs/GifController.java
+new file mode 100644
+index 0000000..d424e65
+--- /dev/null
++++ b/src/main/java/com/exiwave/gifs/GifController.java
+@@ -0,0 +1,38 @@
++package com.exiwave.gifs;
++
++import com.exiwave.common.api.ApiResponse;
++import com.exiwave.common.security.AuthenticatedUser;
++import io.swagger.v3.oas.annotations.tags.Tag;
++import org.springframework.security.core.annotation.AuthenticationPrincipal;
++import org.springframework.web.bind.annotation.*;
++
++@RestController
++@RequestMapping("/api/v1/gifs")
++@Tag(name = "GIFs", description = "GIF and sticker search (proxied, so no key ships in the apps)")
++public class GifController {
++    private final GifService gifs;
++
++    public GifController(GifService gifs) { this.gifs = gifs; }
++
++    @GetMapping("/search")
++    public ApiResponse<GifService.Result> search(@AuthenticationPrincipal AuthenticatedUser me, @RequestParam(defaultValue = "") String q,
++                                                 @RequestParam(defaultValue = "24") int limit) {
++        return ApiResponse.ok(gifs.search(me, GifService.Kind.GIFS, q, limit));
++    }
++
++    @GetMapping("/trending")
++    public ApiResponse<GifService.Result> trending(@AuthenticationPrincipal AuthenticatedUser me, @RequestParam(defaultValue = "24") int limit) {
++        return ApiResponse.ok(gifs.trending(me, GifService.Kind.GIFS, limit));
++    }
++
++    @GetMapping("/stickers/search")
++    public ApiResponse<GifService.Result> stickerSearch(@AuthenticationPrincipal AuthenticatedUser me, @RequestParam(defaultValue = "") String q,
++                                                        @RequestParam(defaultValue = "24") int limit) {
++        return ApiResponse.ok(gifs.search(me, GifService.Kind.STICKERS, q, limit));
++    }
++
++    @GetMapping("/stickers/trending")
++    public ApiResponse<GifService.Result> stickerTrending(@AuthenticationPrincipal AuthenticatedUser me, @RequestParam(defaultValue = "24") int limit) {
++        return ApiResponse.ok(gifs.trending(me, GifService.Kind.STICKERS, limit));
++    }
++}
+diff --git a/src/main/java/com/exiwave/gifs/GifService.java b/src/main/java/com/exiwave/gifs/GifService.java
+new file mode 100644
+index 0000000..a7c7b13
+--- /dev/null
++++ b/src/main/java/com/exiwave/gifs/GifService.java
+@@ -0,0 +1,165 @@
++package com.exiwave.gifs;
++
++import com.exiwave.common.ratelimit.RateLimiter;
++import com.exiwave.common.security.AuthenticatedUser;
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
++import org.springframework.beans.factory.annotation.Value;
++import org.springframework.stereotype.Service;
++
++import java.net.URI;
++import java.net.URLEncoder;
++import java.net.http.HttpClient;
++import java.net.http.HttpRequest;
++import java.net.http.HttpResponse;
++import java.nio.charset.StandardCharsets;
++import java.time.Clock;
++import java.time.Duration;
++import java.time.Instant;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Map;
++import java.util.concurrent.ConcurrentHashMap;
++
++/**
++ * GIF and sticker search. The server proxies the provider so its key never ships inside the apps.
++ * Only the search words leave the server (never who asked); the GIF a person picks travels inside the
++ * end-to-end encrypted message, so the server never learns which one was sent. Without a key
++ * configured every call answers {@code available:false}. Never throws for provider trouble.
++ */
++@Service
++public class GifService {
++    private static final Logger log = LoggerFactory.getLogger(GifService.class);
++    static final int MAX_LIMIT = 50;
++    static final int MAX_QUERY = 100;
++    /** Items whose re-sendable animation is bigger than this are skipped (the phone re-sends it as an encrypted image). */
++    static final long MAX_GIF_BYTES = 3L * 1024 * 1024;
++    static final Duration TRENDING_TTL = Duration.ofMinutes(5);
++
++    public enum Kind { GIFS("gifs"), STICKERS("stickers"); final String path; Kind(String p) { this.path = p; } }
++
++    /**
++     * @param url        the animation to play: mp4 for GIFs (smaller), animated webp/gif for stickers (keeps transparency)
++     * @param previewUrl small animated preview for the picker grid
++     * @param gifUrl     an animated image the phone can download and re-send as an encrypted image attachment
++     */
++    public record Item(String id, String url, String previewUrl, int width, int height, String title,
++                       String gifUrl, String gifMime, Long gifBytes) {}
++    public record Result(boolean available, List<Item> items) {
++        static Result unavailable() { return new Result(false, List.of()); }
++    }
++
++    private record Cached(Result result, Instant until) {}
++
++    private final String apiKey;
++    private final String rating;
++    private final URI baseUrl;
++    private final ObjectMapper mapper;
++    private final RateLimiter rateLimiter;
++    private final Clock clock;
++    private final HttpClient http;
++    private final Map<String, Cached> trendingCache = new ConcurrentHashMap<>();
++
++    public GifService(@Value("${exiwave.gifs.giphy-api-key:}") String apiKey,
++                      @Value("${exiwave.gifs.rating:pg-13}") String rating,
++                      @Value("${exiwave.gifs.base-url:https://api.giphy.com/v1/}") String baseUrl,
++                      ObjectMapper mapper, RateLimiter rateLimiter, Clock clock) {
++        this.apiKey = apiKey == null ? "" : apiKey.trim();
++        this.rating = rating == null || rating.isBlank() ? "pg-13" : rating.trim();
++        this.baseUrl = URI.create(baseUrl.endsWith("/") ? baseUrl : baseUrl + "/");
++        this.mapper = mapper;
++        this.rateLimiter = rateLimiter;
++        this.clock = clock;
++        this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).followRedirects(HttpClient.Redirect.NORMAL).build();
++    }
++
++    public boolean enabled() { return !apiKey.isEmpty(); }
++
++    public Result search(AuthenticatedUser me, Kind kind, String q, int limit) {
++        if (!enabled()) return Result.unavailable();
++        rateLimiter.check("gifs:search:" + me.userId(), 120, Duration.ofMinutes(1));
++        String query = q == null ? "" : q.strip();
++        if (query.length() > MAX_QUERY) query = query.substring(0, MAX_QUERY);
++        if (query.isEmpty()) return new Result(true, List.of());
++        return fetch(kind.path + "/search", "&q=" + URLEncoder.encode(query, StandardCharsets.UTF_8), clamp(limit), kind);
++    }
++
++    public Result trending(AuthenticatedUser me, Kind kind, int limit) {
++        if (!enabled()) return Result.unavailable();
++        rateLimiter.check("gifs:trending:" + me.userId(), 120, Duration.ofMinutes(1));
++        int n = clamp(limit);
++        String key = kind + ":" + n;
++        Instant now = clock.instant();
++        Cached c = trendingCache.get(key);
++        if (c != null && c.until().isAfter(now)) return c.result();
++        Result r = fetch(kind.path + "/trending", "", n, kind);
++        if (r.available()) trendingCache.put(key, new Cached(r, now.plus(TRENDING_TTL)));
++        return r;
++    }
++
++    private static int clamp(int limit) { return Math.max(1, Math.min(limit <= 0 ? 24 : limit, MAX_LIMIT)); }
++
++    private Result fetch(String path, String extra, int limit, Kind kind) {
++        try {
++            URI uri = baseUrl.resolve(path + "?api_key=" + URLEncoder.encode(apiKey, StandardCharsets.UTF_8) + "&limit=" + limit
++                    + "&rating=" + URLEncoder.encode(rating, StandardCharsets.UTF_8) + "&bundle=messaging_non_clips" + extra);
++            HttpResponse<String> r = http.send(HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(4)).GET().build(), HttpResponse.BodyHandlers.ofString());
++            if (r.statusCode() != 200) {
++                log.warn("GIF provider returned HTTP {}", r.statusCode());   // never log the URL: it carries the key
++                return Result.unavailable();
++            }
++            return new Result(true, parse(mapper.readTree(r.body()), kind));
++        } catch (InterruptedException e) {
++            Thread.currentThread().interrupt();
++            return Result.unavailable();
++        } catch (Exception e) {
++            log.warn("GIF lookup failed: {}", e.getClass().getSimpleName());
++            return Result.unavailable();
++        }
++    }
++
++    /** Maps the provider's response to our items. Package-private for tests. */
++    static List<Item> parse(JsonNode root, Kind kind) {
++        List<Item> out = new ArrayList<>();
++        for (JsonNode g : root.path("data")) {
++            JsonNode images = g.path("images");
++            JsonNode original = images.path("original");
++            String id = text(g, "id");
++            String url = kind == Kind.STICKERS ? first(text(original, "webp"), text(original, "url"))
++                    : first(text(original, "mp4"), text(images.path("original_mp4"), "mp4"), text(original, "url"));
++            String preview = first(text(images.path("fixed_width_small"), "webp"), text(images.path("fixed_width_small"), "url"),
++                    text(images.path("preview_gif"), "url"), text(images.path("fixed_width"), "url"));
++            JsonNode fw = images.path("fixed_width");
++            String gifUrl; String gifMime; Long gifBytes;
++            if (text(fw, "webp") != null) { gifUrl = text(fw, "webp"); gifMime = "image/webp"; gifBytes = number(fw, "webp_size"); }
++            else { gifUrl = text(fw, "url"); gifMime = gifUrl == null ? null : "image/gif"; gifBytes = number(fw, "size"); }
++            if (id == null || url == null) continue;
++            if (gifBytes != null && gifBytes > MAX_GIF_BYTES) continue;
++            int w = (int) num(original, "width"), h = (int) num(original, "height");
++            out.add(new Item(id, url, preview == null ? url : preview, w, h, g.path("title").asText(""), gifUrl, gifMime, gifBytes));
++        }
++        return out;
++    }
++
++    private static String text(JsonNode n, String field) {
++        JsonNode v = n.path(field);
++        return v.isTextual() && !v.asText().isBlank() ? v.asText() : null;
++    }
++
++    private static String first(String... values) {
++        for (String v : values) if (v != null) return v;
++        return null;
++    }
++
++    /** The provider sends sizes as strings ("12345"); tolerate numbers too. */
++    private static Long number(JsonNode n, String field) {
++        JsonNode v = n.path(field);
++        if (v.isNumber()) return v.asLong();
++        if (v.isTextual()) { try { return Long.parseLong(v.asText().trim()); } catch (NumberFormatException e) { return null; } }
++        return null;
++    }
++
++    private static long num(JsonNode n, String field) { Long v = number(n, field); return v == null ? 0 : v; }
++}
+diff --git a/src/main/java/com/exiwave/groups/GroupChat.java b/src/main/java/com/exiwave/groups/GroupChat.java
+index 1f17878..cfd0036 100644
+--- a/src/main/java/com/exiwave/groups/GroupChat.java
++++ b/src/main/java/com/exiwave/groups/GroupChat.java
+@@ -47,6 +47,9 @@ public class GroupChat {
+     private UUID settingsUpdatedBy;
+     @Column(name = "settings_updated_at")
+     private Instant settingsUpdatedAt;
++    /** Set when this is a community's announcement group: membership then mirrors the community. */
++    @Column(name = "community_id")
++    private UUID communityId;
+     @Version
+     private long version;
+ 
+@@ -83,6 +86,16 @@ public class GroupChat {
+     public boolean isShowRecording() { return showRecording; }
+     public UUID getSettingsUpdatedBy() { return settingsUpdatedBy; }
+     public boolean isJoinApproval() { return joinApproval; }
++    public UUID getCommunityId() { return communityId; }
++    public boolean isCommunityManaged() { return communityId != null; }
++    /** A community's announcement group: only admins post, only admins add (members come from the community). */
++    public static GroupChat announcements(UUID communityId, String name, UUID createdBy, Instant now) {
++        GroupChat g = new GroupChat(name, "", createdBy, now);
++        g.communityId = communityId;
++        g.onlyAdminsPost = true;
++        g.onlyAdminsInvite = true;
++        return g;
++    }
+     /** "Approve new members" (WhatsApp): people joining by link must be approved by an admin. */
+     public boolean setJoinApproval(Boolean on, UUID by, Instant now) {
+         if (on == null || on == joinApproval) return false;
+diff --git a/src/main/java/com/exiwave/groups/GroupService.java b/src/main/java/com/exiwave/groups/GroupService.java
+index eeac19b..86713e5 100644
+--- a/src/main/java/com/exiwave/groups/GroupService.java
++++ b/src/main/java/com/exiwave/groups/GroupService.java
+@@ -38,6 +38,7 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
+     private static final int MAX_MEMBERS = 1024;
+     private static final int MAX_GROUPS_PER_USER = 500;
+     private static final Duration INVITE_TTL = Duration.ofDays(7);
++    static final String MANAGED = "This is the community's announcement group. Manage members in the community.";
+ 
+     private final GroupRepositories.Groups groups;
+     private final GroupRepositories.Members members;
+@@ -107,6 +108,7 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
+         if (req.expectedVersion() != null && req.expectedVersion() != g.getVersion()) {
+             throw new ApiException(ErrorCode.CONFLICT, "The group was changed by someone else. Refresh and try again.");
+         }
++        if (g.isCommunityManaged() && (Boolean.FALSE.equals(req.onlyAdminsPost()) || Boolean.FALSE.equals(req.onlyAdminsInvite()))) throw ApiException.invalidState(MANAGED);
+         g.update(req.name() == null ? null : req.name().trim(), req.description(), req.onlyAdminsPost(), req.onlyAdminsInvite(), clock.instant());
+         groups.save(g);
+         emit(g.getId(), "group.updated", me.userId(), null);
+@@ -118,6 +120,7 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
+         GroupChat g = active(groupId);
+         GroupMember m = requireMember(groupId, me.userId());
+         if (m.getRole() != GroupMember.Role.OWNER) throw ApiException.forbidden("Only the owner can delete the group.");
++        if (g.isCommunityManaged()) throw ApiException.invalidState(MANAGED);
+         List<UUID> ids = memberIds(groupId);
+         g.delete(clock.instant());
+         groups.save(g);
+@@ -146,6 +149,8 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
+         GroupChat g = active(groupId);
+         requireAdmin(groupId, me.userId());
+         rateLimiter.check("group:settings:" + me.userId(), 60, Duration.ofHours(1));
++        if (g.isCommunityManaged() && (req.whoCanSendMessages() == Audience.ALL_MEMBERS || req.whoCanAddMembers() == Audience.ALL_MEMBERS
++                || Boolean.TRUE.equals(req.joinApproval()))) throw ApiException.invalidState(MANAGED);
+         Boolean show = req.showReadReceipts();
+         Boolean track = req.trackReadReceipts();
+         if (Boolean.TRUE.equals(show) && track == null && !g.isTrackReadReceipts()) track = true;
+@@ -199,6 +204,7 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
+     public Map<String, Integer> invite(AuthenticatedUser me, UUID groupId, InviteRequest req) {
+         GroupChat g = active(groupId);
+         GroupMember inviter = requireMember(groupId, me.userId());
++        if (g.isCommunityManaged()) throw ApiException.invalidState(MANAGED);
+         if (g.isOnlyAdminsInvite() && !inviter.isAdmin()) throw ApiException.forbidden("Only admins can invite to this group.");
+         rateLimiter.check("group:invite:" + me.userId(), 200, Duration.ofHours(1));
+         Instant now = clock.instant();
+@@ -270,6 +276,7 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
+     public void leave(AuthenticatedUser me, UUID groupId) {
+         GroupChat g = active(groupId);
+         GroupMember m = requireMember(groupId, me.userId());
++        if (g.isCommunityManaged()) throw ApiException.invalidState("Leave the community to stop getting its announcements. You can mute them instead.");
+         List<GroupMember> all = members.findByGroupId(groupId);
+         if (m.getRole() == GroupMember.Role.OWNER) {
+             // Hand ownership to the longest-standing admin, else member; delete when empty.
+@@ -294,7 +301,8 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
+ 
+     @Transactional
+     public void removeMember(AuthenticatedUser me, UUID groupId, UUID userId) {
+-        active(groupId);
++        GroupChat managed = active(groupId);
++        if (managed.isCommunityManaged()) throw ApiException.invalidState(MANAGED);
+         GroupMember actor = requireAdmin(groupId, me.userId());
+         GroupMember target = members.findByGroupIdAndUserId(groupId, userId).orElseThrow(() -> ApiException.notFound("Member"));
+         if (target.getRole() == GroupMember.Role.OWNER) throw ApiException.forbidden("The owner cannot be removed.");
+@@ -306,7 +314,7 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
+ 
+     @Transactional
+     public void setRole(AuthenticatedUser me, UUID groupId, UUID userId, SetRole req) {
+-        active(groupId);
++        if (active(groupId).isCommunityManaged()) throw ApiException.invalidState(MANAGED);
+         GroupMember actor = requireMember(groupId, me.userId());
+         if (actor.getRole() != GroupMember.Role.OWNER) throw ApiException.forbidden("Only the owner can change roles.");
+         GroupMember target = members.findByGroupIdAndUserId(groupId, userId).orElseThrow(() -> ApiException.notFound("Member"));
+@@ -328,6 +336,7 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
+     public InviteLinkView inviteLink(AuthenticatedUser me, UUID groupId) {
+         GroupChat g = active(groupId);
+         GroupMember m = requireMember(groupId, me.userId());
++        if (g.isCommunityManaged()) throw ApiException.invalidState(MANAGED);
+         if (g.isOnlyAdminsInvite() && !m.isAdmin()) throw ApiException.forbidden("Only admins can share this group's link.");
+         GroupInviteLink link = links.findById(groupId).orElseGet(() -> links.save(new GroupInviteLink(groupId, newToken(), me.userId(), clock.instant())));
+         return linkView(link);
+@@ -336,7 +345,7 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
+     /** Reset the link: the old one stops working at once. Admins only. */
+     @Transactional
+     public InviteLinkView resetInviteLink(AuthenticatedUser me, UUID groupId) {
+-        active(groupId);
++        if (active(groupId).isCommunityManaged()) throw ApiException.invalidState(MANAGED);
+         requireAdmin(groupId, me.userId());
+         rateLimiter.check("group:link:" + me.userId(), 30, Duration.ofHours(1));
+         Instant now = clock.instant();
+@@ -442,6 +451,64 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
+         return Base64.getUrlEncoder().withoutPadding().encodeToString(b); // 24 url-safe chars
+     }
+ 
++    // ------------------------------------------------------------------ community announcement groups
++    // Membership is driven by CircleService (join / leave / remove / role change); the member-facing
++    // endpoints above refuse to change it directly. Circles cap at 500 members, below MAX_MEMBERS.
++
++    /** Creates the announcement group for a community, with {@code ownerId} as its owner. */
++    @Transactional
++    public UUID createAnnouncementGroup(UUID communityId, String communityName, UUID ownerId) {
++        Instant now = clock.instant();
++        String name = communityName == null || communityName.isBlank() ? "Announcements" : communityName.trim();
++        GroupChat g = groups.save(GroupChat.announcements(communityId, name.length() > 100 ? name.substring(0, 100) : name, ownerId, now));
++        members.save(new GroupMember(g.getId(), ownerId, GroupMember.Role.OWNER, ownerId, now));
++        emit(g.getId(), "group.member-joined", ownerId, ownerId);
++        return g.getId();
++    }
++
++    /**
++     * Mirror one community member into the announcement group: {@code role} null removes them, otherwise
++     * they are added (or their role updated). Never fails the community action: someone already in the
++     * maximum number of groups is simply not added.
++     */
++    @Transactional
++    public void syncCommunityMember(UUID groupId, UUID userId, GroupMember.Role role, UUID actor) {
++        GroupChat g = groups.findById(groupId).filter(x -> !x.isDeleted() && x.isCommunityManaged()).orElse(null);
++        if (g == null) return;
++        Optional<GroupMember> existing = members.findByGroupIdAndUserId(groupId, userId);
++        if (role == null) {
++            if (existing.isEmpty()) return;
++            members.delete(existing.get());
++            List<UUID> told = new ArrayList<>(members.findByGroupId(groupId).stream().filter(GroupMember::isAdmin).map(GroupMember::getUserId).toList());
++            told.add(userId);
++            events.publishEvent(new DomainEvents.GroupEvent(groupId, "group.member-left", actor, userId, told));
++            return;
++        }
++        if (existing.isPresent()) {
++            if (existing.get().getRole() != role) {
++                existing.get().setRole(role);
++                members.save(existing.get());
++                emit(groupId, "group.role-changed", actor, userId);
++            }
++            return;
++        }
++        if (members.countByGroupId(groupId) >= MAX_MEMBERS || members.findByUserId(userId).size() >= MAX_GROUPS_PER_USER) return;
++        members.save(new GroupMember(groupId, userId, role, actor, clock.instant()));
++        emit(groupId, "group.member-joined", actor, userId);
++    }
++
++    /** The community was deleted: its announcement group goes with it. */
++    @Transactional
++    public void deleteAnnouncementGroup(UUID groupId, UUID actor) {
++        GroupChat g = groups.findById(groupId).filter(x -> !x.isDeleted() && x.isCommunityManaged()).orElse(null);
++        if (g == null) return;
++        List<UUID> ids = memberIds(groupId);
++        g.delete(clock.instant());
++        groups.save(g);
++        members.deleteAll(members.findByGroupId(groupId));
++        events.publishEvent(new DomainEvents.GroupEvent(groupId, "group.deleted", actor, null, ids));
++    }
++
+     // ------------------------------------------------------------------ GroupMembershipQuery
+ 
+     @Override
+diff --git a/src/main/java/com/exiwave/identity/AuthController.java b/src/main/java/com/exiwave/identity/AuthController.java
+index 7dbbe74..933fd8d 100644
+--- a/src/main/java/com/exiwave/identity/AuthController.java
++++ b/src/main/java/com/exiwave/identity/AuthController.java
+@@ -117,7 +117,7 @@ public class AuthController {
+     }
+ 
+     /** Client IP is only ever used hashed, as a rate-limit key. */
+-    static String ipHash(HttpServletRequest req) {
++    public static String ipHash(HttpServletRequest req) {
+         String ip = req.getRemoteAddr();
+         return Hashing.sha256Hex(ip == null ? "unknown" : ip).substring(0, 32);
+     }
+diff --git a/src/main/java/com/exiwave/identity/AuthService.java b/src/main/java/com/exiwave/identity/AuthService.java
+index fa120c7..0ff921d 100644
+--- a/src/main/java/com/exiwave/identity/AuthService.java
++++ b/src/main/java/com/exiwave/identity/AuthService.java
+@@ -182,6 +182,29 @@ public class AuthService {
+             newAccount = true;
+             events.publishEvent(new DomainEvents.AccountStateChanged(user.getId(), "CREATED"));
+         }
++        if (user.getState() == UserState.DELETED) throw new IllegalStateException("deleted user still addressable by phone hash");
++        admitSignIn(user, now);
++
++        user.setPhoneE164(phone.e164(), now); // record/backfill the plaintext number (WhatsApp-style identity)
++        users.save(user);
++        return finishSignIn(user, newAccount, info, deviceId, now, method);
++    }
++
++    /**
++     * Sign-in by an already-verified credential other than the phone number (passkeys). Ends exactly like
++     * an OTP sign-in: the same account-state rules, two-step PIN on a new phone, single-device rule and session.
++     */
++    @Transactional
++    public AuthResponse signInVerifiedUser(UUID userId, DeviceInfo info, UUID deviceId, String method) {
++        Instant now = clock.instant();
++        User user = users.findById(userId).filter(u -> u.getState() != UserState.DELETED)
++                .orElseThrow(() -> new ApiException(ErrorCode.VALIDATION_FAILED, "That passkey isn't recognised."));
++        admitSignIn(user, now);
++        return finishSignIn(user, false, info, deviceId, now, method);
++    }
++
++    /** Account-state gate shared by every sign-in path: suspended accounts stay out; signing in cancels a pending deletion. */
++    private void admitSignIn(User user, Instant now) {
+         switch (user.getState()) {
+             case SUSPENDED -> throw new ApiException(ErrorCode.ACCOUNT_SUSPENDED, "This account is suspended.");
+             case DELETION_REQUESTED -> {
+@@ -191,12 +214,12 @@ public class AuthService {
+                 events.publishEvent(new DomainEvents.AccountStateChanged(user.getId(), "ACTIVE"));
+                 audit.success(user.getId(), null, "ACCOUNT_DELETION_CANCELLED", "user", user.getId().toString());
+             }
+-            case DELETED -> throw new IllegalStateException("deleted user still addressable by phone hash");
+             default -> {}
+         }
++    }
+ 
+-        user.setPhoneE164(phone.e164(), now); // record/backfill the plaintext number (WhatsApp-style identity)
+-        users.save(user);
++    /** Shared tail: two-step PIN on a new phone, else device + single-device rule + session. */
++    private AuthResponse finishSignIn(User user, boolean newAccount, DeviceInfo info, UUID deviceId, Instant now, String method) {
+         // Two-step verification: a new phone needs the account's PIN too (the same, still-signed-in
+         // phone re-verifying its number does not). After a "forgot PIN" wait has passed, the PIN is dropped.
+         if (!newAccount && user.hasTwoStepPin() && twoStep != null && !isActiveDeviceOf(user, deviceId)) {
+diff --git a/src/main/java/com/exiwave/identity/User.java b/src/main/java/com/exiwave/identity/User.java
+index fb368f3..592edd8 100644
+--- a/src/main/java/com/exiwave/identity/User.java
++++ b/src/main/java/com/exiwave/identity/User.java
+@@ -58,6 +58,9 @@ public class User {
+     private Visibility aboutVisibility = Visibility.EVERYONE;
+     @Column(length = 32)
+     private String username;
++    /** Languages the person speaks (shown under their name), comma-separated lower-case codes, e.g. "en,te". */
++    @Column(nullable = false, length = 32)
++    private String languages = "";
+     @Column(name = "two_step_pin_hash", length = 100)
+     private String twoStepPinHash;
+     @Column(name = "two_step_reset_at")
+@@ -104,6 +107,10 @@ public class User {
+     public boolean hasPassword() { return passwordHash != null && !passwordHash.isBlank(); }
+     public String getUsername() { return username; }
+     public void setUsername(String username, Instant now) { this.username = username; this.updatedAt = now; }
++    public java.util.List<String> getLanguages() {
++        return languages == null || languages.isBlank() ? java.util.List.of() : java.util.List.of(languages.split(","));
++    }
++    public void setLanguages(java.util.List<String> codes, Instant now) { this.languages = String.join(",", codes); this.updatedAt = now; }
+     /** Change number (WhatsApp): the account, chats and groups move to the new number. */
+     public void changePhone(String phoneHash, String region, String e164, Instant now) { this.phoneHash = phoneHash; this.phoneRegion = region; this.phoneE164 = e164; this.updatedAt = now; }
+     public boolean hasTwoStepPin() { return twoStepPinHash != null && !twoStepPinHash.isBlank(); }
+@@ -187,6 +194,7 @@ public class User {
+         this.twoStepPinHash = null;
+         this.twoStepResetAt = null;
+         this.username = null;
++        this.languages = "";
+         this.aboutVisibility = Visibility.EVERYONE;
+         this.state = UserState.DELETED;
+         this.updatedAt = now;
+diff --git a/src/main/java/com/exiwave/identity/UserService.java b/src/main/java/com/exiwave/identity/UserService.java
+index bfa5334..c4afa27 100644
+--- a/src/main/java/com/exiwave/identity/UserService.java
++++ b/src/main/java/com/exiwave/identity/UserService.java
+@@ -32,7 +32,7 @@ public class UserService {
+         User u = require(me.userId());
+         return new MeView(u.getId(), u.getDisplayName(), u.getAbout(), u.getPhoneRegion(), u.getPhoneE164(), u.getState().name(),
+                 u.getAvatarUpdatedAt(), u.getPhotoVisibility(), u.getCreatedAt(), u.getDeletionRequestedAt(),
+-                u.getGroupAddVisibility(), u.getAboutVisibility(), u.hasTwoStepPin(), u.getUsername());
++                u.getGroupAddVisibility(), u.getAboutVisibility(), u.hasTwoStepPin(), u.getUsername(), u.getLanguages());
+     }
+ 
+     @Transactional
+@@ -43,10 +43,23 @@ public class UserService {
+         if (req.photoVisibility() != null) u.setPhotoVisibility(req.photoVisibility());
+         if (req.groupAddVisibility() != null) u.setGroupAddVisibility(req.groupAddVisibility());
+         if (req.aboutVisibility() != null) u.setAboutVisibility(req.aboutVisibility());
++        if (req.languages() != null) u.setLanguages(normalizeLanguages(req.languages()), clock.instant());
+         users.save(u);
+         return me(me);
+     }
+ 
++    /** Lower-cased, de-duplicated (order kept), at most 5 codes of 2–3 letters. Bean validation checks the request too. */
++    static List<String> normalizeLanguages(List<String> raw) {
++        java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
++        for (String c : raw) {
++            String code = c == null ? "" : c.trim().toLowerCase(java.util.Locale.ROOT);
++            if (!code.matches("[a-z]{2,3}")) throw ApiException.badRequest("Use language codes like en, te or hi.");
++            out.add(code);
++        }
++        if (out.size() > 5) throw ApiException.badRequest("Pick up to 5 languages.");
++        return List.copyOf(out);
++    }
++
+     @Transactional(readOnly = true)
+     public PublicProfile publicProfile(UUID userId, UUID viewerId) {
+         if (BotUsers.isBot(userId)) throw ApiException.notFound("User");
+@@ -55,7 +68,7 @@ public class UserService {
+         // Hide the cache-busting timestamp when the viewer may not see the photo, so the client never fetches it.
+         Instant avatarAt = privacy.canSeePhoto(userId, viewerId) ? u.getAvatarUpdatedAt() : null;
+         String about = privacy.canSeeAbout(userId, viewerId) ? u.getAbout() : null;
+-        return new PublicProfile(u.getId(), u.getDisplayName(), about, u.getPhoneE164(), avatarAt);
++        return new PublicProfile(u.getId(), u.getDisplayName(), about, u.getPhoneE164(), avatarAt, u.getLanguages());
+     }
+ 
+     /** The owner's About as {@code viewerId} may see it (null when their About privacy hides it). */
+@@ -67,7 +80,7 @@ public class UserService {
+     @Transactional(readOnly = true)
+     public Map<UUID, PublicProfile> publicProfiles(List<UUID> ids) {
+         return users.findAllById(ids).stream().filter(u -> u.getState() != UserState.DELETED).filter(u -> !BotUsers.isBot(u.getId()))
+-                .collect(Collectors.toMap(User::getId, u -> new PublicProfile(u.getId(), u.getDisplayName(), u.getAbout(), u.getPhoneE164(), u.getAvatarUpdatedAt())));
++                .collect(Collectors.toMap(User::getId, u -> new PublicProfile(u.getId(), u.getDisplayName(), u.getAbout(), u.getPhoneE164(), u.getAvatarUpdatedAt(), u.getLanguages())));
+     }
+ 
+     /** Whether a human account exists and is ACTIVE; computer players ({@link BotUsers}) are never "there". */
+diff --git a/src/main/java/com/exiwave/identity/UsernameService.java b/src/main/java/com/exiwave/identity/UsernameService.java
+index 5abeea2..63fa094 100644
+--- a/src/main/java/com/exiwave/identity/UsernameService.java
++++ b/src/main/java/com/exiwave/identity/UsernameService.java
+@@ -80,6 +80,6 @@ public class UsernameService {
+         UUID id = user.getId();
+         return new UserDtos.UsernameProfile(id, user.getDisplayName(), user.getUsername(),
+                 privacy.canSeeAbout(id, me.userId()) ? user.getAbout() : null,
+-                privacy.canSeePhoto(id, me.userId()) ? user.getAvatarUpdatedAt() : null);
++                privacy.canSeePhoto(id, me.userId()) ? user.getAvatarUpdatedAt() : null, user.getLanguages());
+     }
+ }
+diff --git a/src/main/java/com/exiwave/identity/dto/UserDtos.java b/src/main/java/com/exiwave/identity/dto/UserDtos.java
+index 1b7be4b..aed9351 100644
+--- a/src/main/java/com/exiwave/identity/dto/UserDtos.java
++++ b/src/main/java/com/exiwave/identity/dto/UserDtos.java
+@@ -5,6 +5,7 @@ import com.exiwave.identity.Visibility;
+ import jakarta.validation.constraints.Size;
+ 
+ import java.time.Instant;
++import java.util.List;
+ import java.util.UUID;
+ 
+ public final class UserDtos {
+@@ -12,18 +13,26 @@ public final class UserDtos {
+ 
+     public record MeView(UUID id, String displayName, String about, String phoneRegion, String phoneNumber, String state,
+                          Instant avatarUpdatedAt, PhotoVisibility photoVisibility, Instant createdAt, Instant deletionRequestedAt,
+-                         Visibility groupAddVisibility, Visibility aboutVisibility, boolean twoStepEnabled, String username) {}
++                         Visibility groupAddVisibility, Visibility aboutVisibility, boolean twoStepEnabled, String username,
++                         List<String> languages) {}
+ 
+     /** Found by username: never the phone number (that's the point of usernames). */
+-    public record UsernameProfile(UUID id, String displayName, String username, String about, Instant avatarUpdatedAt) {}
++    public record UsernameProfile(UUID id, String displayName, String username, String about, Instant avatarUpdatedAt, List<String> languages) {}
+ 
+     /** What one user may see about another: id, display name, (WhatsApp-style) their number so the
+      *  client can show it until the viewer saves them under a local name, and a cache-busting
+      *  avatar timestamp (null when they have no photo). */
+-    public record PublicProfile(UUID id, String displayName, String about, String phoneNumber, Instant avatarUpdatedAt) {}
++    public record PublicProfile(UUID id, String displayName, String about, String phoneNumber, Instant avatarUpdatedAt, List<String> languages) {
++        public PublicProfile(UUID id, String displayName, String about, String phoneNumber, Instant avatarUpdatedAt) { this(id, displayName, about, phoneNumber, avatarUpdatedAt, List.of()); }
++    }
+ 
+     public record UpdateProfile(@Size(max = 80) String displayName, @Size(max = 200) String about, PhotoVisibility photoVisibility,
+-                                Visibility groupAddVisibility, Visibility aboutVisibility) {
+-        public UpdateProfile(String displayName, String about, PhotoVisibility photoVisibility) { this(displayName, about, photoVisibility, null, null); }
++                                Visibility groupAddVisibility, Visibility aboutVisibility,
++                                /** Up to 5 lower-case ISO 639 codes ("en", "te", …); null = unchanged, [] = clear. */
++                                @Size(max = 5, message = "Pick up to 5 languages.") List<String> languages) {
++        public UpdateProfile(String displayName, String about, PhotoVisibility photoVisibility) { this(displayName, about, photoVisibility, null, null, null); }
++        public UpdateProfile(String displayName, String about, PhotoVisibility photoVisibility, Visibility groupAddVisibility, Visibility aboutVisibility) {
++            this(displayName, about, photoVisibility, groupAddVisibility, aboutVisibility, null);
++        }
+     }
+ }
+diff --git a/src/main/java/com/exiwave/identity/passkey/PasskeyController.java b/src/main/java/com/exiwave/identity/passkey/PasskeyController.java
+new file mode 100644
+index 0000000..ede4f6e
+--- /dev/null
++++ b/src/main/java/com/exiwave/identity/passkey/PasskeyController.java
+@@ -0,0 +1,59 @@
++package com.exiwave.identity.passkey;
++
++import com.exiwave.common.api.ApiResponse;
++import com.exiwave.common.security.AuthenticatedUser;
++import com.exiwave.identity.AuthController;
++import com.exiwave.identity.dto.AuthDtos.AuthResponse;
++import io.swagger.v3.oas.annotations.Operation;
++import io.swagger.v3.oas.annotations.tags.Tag;
++import jakarta.servlet.http.HttpServletRequest;
++import jakarta.validation.Valid;
++import org.springframework.security.core.annotation.AuthenticationPrincipal;
++import org.springframework.web.bind.annotation.*;
++
++import java.util.List;
++import java.util.UUID;
++
++@RestController
++@RequestMapping("/api/v1/auth/passkeys")
++@Tag(name = "Passkeys", description = "Sign in with a passkey (WebAuthn) instead of a phone code")
++public class PasskeyController {
++    private final PasskeyService passkeys;
++
++    public PasskeyController(PasskeyService passkeys) { this.passkeys = passkeys; }
++
++    @PostMapping("/register/options")
++    @Operation(summary = "Start adding a passkey to my account")
++    public ApiResponse<PasskeyService.Options> registerOptions(@AuthenticationPrincipal AuthenticatedUser me) {
++        return ApiResponse.ok(passkeys.registerOptions(me));
++    }
++
++    @PostMapping("/register")
++    @Operation(summary = "Finish adding a passkey (RegistrationResponseJSON)")
++    public ApiResponse<PasskeyService.Registered> register(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody PasskeyService.RegisterRequest req) {
++        return ApiResponse.ok(passkeys.register(me, req));
++    }
++
++    @GetMapping
++    public ApiResponse<List<PasskeyService.PasskeyView>> list(@AuthenticationPrincipal AuthenticatedUser me) {
++        return ApiResponse.ok(passkeys.list(me));
++    }
++
++    @DeleteMapping("/{id}")
++    public ApiResponse<Void> delete(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) {
++        passkeys.delete(me, id);
++        return ApiResponse.ok();
++    }
++
++    @PostMapping("/login/options")
++    @Operation(summary = "Start a passkey sign-in (discoverable when no number is given)")
++    public ApiResponse<PasskeyService.Options> loginOptions(@Valid @RequestBody(required = false) PasskeyService.LoginOptionsRequest req, HttpServletRequest http) {
++        return ApiResponse.ok(passkeys.loginOptions(req, AuthController.ipHash(http)));
++    }
++
++    @PostMapping("/login")
++    @Operation(summary = "Finish a passkey sign-in (AuthenticationResponseJSON); same result as /auth/otp/verify")
++    public ApiResponse<AuthResponse> login(@Valid @RequestBody PasskeyService.LoginRequest req, HttpServletRequest http) {
++        return ApiResponse.ok(passkeys.login(req, AuthController.ipHash(http)));
++    }
++}
+diff --git a/src/main/java/com/exiwave/identity/passkey/PasskeyEntities.java b/src/main/java/com/exiwave/identity/passkey/PasskeyEntities.java
+new file mode 100644
+index 0000000..054477b
+--- /dev/null
++++ b/src/main/java/com/exiwave/identity/passkey/PasskeyEntities.java
+@@ -0,0 +1,116 @@
++package com.exiwave.identity.passkey;
++
++import jakarta.persistence.*;
++
++import java.time.Instant;
++import java.util.UUID;
++
++public final class PasskeyEntities {
++    private PasskeyEntities() {}
++
++    /** One registered passkey. {@code attestedCredential} is the authenticator's attested-credential-data (AAGUID, id, public key). */
++    @Entity(name = "PasskeyCredential")
++    @Table(name = "passkey_credential")
++    public static class Credential {
++        @Id
++        private UUID id;
++        @Column(name = "user_id", nullable = false)
++        private UUID userId;
++        @Column(name = "credential_id", nullable = false, length = 1400)
++        private String credentialId;
++        @Column(name = "attested_credential", nullable = false)
++        private byte[] attestedCredential;
++        @Column(name = "sign_count", nullable = false)
++        private long signCount;
++        @Column(name = "uv_initialized", nullable = false)
++        private boolean uvInitialized;
++        @Column(name = "backup_eligible", nullable = false)
++        private boolean backupEligible;
++        @Column(name = "backup_state", nullable = false)
++        private boolean backupState;
++        @Column(nullable = false, length = 120)
++        private String transports = "";
++        @Column(nullable = false, length = 64)
++        private String name;
++        @Column(name = "created_at", nullable = false)
++        private Instant createdAt;
++        @Column(name = "last_used_at")
++        private Instant lastUsedAt;
++
++        protected Credential() {}
++
++        public Credential(UUID userId, String credentialId, byte[] attestedCredential, long signCount, boolean uvInitialized,
++                          boolean backupEligible, boolean backupState, String transports, String name, Instant now) {
++            this.id = UUID.randomUUID();
++            this.userId = userId;
++            this.credentialId = credentialId;
++            this.attestedCredential = attestedCredential;
++            this.signCount = signCount;
++            this.uvInitialized = uvInitialized;
++            this.backupEligible = backupEligible;
++            this.backupState = backupState;
++            this.transports = transports == null ? "" : transports;
++            this.name = name;
++            this.createdAt = now;
++        }
++
++        public UUID getId() { return id; }
++        public UUID getUserId() { return userId; }
++        public String getCredentialId() { return credentialId; }
++        public byte[] getAttestedCredential() { return attestedCredential; }
++        public long getSignCount() { return signCount; }
++        public boolean isUvInitialized() { return uvInitialized; }
++        public boolean isBackupEligible() { return backupEligible; }
++        public boolean isBackupState() { return backupState; }
++        public String getTransports() { return transports; }
++        public String getName() { return name; }
++        public Instant getCreatedAt() { return createdAt; }
++        public Instant getLastUsedAt() { return lastUsedAt; }
++
++        public void used(long signCount, boolean uv, boolean backupState, Instant now) {
++            this.signCount = signCount;
++            if (uv) this.uvInitialized = true;
++            this.backupState = backupState;
++            this.lastUsedAt = now;
++        }
++    }
++
++    /** A single-use WebAuthn challenge (5 minutes). */
++    @Entity(name = "PasskeyChallenge")
++    @Table(name = "passkey_challenge")
++    public static class Challenge {
++        @Id
++        private UUID id;
++        @Column(nullable = false, length = 12)
++        private String purpose;
++        @Column(name = "user_id")
++        private UUID userId;
++        @Column(nullable = false)
++        private byte[] challenge;
++        @Column(name = "created_at", nullable = false)
++        private Instant createdAt;
++        @Column(name = "expires_at", nullable = false)
++        private Instant expiresAt;
++        @Column(name = "used_at")
++        private Instant usedAt;
++
++        protected Challenge() {}
++
++        public Challenge(String purpose, UUID userId, byte[] challenge, Instant now, Instant expiresAt) {
++            this.id = UUID.randomUUID();
++            this.purpose = purpose;
++            this.userId = userId;
++            this.challenge = challenge;
++            this.createdAt = now;
++            this.expiresAt = expiresAt;
++        }
++
++        public UUID getId() { return id; }
++        public String getPurpose() { return purpose; }
++        public UUID getUserId() { return userId; }
++        public byte[] getChallenge() { return challenge; }
++        public Instant getExpiresAt() { return expiresAt; }
++        public boolean isUsable(Instant now) { return usedAt == null && expiresAt.isAfter(now); }
++        public void consume(Instant now) { this.usedAt = now; }
++    }
++}
+diff --git a/src/main/java/com/exiwave/identity/passkey/PasskeyRepositories.java b/src/main/java/com/exiwave/identity/passkey/PasskeyRepositories.java
+new file mode 100644
+index 0000000..2a75289
+--- /dev/null
++++ b/src/main/java/com/exiwave/identity/passkey/PasskeyRepositories.java
+@@ -0,0 +1,30 @@
++package com.exiwave.identity.passkey;
++
++import org.springframework.data.jpa.repository.JpaRepository;
++import org.springframework.data.jpa.repository.Modifying;
++import org.springframework.data.jpa.repository.Query;
++
++import java.time.Instant;
++import java.util.List;
++import java.util.Optional;
++import java.util.UUID;
++
++public final class PasskeyRepositories {
++    private PasskeyRepositories() {}
++
++    public interface Credentials extends JpaRepository<PasskeyEntities.Credential, UUID> {
++        List<PasskeyEntities.Credential> findByUserIdOrderByCreatedAtAsc(UUID userId);
++        Optional<PasskeyEntities.Credential> findByCredentialId(String credentialId);
++        Optional<PasskeyEntities.Credential> findByIdAndUserId(UUID id, UUID userId);
++        long countByUserId(UUID userId);
++        @Modifying @Query("delete from PasskeyCredential c where c.userId = :userId")
++        int deleteByUserId(UUID userId);
++    }
++
++    public interface Challenges extends JpaRepository<PasskeyEntities.Challenge, UUID> {
++        @Modifying @Query("delete from PasskeyChallenge c where c.expiresAt < :before")
++        int deleteExpired(Instant before);
++        @Modifying @Query("delete from PasskeyChallenge c where c.userId = :userId")
++        int deleteByUserId(UUID userId);
++    }
++}
+diff --git a/src/main/java/com/exiwave/identity/passkey/PasskeyService.java b/src/main/java/com/exiwave/identity/passkey/PasskeyService.java
+new file mode 100644
+index 0000000..45bb3f1
+--- /dev/null
++++ b/src/main/java/com/exiwave/identity/passkey/PasskeyService.java
+@@ -0,0 +1,329 @@
++package com.exiwave.identity.passkey;
++
++import com.exiwave.common.audit.AuditService;
++import com.exiwave.common.error.ApiException;
++import com.exiwave.common.error.ErrorCode;
++import com.exiwave.common.lifecycle.AccountDataEraser;
++import com.exiwave.common.ratelimit.RateLimiter;
++import com.exiwave.common.security.AuthenticatedUser;
++import com.exiwave.identity.AuthService;
++import com.exiwave.identity.PhoneNumbers;
++import com.exiwave.identity.User;
++import com.exiwave.identity.UserRepository;
++import com.exiwave.identity.UserState;
++import com.exiwave.identity.dto.AuthDtos.AuthResponse;
++import com.exiwave.identity.dto.AuthDtos.DeviceInfo;
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import com.webauthn4j.WebAuthnManager;
++import com.webauthn4j.converter.AttestedCredentialDataConverter;
++import com.webauthn4j.converter.util.ObjectConverter;
++import com.webauthn4j.credential.CredentialRecordImpl;
++import com.webauthn4j.data.*;
++import com.webauthn4j.data.attestation.authenticator.AttestedCredentialData;
++import com.webauthn4j.data.attestation.authenticator.AuthenticatorData;
++import com.webauthn4j.data.attestation.statement.COSEAlgorithmIdentifier;
++import com.webauthn4j.data.attestation.statement.NoneAttestationStatement;
++import com.webauthn4j.data.client.Origin;
++import com.webauthn4j.data.client.challenge.DefaultChallenge;
++import com.webauthn4j.server.ServerProperty;
++import io.micrometer.core.instrument.MeterRegistry;
++import jakarta.validation.Valid;
++import jakarta.validation.constraints.NotNull;
++import jakarta.validation.constraints.Size;
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
++import org.springframework.beans.factory.annotation.Value;
++import org.springframework.stereotype.Service;
++import org.springframework.transaction.annotation.Transactional;
++
++import java.nio.ByteBuffer;
++import java.security.SecureRandom;
++import java.time.Clock;
++import java.time.Duration;
++import java.time.Instant;
++import java.util.*;
++
++/**
++ * Passkeys (WebAuthn) as a sign-in method next to the phone code. Registration happens while signed in;
++ * sign-in verifies an assertion and then hands over to {@link AuthService#signInVerifiedUser}, so it ends
++ * exactly like an OTP sign-in (account-state rules, two-step PIN on a new phone, single-device rule).
++ * Options and responses use the WebAuthn Level 3 JSON encodings (base64url), so browsers'
++ * {@code PublicKeyCredential.parseCreationOptionsFromJSON} and Android Credential Manager take them as-is.
++ * Only "none" attestation is requested: we need the key, not the authenticator's make.
++ */
++@Service
++public class PasskeyService implements AccountDataEraser {
++    private static final Logger log = LoggerFactory.getLogger(PasskeyService.class);
++    static final Duration CHALLENGE_TTL = Duration.ofMinutes(5);
++    static final int MAX_PASSKEYS = 10;
++    static final String PURPOSE_REGISTER = "REGISTER";
++    static final String PURPOSE_LOGIN = "LOGIN";
++    private static final String NOT_VERIFIED = "That passkey couldn't be verified. Please try again.";
++    private static final String NOT_RECOGNISED = "That passkey isn't recognised. Sign in with your phone number instead.";
++    private static final String EXPIRED = "That passkey request has expired. Please try again.";
++    private static final Base64.Encoder B64 = Base64.getUrlEncoder().withoutPadding();
++    private static final Base64.Decoder B64D = Base64.getUrlDecoder();
++    private static final SecureRandom RANDOM = new SecureRandom();
++    private static final List<PublicKeyCredentialParameters> ALGS = List.of(
++            new PublicKeyCredentialParameters(PublicKeyCredentialType.PUBLIC_KEY, COSEAlgorithmIdentifier.ES256),
++            new PublicKeyCredentialParameters(PublicKeyCredentialType.PUBLIC_KEY, COSEAlgorithmIdentifier.RS256));
++
++    // ------------------------------------------------------------------ API shapes
++    public record Options(UUID challengeId, Map<String, Object> publicKey) {}
++    public record RegisterRequest(@NotNull UUID challengeId, @NotNull JsonNode credential, @Size(max = 64) String name) {}
++    public record LoginOptionsRequest(@Size(max = 24) String phoneNumber) {}
++    public record LoginRequest(@NotNull UUID challengeId, @NotNull JsonNode credential, @NotNull @Valid DeviceInfo device, UUID deviceId) {}
++    public record Registered(UUID id, String name, Instant createdAt) {}
++    public record PasskeyView(UUID id, String name, Instant createdAt, Instant lastUsedAt) {}
++
++    private final PasskeyRepositories.Credentials credentials;
++    private final PasskeyRepositories.Challenges challenges;
++    private final UserRepository users;
++    private final PhoneNumbers phones;
++    private final AuthService auth;
++    private final RateLimiter rateLimiter;
++    private final AuditService audit;
++    private final Clock clock;
++    private final MeterRegistry metrics;
++    private final ObjectMapper mapper;
++    private final String rpId;
++    private final String rpName;
++    private final Set<Origin> origins;
++    private final ObjectConverter converter = new ObjectConverter();
++    private final WebAuthnManager webAuthn = WebAuthnManager.createNonStrictWebAuthnManager(converter);
++    private final AttestedCredentialDataConverter acdConverter = new AttestedCredentialDataConverter(converter);
++
++    public PasskeyService(PasskeyRepositories.Credentials credentials, PasskeyRepositories.Challenges challenges, UserRepository users,
++                          PhoneNumbers phones, AuthService auth, RateLimiter rateLimiter, AuditService audit, Clock clock,
++                          MeterRegistry metrics, ObjectMapper mapper,
++                          @Value("${exiwave.passkeys.rp-id:exiwave.org}") String rpId,
++                          @Value("${exiwave.passkeys.rp-name:ExiWave}") String rpName,
++                          @Value("${exiwave.passkeys.origins:https://exiwave.org,https://web.exiwave.org,https://www.exiwave.org}") String origins,
++                          @Value("${exiwave.passkeys.android-origins:}") String androidOrigins) {
++        this.credentials = credentials;
++        this.challenges = challenges;
++        this.users = users;
++        this.phones = phones;
++        this.auth = auth;
++        this.rateLimiter = rateLimiter;
++        this.audit = audit;
++        this.clock = clock;
++        this.metrics = metrics;
++        this.mapper = mapper;
++        this.rpId = rpId.trim();
++        this.rpName = rpName.trim();
++        Set<Origin> set = new LinkedHashSet<>();
++        for (String o : (origins + "," + androidOrigins).split(",")) {
++            String t = o.trim();
++            if (t.isEmpty()) continue;
++            try { set.add(new Origin(t)); } catch (RuntimeException e) { log.warn("ignoring invalid passkey origin '{}'", t); }
++        }
++        this.origins = Set.copyOf(set);
++    }
++
++    // ------------------------------------------------------------------ registration (signed in)
++
++    @Transactional
++    public Options registerOptions(AuthenticatedUser me) {
++        rateLimiter.check("passkey:reg:" + me.userId(), 20, Duration.ofHours(1));
++        User user = users.findById(me.userId()).orElseThrow(() -> ApiException.notFound("User"));
++        List<PasskeyEntities.Credential> mine = credentials.findByUserIdOrderByCreatedAtAsc(me.userId());
++        if (mine.size() >= MAX_PASSKEYS) throw ApiException.invalidState("You can have up to " + MAX_PASSKEYS + " passkeys. Remove one first.");
++        PasskeyEntities.Challenge ch = newChallenge(PURPOSE_REGISTER, me.userId());
++        String accountName = user.getPhoneE164() != null ? user.getPhoneE164() : user.getUsername() != null ? "@" + user.getUsername() : "ExiWave account";
++        String display = user.getDisplayName() == null || user.getDisplayName().isBlank() ? accountName : user.getDisplayName();
++        Map<String, Object> pk = new LinkedHashMap<>();
++        pk.put("rp", Map.of("id", rpId, "name", rpName));
++        pk.put("user", Map.of("id", userHandle(me.userId()), "name", accountName, "displayName", display));
++        pk.put("challenge", B64.encodeToString(ch.getChallenge()));
++        pk.put("pubKeyCredParams", ALGS.stream().map(a -> Map.of("type", "public-key", "alg", a.getAlg().getValue())).toList());
++        pk.put("timeout", CHALLENGE_TTL.toMillis());
++        pk.put("excludeCredentials", mine.stream().map(PasskeyService::descriptor).toList());
++        pk.put("authenticatorSelection", Map.of("residentKey", "required", "requireResidentKey", true, "userVerification", "required"));
++        pk.put("attestation", "none");
++        pk.put("extensions", Map.of("credProps", true));
++        return new Options(ch.getId(), pk);
++    }
++
++    @Transactional(noRollbackFor = ApiException.class)
++    public Registered register(AuthenticatedUser me, RegisterRequest req) {
++        rateLimiter.check("passkey:reg:" + me.userId(), 20, Duration.ofHours(1));
++        Instant now = clock.instant();
++        PasskeyEntities.Challenge ch = useChallenge(req.challengeId(), PURPOSE_REGISTER, now);
++        if (!me.userId().equals(ch.getUserId())) throw ApiException.badRequest(EXPIRED);
++        if (credentials.countByUserId(me.userId()) >= MAX_PASSKEYS) throw ApiException.invalidState("You can have up to " + MAX_PASSKEYS + " passkeys. Remove one first.");
++
++        RegistrationData data;
++        try {
++            JsonNode c = req.credential();
++            JsonNode r = c.path("response");
++            Set<String> transports = new LinkedHashSet<>();
++            r.path("transports").forEach(t -> { if (t.isTextual()) transports.add(t.asText()); });
++            RegistrationRequest rr = new RegistrationRequest(b64(r, "attestationObject"), b64(r, "clientDataJSON"),
++                    extensionsJson(c), transports);
++            data = webAuthn.verify(rr, new RegistrationParameters(serverProperty(ch), ALGS, true, true));
++        } catch (ApiException e) {
++            throw e;
++        } catch (RuntimeException e) {
++            metrics.counter("exiwave.auth.passkey", "step", "register", "outcome", "rejected").increment();
++            log.info("passkey registration rejected: {}", e.getClass().getSimpleName());
++            throw ApiException.badRequest(NOT_VERIFIED);
++        }
++        AuthenticatorData<?> ad = data.getAttestationObject().getAuthenticatorData();
++        AttestedCredentialData acd = ad.getAttestedCredentialData();
++        String credId = B64.encodeToString(acd.getCredentialId());
++        if (credentials.findByCredentialId(credId).isPresent()) throw ApiException.conflict("That passkey is already registered.");
++        String transports = data.getTransports() == null ? "" : String.join(",", data.getTransports().stream().map(AuthenticatorTransport::getValue).toList());
++        String name = req.name() == null || req.name().isBlank() ? "Passkey" : req.name().strip();
++        PasskeyEntities.Credential saved = credentials.save(new PasskeyEntities.Credential(me.userId(), credId, acdConverter.convert(acd), ad.getSignCount(),
++                ad.isFlagUV(), ad.isFlagBE(), ad.isFlagBS(), transports.length() > 120 ? "" : transports, name, now));
++        audit.success(me.userId(), me.deviceId(), "PASSKEY_ADDED", "passkey", saved.getId().toString());
++        metrics.counter("exiwave.auth.passkey", "step", "register", "outcome", "ok").increment();
++        return new Registered(saved.getId(), saved.getName(), saved.getCreatedAt());
++    }
++
++    @Transactional(readOnly = true)
++    public List<PasskeyView> list(AuthenticatedUser me) {
++        return credentials.findByUserIdOrderByCreatedAtAsc(me.userId()).stream()
++                .map(c -> new PasskeyView(c.getId(), c.getName(), c.getCreatedAt(), c.getLastUsedAt())).toList();
++    }
++
++    @Transactional
++    public void delete(AuthenticatedUser me, UUID id) {
++        PasskeyEntities.Credential c = credentials.findByIdAndUserId(id, me.userId()).orElseThrow(() -> ApiException.notFound("Passkey"));
++        credentials.delete(c);
++        audit.success(me.userId(), me.deviceId(), "PASSKEY_REMOVED", "passkey", id.toString());
++    }
++
++    // ------------------------------------------------------------------ sign-in
++
++    /** With a number: that account's passkeys are offered. Without one: discoverable ("pick a passkey"). Same shape either way. */
++    @Transactional
++    public Options loginOptions(LoginOptionsRequest req, String clientIpHash) {
++        rateLimiter.check("passkey:opt:ip:" + clientIpHash, 30, Duration.ofMinutes(10));
++        Instant now = clock.instant();
++        challenges.deleteExpired(now.minus(Duration.ofHours(1)));
++        UUID userId = null;
++        List<PasskeyEntities.Credential> allowed = List.of();
++        if (req != null && req.phoneNumber() != null && !req.phoneNumber().isBlank()) {
++            String phoneHash = phones.hash(phones.normalize(req.phoneNumber()).e164());
++            User u = users.findByPhoneHash(phoneHash).filter(x -> x.getState() != UserState.DELETED).orElse(null);
++            if (u != null) {
++                allowed = credentials.findByUserIdOrderByCreatedAtAsc(u.getId());
++                if (!allowed.isEmpty()) userId = u.getId();
++            }
++        }
++        PasskeyEntities.Challenge ch = newChallenge(PURPOSE_LOGIN, userId);
++        Map<String, Object> pk = new LinkedHashMap<>();
++        pk.put("challenge", B64.encodeToString(ch.getChallenge()));
++        pk.put("timeout", CHALLENGE_TTL.toMillis());
++        pk.put("rpId", rpId);
++        pk.put("allowCredentials", allowed.stream().map(PasskeyService::descriptor).toList());
++        pk.put("userVerification", "required");
++        return new Options(ch.getId(), pk);
++    }
++
++    @Transactional(noRollbackFor = ApiException.class)
++    public AuthResponse login(LoginRequest req, String clientIpHash) {
++        rateLimiter.check("passkey:login:ip:" + clientIpHash, 30, Duration.ofMinutes(10));
++        Instant now = clock.instant();
++        PasskeyEntities.Challenge ch = useChallenge(req.challengeId(), PURPOSE_LOGIN, now);
++        JsonNode c = req.credential();
++        JsonNode r = c.path("response");
++        PasskeyEntities.Credential stored;
++        byte[] credentialId;
++        try {
++            credentialId = B64D.decode(c.path("rawId").isTextual() ? c.path("rawId").asText() : c.path("id").asText());
++        } catch (IllegalArgumentException e) {
++            throw ApiException.badRequest(NOT_RECOGNISED);
++        }
++        stored = credentials.findByCredentialId(B64.encodeToString(credentialId)).orElse(null);
++        if (stored == null || (ch.getUserId() != null && !ch.getUserId().equals(stored.getUserId()))) {
++            metrics.counter("exiwave.auth.passkey", "step", "login", "outcome", "unknown").increment();
++            throw ApiException.badRequest(NOT_RECOGNISED);
++        }
++        rateLimiter.check("passkey:login:acct:" + stored.getUserId(), 20, Duration.ofMinutes(15));
++        AuthenticationData data;
++        try {
++            byte[] handle = r.path("userHandle").isTextual() && !r.path("userHandle").asText().isEmpty() ? b64(r, "userHandle") : null;
++            if (handle != null && !Arrays.equals(handle, uuidBytes(stored.getUserId()))) throw new IllegalArgumentException("user handle mismatch");
++            AttestedCredentialData acd = acdConverter.convert(stored.getAttestedCredential());
++            Set<AuthenticatorTransport> transports = new LinkedHashSet<>();
++            for (String t : stored.getTransports().split(",")) if (!t.isBlank()) transports.add(AuthenticatorTransport.create(t));
++            CredentialRecordImpl record = new CredentialRecordImpl(new NoneAttestationStatement(), stored.isUvInitialized(), stored.isBackupEligible(),
++                    stored.isBackupState(), stored.getSignCount(), acd, null, null, null, transports);
++            AuthenticationRequest ar = new AuthenticationRequest(credentialId, handle, b64(r, "authenticatorData"), b64(r, "clientDataJSON"),
++                    extensionsJson(c), b64(r, "signature"));
++            data = webAuthn.verify(ar, new AuthenticationParameters(serverProperty(ch), record, List.of(credentialId), true, true));
++        } catch (RuntimeException e) {
++            metrics.counter("exiwave.auth.passkey", "step", "login", "outcome", "rejected").increment();
++            audit.record(stored.getUserId(), null, "PASSKEY_SIGN_IN_FAILED", "passkey", stored.getId().toString(), "DENIED", null);
++            log.info("passkey assertion rejected: {}", e.getClass().getSimpleName());
++            throw ApiException.badRequest(NOT_VERIFIED);
++        }
++        AuthenticatorData<?> ad = data.getAuthenticatorData();
++        stored.used(Math.max(stored.getSignCount(), ad.getSignCount()), ad.isFlagUV(), ad.isFlagBS(), now);
++        credentials.save(stored);
++        metrics.counter("exiwave.auth.passkey", "step", "login", "outcome", "ok").increment();
++        return auth.signInVerifiedUser(stored.getUserId(), req.device(), req.deviceId(), "passkey");
++    }
++
++    // ------------------------------------------------------------------ helpers
++
++    private PasskeyEntities.Challenge newChallenge(String purpose, UUID userId) {
++        byte[] bytes = new byte[32];
++        RANDOM.nextBytes(bytes);
++        Instant now = clock.instant();
++        return challenges.save(new PasskeyEntities.Challenge(purpose, userId, bytes, now, now.plus(CHALLENGE_TTL)));
++    }
++
++    /** Single use: consumed before verification, so a failed or replayed response can't try again. */
++    private PasskeyEntities.Challenge useChallenge(UUID id, String purpose, Instant now) {
++        PasskeyEntities.Challenge ch = challenges.findById(id).filter(x -> purpose.equals(x.getPurpose()))
++                .orElseThrow(() -> new ApiException(ErrorCode.VALIDATION_FAILED, EXPIRED));
++        if (!ch.isUsable(now)) throw new ApiException(ErrorCode.VALIDATION_FAILED, EXPIRED);
++        ch.consume(now);
++        challenges.save(ch);
++        return ch;
++    }
++
++    private ServerProperty serverProperty(PasskeyEntities.Challenge ch) {
++        return new ServerProperty(origins, rpId, new DefaultChallenge(ch.getChallenge()));
++    }
++
++    private String extensionsJson(JsonNode credential) {
++        JsonNode ext = credential.path("clientExtensionResults");
++        try { return ext.isObject() ? mapper.writeValueAsString(ext) : null; } catch (Exception e) { return null; }
++    }
++
++    private static Map<String, Object> descriptor(PasskeyEntities.Credential c) {
++        Map<String, Object> d = new LinkedHashMap<>();
++        d.put("type", "public-key");
++        d.put("id", c.getCredentialId());
++        if (!c.getTransports().isBlank()) d.put("transports", List.of(c.getTransports().split(",")));
++        return d;
++    }
++
++    private static byte[] b64(JsonNode n, String field) {
++        JsonNode v = n.path(field);
++        if (!v.isTextual()) throw new IllegalArgumentException("missing " + field);
++        return B64D.decode(v.asText());
++    }
++
++    static byte[] uuidBytes(UUID id) {
++        return ByteBuffer.allocate(16).putLong(id.getMostSignificantBits()).putLong(id.getLeastSignificantBits()).array();
++    }
++
++    /** WebAuthn user handle: the account id's 16 bytes (never the phone number). */
++    static String userHandle(UUID id) { return B64.encodeToString(uuidBytes(id)); }
++
++    @Override
++    public String domain() { return "passkeys"; }
++
++    @Override
++    public void eraseUserData(UUID userId) {
++        credentials.deleteByUserId(userId);
++        challenges.deleteByUserId(userId);
++    }
++}
+diff --git a/src/main/java/com/exiwave/wave/WaveController.java b/src/main/java/com/exiwave/wave/WaveController.java
+index 3d000c6..a0f93a5 100644
+--- a/src/main/java/com/exiwave/wave/WaveController.java
++++ b/src/main/java/com/exiwave/wave/WaveController.java
+@@ -14,7 +14,7 @@ import org.springframework.web.bind.annotation.*;
+ @RequestMapping("/api/v1/wave")
+ @Tag(name = "Wave (nearby share)")
+ public class WaveController {
+-    public record StartRequest(@Size(max = 255) String fileName, @Min(1) long size) {}
++    public record StartRequest(@Size(max = 255) String fileName, @Min(1) long size, Boolean transfer) {}
+     public record JoinRequest(@NotBlank @Pattern(regexp = "\\d{6}") String code) {}
+ 
+     private final WaveService wave;
+@@ -22,7 +22,7 @@ public class WaveController {
+ 
+     @PostMapping
+     public ApiResponse<WaveService.StartResult> start(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody StartRequest req) {
+-        return ApiResponse.ok(wave.start(me, req.fileName(), req.size()));
++        return ApiResponse.ok(wave.start(me, req.fileName(), req.size(), Boolean.TRUE.equals(req.transfer())));
+     }
+ 
+     @PostMapping("/join")
+diff --git a/src/main/java/com/exiwave/wave/WaveService.java b/src/main/java/com/exiwave/wave/WaveService.java
+index cd028fa..74085e2 100644
+--- a/src/main/java/com/exiwave/wave/WaveService.java
++++ b/src/main/java/com/exiwave/wave/WaveService.java
+@@ -25,11 +25,14 @@ import java.util.concurrent.ConcurrentHashMap;
+  */
+ @Service
+ public class WaveService {
+-    public record WaveSession(String code, UUID ownerId, Instant createdAt, Instant expiresAt, String fileName, long size) {}
++    /** {@code transfer}: chat transfer between two phones of the SAME account (WhatsApp "Transfer chats"). */
++    public record WaveSession(String code, UUID ownerId, Instant createdAt, Instant expiresAt, String fileName, long size, boolean transfer) {}
+     public record StartResult(String code, Instant expiresAt, LiveKitAccess livekit) {}
+     public record JoinResult(String fileName, long size, UUID senderId, LiveKitAccess livekit) {}
+ 
+     private static final Duration TTL = Duration.ofMinutes(10);
++    /** Chat transfer: time to sign in on the new phone and scan the code. */
++    private static final Duration TRANSFER_TTL = Duration.ofMinutes(30);
+     private final Map<String, WaveSession> sessions = new ConcurrentHashMap<>();
+     private final Map<String, UUID> claimed = new ConcurrentHashMap<>();
+     private final CallService calls;
+@@ -41,27 +44,31 @@ public class WaveService {
+         this.calls = calls; this.rateLimiter = rateLimiter; this.clock = clock; this.metrics = metrics;
+     }
+ 
+-    public StartResult start(AuthenticatedUser me, String fileName, long size) {
++    public StartResult start(AuthenticatedUser me, String fileName, long size) { return start(me, fileName, size, false); }
++
++    public StartResult start(AuthenticatedUser me, String fileName, long size, boolean transfer) {
+         rateLimiter.check("wave:start:" + me.userId(), 30, Duration.ofHours(1));
+         if (!calls.livekitEnabled()) throw ApiException.invalidState("Wave is not available right now.");
+         if (size <= 0 || size > 200L * 1024 * 1024) throw ApiException.badRequest("Files up to 200 MB can be waved.");
+         Instant now = clock.instant();
+         String code;
+         do { code = Hashing.randomDigits(6); } while (sessions.containsKey(code));
+-        sessions.put(code, new WaveSession(code, me.userId(), now, now.plus(TTL), fileName == null ? "file" : fileName, size));
++        sessions.put(code, new WaveSession(code, me.userId(), now, now.plus(transfer ? TRANSFER_TTL : TTL), fileName == null ? "file" : fileName, size, transfer));
+         metrics.counter("exiwave.wave.started").increment();
+-        return new StartResult(code, now.plus(TTL), calls.mintLiveKit("wave-" + code, me.userId().toString()));
++        // Same account on both ends for a transfer: distinct room identities so neither phone is kicked.
++        return new StartResult(code, now.plus(transfer ? TRANSFER_TTL : TTL), calls.mintLiveKit("wave-" + code, me.userId() + (transfer ? ":old" : "")));
+     }
+ 
+     public JoinResult join(AuthenticatedUser me, String code, String clientIpHash) {
+         rateLimiter.check("wave:join:ip:" + clientIpHash, 30, Duration.ofMinutes(10)); // 6 digits — keep guessing expensive
+         WaveSession s = sessions.get(code == null ? "" : code.trim());
+         if (s == null || s.expiresAt().isBefore(clock.instant())) throw ApiException.notFound("That code isn't valid or has expired.");
+-        if (s.ownerId().equals(me.userId())) throw ApiException.badRequest("That's your own code.");
++        if (s.transfer() && !s.ownerId().equals(me.userId())) throw ApiException.notFound("That code isn't valid or has expired.");
++        if (!s.transfer() && s.ownerId().equals(me.userId())) throw ApiException.badRequest("That's your own code.");
+         UUID prev = claimed.putIfAbsent(code, me.userId());
+         if (prev != null && !prev.equals(me.userId())) throw ApiException.invalidState("Someone has already received this file.");
+         metrics.counter("exiwave.wave.joined").increment();
+-        return new JoinResult(s.fileName(), s.size(), s.ownerId(), calls.mintLiveKit("wave-" + code, me.userId().toString()));
++        return new JoinResult(s.fileName(), s.size(), s.ownerId(), calls.mintLiveKit("wave-" + code, me.userId() + (s.transfer() ? ":new" : "")));
+     }
+ 
+     public void end(AuthenticatedUser me, String code) {
+diff --git a/src/main/resources/application.yml b/src/main/resources/application.yml
+index 23d7f8e..c249d47 100644
+--- a/src/main/resources/application.yml
++++ b/src/main/resources/application.yml
+@@ -227,6 +227,18 @@ exiwave:
+     youtube-api-key: ${EXIWAVE_YOUTUBE_API_KEY:}             # Google Cloud API key with YouTube Data API v3 enabled
+     spotify-client-id: ${EXIWAVE_SPOTIFY_CLIENT_ID:}          # Spotify developer app (client credentials)
+     spotify-client-secret: ${EXIWAVE_SPOTIFY_CLIENT_SECRET:}
++  # GIF & sticker search (proxied so the key never ships in the apps). Without a key the pickers say "not available".
++  gifs:
++    giphy-api-key: ${EXIWAVE_GIPHY_API_KEY:}
++    rating: pg-13
++  # Passkeys (WebAuthn). rp-id must be the registrable domain the web app runs under; Android also needs
++  # https://<rp-id>/.well-known/assetlinks.json listing the app (delegate_permission/common.get_login_creds).
++  passkeys:
++    rp-id: ${EXIWAVE_PASSKEYS_RP_ID:exiwave.org}
++    rp-name: ExiWave
++    origins: ${EXIWAVE_PASSKEYS_ORIGINS:https://exiwave.org,https://web.exiwave.org,https://www.exiwave.org}
++    # comma-separated "android:apk-key-hash:<base64url SHA-256 of the signing cert>" (one per signing key)
++    android-origins: ${EXIWAVE_PASSKEYS_ANDROID_ORIGINS:}
+   connect:
+     # base64 32-byte AES key for connector credentials / webhook secrets (Secrets Manager in prod)
+     secret-key: ${EXIWAVE_CONNECT_SECRET_KEY:}
+diff --git a/src/main/resources/db/migration/V28__announcements_passkeys_languages.sql b/src/main/resources/db/migration/V28__announcements_passkeys_languages.sql
+new file mode 100644
+index 0000000..f6dc404
+--- /dev/null
++++ b/src/main/resources/db/migration/V28__announcements_passkeys_languages.sql
+@@ -0,0 +1,40 @@
++-- WhatsApp parity, rounds 6–7: community announcement groups, passkeys, profile languages.
++
++-- Profile languages: up to 5 lower-case codes, comma-separated ("en,te"). Shown under the name, like the display name.
++ALTER TABLE app_user ADD COLUMN languages varchar(32) NOT NULL DEFAULT '';
++
++-- Community announcement group: an ordinary group (only admins post) whose membership mirrors the community.
++ALTER TABLE circle ADD COLUMN announcement_group_id UUID;
++ALTER TABLE group_chat ADD COLUMN community_id UUID;
++CREATE INDEX group_chat_community ON group_chat (community_id) WHERE community_id IS NOT NULL;
++
++-- Passkeys (WebAuthn). The public key and its metadata are stored as the authenticator's
++-- attested-credential-data bytes; nothing secret is kept server-side.
++CREATE TABLE passkey_credential (
++    id                    UUID         PRIMARY KEY,
++    user_id               UUID         NOT NULL REFERENCES app_user (id) ON DELETE CASCADE,
++    credential_id         varchar(1400) NOT NULL,          -- base64url of the raw credential id
++    attested_credential   bytea        NOT NULL,
++    sign_count            bigint       NOT NULL DEFAULT 0,
++    uv_initialized        boolean      NOT NULL DEFAULT false,
++    backup_eligible       boolean      NOT NULL DEFAULT false,
++    backup_state          boolean      NOT NULL DEFAULT false,
++    transports            varchar(120) NOT NULL DEFAULT '',
++    name                  varchar(64)  NOT NULL,
++    created_at            TIMESTAMPTZ  NOT NULL,
++    last_used_at          TIMESTAMPTZ
++);
++CREATE UNIQUE INDEX passkey_credential_cred_unique ON passkey_credential (credential_id);
++CREATE INDEX passkey_credential_user ON passkey_credential (user_id);
++
++-- Short-lived, single-use WebAuthn challenges (registration while signed in, or sign-in).
++CREATE TABLE passkey_challenge (
++    id          UUID        PRIMARY KEY,
++    purpose     varchar(12) NOT NULL,          -- REGISTER | LOGIN
++    user_id     UUID,                          -- REGISTER: the signed-in user; LOGIN: set when a number was given
++    challenge   bytea       NOT NULL,
++    created_at  TIMESTAMPTZ NOT NULL,
++    expires_at  TIMESTAMPTZ NOT NULL,
++    used_at     TIMESTAMPTZ
++);
++CREATE INDEX passkey_challenge_expires ON passkey_challenge (expires_at);
+diff --git a/src/test/java/com/exiwave/assistant/TranslationParseTest.java b/src/test/java/com/exiwave/assistant/TranslationParseTest.java
+new file mode 100644
+index 0000000..e714122
+--- /dev/null
++++ b/src/test/java/com/exiwave/assistant/TranslationParseTest.java
+@@ -0,0 +1,31 @@
++package com.exiwave.assistant;
++
++import com.fasterxml.jackson.databind.ObjectMapper;
++import org.junit.jupiter.api.Test;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++class TranslationParseTest {
++    private final ObjectMapper mapper = new ObjectMapper();
++
++    @Test
++    void json_withDetectedLanguage() {
++        var r = AssistantService.parseTranslation("{\"sourceLang\":\"TE\",\"text\":\"Hello\"}", mapper);
++        assertThat(r.text()).isEqualTo("Hello");
++        assertThat(r.sourceLang()).isEqualTo("te");
++    }
++
++    @Test
++    void codeFenceAndBadLanguage() {
++        var r = AssistantService.parseTranslation("```json\n{\"sourceLang\":\"??\",\"text\":\"Namaste\"}\n```", mapper);
++        assertThat(r.text()).isEqualTo("Namaste");
++        assertThat(r.sourceLang()).isNull();
++    }
++
++    @Test
++    void plainTextFallsBackToWholeAnswer() {
++        var r = AssistantService.parseTranslation("\"Good morning\"", mapper);
++        assertThat(r.text()).isEqualTo("Good morning");
++        assertThat(r.sourceLang()).isNull();
++    }
++}
+diff --git a/src/test/java/com/exiwave/gifs/GifServiceTest.java b/src/test/java/com/exiwave/gifs/GifServiceTest.java
+new file mode 100644
+index 0000000..b1d312d
+--- /dev/null
++++ b/src/test/java/com/exiwave/gifs/GifServiceTest.java
+@@ -0,0 +1,51 @@
++package com.exiwave.gifs;
++
++import com.fasterxml.jackson.databind.ObjectMapper;
++import org.junit.jupiter.api.Test;
++
++import java.util.List;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++class GifServiceTest {
++    private final ObjectMapper mapper = new ObjectMapper();
++
++    private static final String BODY = """
++            {"data":[
++              {"id":"a1","title":"Happy dance","images":{
++                 "original":{"url":"https://g/a1.gif","mp4":"https://g/a1.mp4","webp":"https://g/a1.webp","width":"480","height":"270"},
++                 "fixed_width":{"url":"https://g/a1_200.gif","size":"812345","webp":"https://g/a1_200.webp","webp_size":"345678"},
++                 "fixed_width_small":{"url":"https://g/a1_100.gif","webp":"https://g/a1_100.webp"}}},
++              {"id":"a2","title":"","images":{
++                 "original":{"url":"https://g/a2.gif","width":"100","height":"100"},
++                 "fixed_width":{"url":"https://g/a2_200.gif","size":"12000"}}},
++              {"id":"big","images":{"original":{"url":"https://g/big.gif","mp4":"https://g/big.mp4"},
++                 "fixed_width":{"url":"https://g/big_200.gif","size":"9000000"}}},
++              {"title":"no id","images":{"original":{"url":"https://g/x.gif"}}}
++            ]}""";
++
++    @Test
++    void parse_prefersMp4_addsResendableImage_skipsHugeAndBroken() throws Exception {
++        List<GifService.Item> items = GifService.parse(mapper.readTree(BODY), GifService.Kind.GIFS);
++        assertThat(items).extracting(GifService.Item::id).containsExactly("a1", "a2");
++        GifService.Item a1 = items.get(0);
++        assertThat(a1.url()).isEqualTo("https://g/a1.mp4");
++        assertThat(a1.previewUrl()).isEqualTo("https://g/a1_100.webp");
++        assertThat(a1.width()).isEqualTo(480);
++        assertThat(a1.height()).isEqualTo(270);
++        assertThat(a1.gifUrl()).isEqualTo("https://g/a1_200.webp");
++        assertThat(a1.gifMime()).isEqualTo("image/webp");
++        assertThat(a1.gifBytes()).isEqualTo(345678L);
++        GifService.Item a2 = items.get(1);
++        assertThat(a2.url()).isEqualTo("https://g/a2.gif");
++        assertThat(a2.gifUrl()).isEqualTo("https://g/a2_200.gif");
++        assertThat(a2.gifMime()).isEqualTo("image/gif");
++        assertThat(a2.gifBytes()).isEqualTo(12000L);
++    }
++
++    @Test
++    void parse_stickersKeepTransparency() throws Exception {
++        List<GifService.Item> items = GifService.parse(mapper.readTree(BODY), GifService.Kind.STICKERS);
++        assertThat(items.get(0).url()).isEqualTo("https://g/a1.webp");
++    }
++}
+diff --git a/src/test/java/com/exiwave/it/Round67IT.java b/src/test/java/com/exiwave/it/Round67IT.java
+new file mode 100644
+index 0000000..2333ecb
+--- /dev/null
++++ b/src/test/java/com/exiwave/it/Round67IT.java
+@@ -0,0 +1,334 @@
++package com.exiwave.it;
++
++import com.fasterxml.jackson.databind.JsonNode;
++import com.webauthn4j.converter.AttestationObjectConverter;
++import com.webauthn4j.converter.util.ObjectConverter;
++import com.webauthn4j.data.attestation.AttestationObject;
++import com.webauthn4j.data.attestation.authenticator.AAGUID;
++import com.webauthn4j.data.attestation.authenticator.AttestedCredentialData;
++import com.webauthn4j.data.attestation.authenticator.AuthenticatorData;
++import com.webauthn4j.data.attestation.authenticator.EC2COSEKey;
++import com.webauthn4j.data.attestation.statement.COSEAlgorithmIdentifier;
++import com.webauthn4j.data.attestation.statement.NoneAttestationStatement;
++import com.webauthn4j.data.extension.authenticator.RegistrationExtensionAuthenticatorOutput;
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.http.MediaType;
++import org.springframework.jdbc.core.JdbcTemplate;
++
++import java.nio.ByteBuffer;
++import java.nio.charset.StandardCharsets;
++import java.security.*;
++import java.security.interfaces.ECPublicKey;
++import java.security.spec.ECGenParameterSpec;
++import java.util.*;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
++
++/** Rounds 6–7 WhatsApp parity: translate & writing help, GIF search, community announcements, passkeys, profile languages. */
++class Round67IT extends AbstractIT {
++    private static final String CT = Base64.getEncoder().encodeToString("opaque".getBytes(StandardCharsets.UTF_8));
++    private static final Base64.Encoder B64 = Base64.getUrlEncoder().withoutPadding();
++    private static final String ORIGIN = "https://web.exiwave.org";
++    private static final String RP_ID = "exiwave.org";
++
++    @Autowired JdbcTemplate jdbc;
++
++    // ------------------------------------------------------------------ assistant text tools
++
++    @Test
++    void translateAndRewrite_withoutProvider_sayNotAvailable() throws Exception {
++        Session me = signUp();
++        JsonNode t = body(postJson("/api/v1/assistant/translate", me, Map.of("text", "నమస్కారం", "targetLang", "en")).andExpect(status(409)).andReturn());
++        assertThat(t.get("message").asText()).isEqualTo("Translation isn't available right now.");
++        JsonNode r = body(postJson("/api/v1/assistant/rewrite", me, Map.of("text", "pls come tmrw", "style", "formal")).andExpect(status(409)).andReturn());
++        assertThat(r.get("message").asText()).isEqualTo("Writing help isn't available right now.");
++        // validation still applies first
++        postJson("/api/v1/assistant/rewrite", me, Map.of("text", "hi", "style", "poetic")).andExpect(status(400));
++        postJson("/api/v1/assistant/translate", me, Map.of("text", "x".repeat(4001), "targetLang", "en")).andExpect(status(400));
++        postJson("/api/v1/assistant/translate", me, Map.of("text", "hello")).andExpect(status(400));
++    }
++
++    // ------------------------------------------------------------------ GIFs
++
++    @Test
++    void gifs_withoutKey_areUnavailable() throws Exception {
++        Session me = signUp();
++        for (String path : List.of("/api/v1/gifs/search?q=cat&limit=5", "/api/v1/gifs/trending", "/api/v1/gifs/stickers/search?q=hi", "/api/v1/gifs/stickers/trending?limit=3")) {
++            JsonNode d = data(getAs(path, me).andExpect(status(200)).andReturn());
++            assertThat(d.get("available").asBoolean()).as(path).isFalse();
++            assertThat(d.get("items")).as(path).isEmpty();
++        }
++        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/v1/gifs/trending")).andExpect(status(401));
++    }
++
++    // ------------------------------------------------------------------ community announcements
++
++    @Test
++    void communityAnnouncements_mirrorMembership_onlyAdminsPost() throws Exception {
++        Session owner = signUp(), member = signUp(), mod = signUp();
++        JsonNode c = data(postJson("/api/v1/circles", owner, Map.of("name", "Lakeview Residents", "kind", "INTEREST")).andExpect(status(200)).andReturn());
++        String circleId = c.get("id").asText();
++        assertThat(c.hasNonNull("announcementGroupId")).isTrue();
++        String groupId = c.get("announcementGroupId").asText();
++
++        JsonNode g = data(getAs("/api/v1/groups/" + groupId, owner).andExpect(status(200)).andReturn());
++        assertThat(g.get("onlyAdminsPost").asBoolean()).isTrue();
++        assertThat(g.get("myRole").asText()).isEqualTo("OWNER");
++        assertThat(g.get("name").asText()).isEqualTo("Lakeview Residents");
++
++        // joining the community puts you in the announcement group as a member
++        postJson("/api/v1/circles/" + circleId + "/invites", owner, Map.of("userIds", List.of(member.userId(), mod.userId()))).andExpect(status(200));
++        assertThat(data(getAs("/api/v1/groups/" + groupId, member).andExpect(status(200)).andReturn()).get("myRole").asText()).isEqualTo("MEMBER");
++        assertThat(data(getAs("/api/v1/circles/" + circleId, member).andReturn()).get("announcementGroupId").asText()).isEqualTo(groupId);
++
++        // only admins post
++        postJson("/api/v1/messages/group", member, Map.of("groupId", groupId, "clientMessageId", "a1", "contentType", "text", "ciphertext", CT)).andExpect(status(403));
++        postJson("/api/v1/messages/group", owner, Map.of("groupId", groupId, "clientMessageId", "a2", "contentType", "text", "ciphertext", CT)).andExpect(status(200));
++
++        // community moderators are group admins (and may post)
++        mvc.perform(auth(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/api/v1/circles/" + circleId + "/members/" + mod.userId() + "/role?role=MODERATOR"), owner))
++                .andExpect(status(200));
++        assertThat(data(getAs("/api/v1/groups/" + groupId, mod).andReturn()).get("myRole").asText()).isEqualTo("ADMIN");
++        postJson("/api/v1/messages/group", mod, Map.of("groupId", groupId, "clientMessageId", "a3", "contentType", "text", "ciphertext", CT)).andExpect(status(200));
++
++        // membership is managed by the community: no direct leave / add / open posting
++        postJson("/api/v1/groups/" + groupId + "/leave", member).andExpect(status(409));
++        patchJson("/api/v1/groups/" + groupId + "/settings", owner, Map.of("whoCanSendMessages", "ALL_MEMBERS")).andExpect(status(409));
++        getAs("/api/v1/groups/" + groupId + "/invite-link", owner).andExpect(status(409));
++
++        // admins only for the endpoint; it is idempotent
++        postJson("/api/v1/circles/" + circleId + "/announcements", member).andExpect(status(403));
++        assertThat(data(postJson("/api/v1/circles/" + circleId + "/announcements", owner).andExpect(status(200)).andReturn()).get("groupId").asText()).isEqualTo(groupId);
++
++        // leaving / being removed from the community takes you out of the group
++        postJson("/api/v1/circles/" + circleId + "/leave", member).andExpect(status(200));
++        getAs("/api/v1/groups/" + groupId, member).andExpect(status(404));
++        deleteAs("/api/v1/circles/" + circleId + "/members/" + mod.userId(), owner).andExpect(status(200));
++        getAs("/api/v1/groups/" + groupId, mod).andExpect(status(404));
++        JsonNode left = data(getAs("/api/v1/groups/" + groupId + "/members", owner).andExpect(status(200)).andReturn());
++        assertThat(left).hasSize(1);
++
++        // deleting the community deletes its announcement group
++        deleteAs("/api/v1/circles/" + circleId, owner).andExpect(status(200));
++        getAs("/api/v1/groups/" + groupId, owner).andExpect(status(404));
++    }
++
++    @Test
++    void communityAnnouncements_backfilledForOldCommunity() throws Exception {
++        Session owner = signUp(), member = signUp();
++        String circleId = data(postJson("/api/v1/circles", owner, Map.of("name", "Old Club", "kind", "FRIENDS")).andReturn()).get("id").asText();
++        postJson("/api/v1/circles/" + circleId + "/invites", owner, Map.of("userIds", List.of(member.userId()))).andExpect(status(200));
++        // simulate a community created before announcements existed
++        String oldGroup = data(getAs("/api/v1/circles/" + circleId, owner).andReturn()).get("announcementGroupId").asText();
++        jdbc.update("UPDATE circle SET announcement_group_id = NULL WHERE id = ?", UUID.fromString(circleId));
++        assertThat(data(getAs("/api/v1/circles/" + circleId, owner).andReturn()).hasNonNull("announcementGroupId")).isFalse();
++
++        String gid = data(postJson("/api/v1/circles/" + circleId + "/announcements", owner).andExpect(status(200)).andReturn()).get("groupId").asText();
++        assertThat(gid).isNotEqualTo(oldGroup);
++        assertThat(data(getAs("/api/v1/groups/" + gid, member).andExpect(status(200)).andReturn()).get("myRole").asText()).isEqualTo("MEMBER");
++        assertThat(data(getAs("/api/v1/groups/" + gid, owner).andReturn()).get("myRole").asText()).isEqualTo("OWNER");
++    }
++
++    // ------------------------------------------------------------------ profile languages
++
++    @Test
++    void profileLanguages_roundTripAndValidation() throws Exception {
++        Session me = signUp(), other = signUp();
++        assertThat(data(getAs("/api/v1/users/me", me).andReturn()).get("languages")).isEmpty();
++        JsonNode m = data(patchJson("/api/v1/users/me", me, Map.of("languages", List.of("TE", "en", "te"))).andExpect(status(200)).andReturn());
++        assertThat(m.get("languages").toString()).isEqualTo("[\"te\",\"en\"]");
++        assertThat(data(getAs("/api/v1/users/me", me).andReturn()).get("languages").toString()).isEqualTo("[\"te\",\"en\"]");
++        // visible to others on the profile, like the name
++        assertThat(data(getAs("/api/v1/contacts/profile/" + me.userId(), other).andExpect(status(200)).andReturn()).get("languages").toString()).isEqualTo("[\"te\",\"en\"]");
++        // other fields left alone keep the languages
++        patchJson("/api/v1/users/me", me, Map.of("about", "Hi")).andExpect(status(200));
++        assertThat(data(getAs("/api/v1/users/me", me).andReturn()).get("languages")).hasSize(2);
++
++        patchJson("/api/v1/users/me", me, Map.of("languages", List.of("en", "te", "ta", "hi", "kn", "ml"))).andExpect(status(400));
++        patchJson("/api/v1/users/me", me, Map.of("languages", List.of("english"))).andExpect(status(400));
++        patchJson("/api/v1/users/me", me, Map.of("languages", List.of("e1"))).andExpect(status(400));
++        assertThat(data(patchJson("/api/v1/users/me", me, Map.of("languages", List.of())).andExpect(status(200)).andReturn()).get("languages")).isEmpty();
++    }
++
++    // ------------------------------------------------------------------ passkeys
++
++    /** A software passkey (EC P-256, "none" attestation), standing in for the phone's or browser's authenticator. */
++    private static final class SoftwareAuthenticator {
++        final KeyPair keys;
++        final byte[] credentialId = new byte[32];
++        int counter = 0;
++
++        SoftwareAuthenticator() throws Exception {
++            KeyPairGenerator g = KeyPairGenerator.getInstance("EC");
++            g.initialize(new ECGenParameterSpec("secp256r1"));
++            keys = g.generateKeyPair();
++            new SecureRandom().nextBytes(credentialId);
++        }
++
++        String id() { return B64.encodeToString(credentialId); }
++
++        Map<String, Object> register(String challenge, String origin) throws Exception {
++            byte flags = (byte) (AuthenticatorData.BIT_UP | AuthenticatorData.BIT_UV | AuthenticatorData.BIT_AT);
++            AttestedCredentialData acd = new AttestedCredentialData(AAGUID.ZERO, credentialId,
++                    EC2COSEKey.create((ECPublicKey) keys.getPublic(), COSEAlgorithmIdentifier.ES256));
++            AuthenticatorData<RegistrationExtensionAuthenticatorOutput> ad = new AuthenticatorData<>(sha256(RP_ID.getBytes(StandardCharsets.UTF_8)), flags, 0, acd);
++            byte[] attObj = new AttestationObjectConverter(new ObjectConverter()).convertToBytes(new AttestationObject(ad, new NoneAttestationStatement()));
++            byte[] clientData = clientData("webauthn.create", challenge, origin);
++            return Map.of("id", id(), "rawId", id(), "type", "public-key", "authenticatorAttachment", "platform", "clientExtensionResults", Map.of("credProps", Map.of("rk", true)),
++                    "response", Map.of("clientDataJSON", B64.encodeToString(clientData), "attestationObject", B64.encodeToString(attObj), "transports", List.of("internal", "hybrid")));
++        }
++
++        Map<String, Object> assert_(String challenge, String origin, UUID userId, PrivateKey signer) throws Exception {
++            counter++;
++            byte[] authData = ByteBuffer.allocate(37).put(sha256(RP_ID.getBytes(StandardCharsets.UTF_8)))
++                    .put((byte) (AuthenticatorData.BIT_UP | AuthenticatorData.BIT_UV)).putInt(counter).array();
++            byte[] clientData = clientData("webauthn.get", challenge, origin);
++            Signature s = Signature.getInstance("SHA256withECDSA");
++            s.initSign(signer);
++            s.update(authData);
++            s.update(sha256(clientData));
++            byte[] handle = ByteBuffer.allocate(16).putLong(userId.getMostSignificantBits()).putLong(userId.getLeastSignificantBits()).array();
++            return Map.of("id", id(), "rawId", id(), "type", "public-key", "clientExtensionResults", Map.of(),
++                    "response", Map.of("clientDataJSON", B64.encodeToString(clientData), "authenticatorData", B64.encodeToString(authData),
++                            "signature", B64.encodeToString(s.sign()), "userHandle", B64.encodeToString(handle)));
++        }
++
++        Map<String, Object> assert_(String challenge, String origin, UUID userId) throws Exception { return assert_(challenge, origin, userId, keys.getPrivate()); }
++
++        private static byte[] clientData(String type, String challenge, String origin) {
++            return ("{\"type\":\"" + type + "\",\"challenge\":\"" + challenge + "\",\"origin\":\"" + origin + "\",\"crossOrigin\":false}").getBytes(StandardCharsets.UTF_8);
++        }
++    }
++
++    private static byte[] sha256(byte[] b) throws Exception { return MessageDigest.getInstance("SHA-256").digest(b); }
++
++    private org.springframework.test.web.servlet.ResultActions anon(String path, Object body) throws Exception {
++        String ip = "10.77." + (int) (Math.random() * 250 + 1) + "." + (int) (Math.random() * 250 + 1);
++        return mvc.perform(post(path).with(r -> { r.setRemoteAddr(ip); return r; }).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(body)));
++    }
++
++    private static Map<String, Object> device() { return Map.of("name", "Chrome", "platform", "WEB", "appVersion", "1.0.0"); }
++
++    private JsonNode loginOptions(Object body) throws Exception {
++        return data(anon("/api/v1/auth/passkeys/login/options", body).andExpect(status(200)).andReturn());
++    }
++
++    @Test
++    void passkeys_registerListSignInAndRemove_withSoftwareKey() throws Exception {
++        Session me = signUp();
++        SoftwareAuthenticator key = new SoftwareAuthenticator();
++
++        // registration options: WebAuthn JSON shapes
++        JsonNode opt = data(postJson("/api/v1/auth/passkeys/register/options", me).andExpect(status(200)).andReturn());
++        JsonNode pk = opt.get("publicKey");
++        assertThat(pk.get("rp").get("id").asText()).isEqualTo(RP_ID);
++        assertThat(pk.get("user").get("name").asText()).isEqualTo(me.phone());
++        assertThat(pk.get("challenge").asText()).matches("[A-Za-z0-9_-]{43}");
++        assertThat(pk.get("pubKeyCredParams").get(0).get("alg").asInt()).isEqualTo(-7);
++        assertThat(pk.get("authenticatorSelection").get("residentKey").asText()).isEqualTo("required");
++        assertThat(pk.get("attestation").asText()).isEqualTo("none");
++
++        // a response for the wrong origin / wrong challenge is refused, and burns the challenge
++        postJson("/api/v1/auth/passkeys/register", me, Map.of("challengeId", opt.get("challengeId").asText(),
++                "credential", key.register(pk.get("challenge").asText(), "https://evil.example"))).andExpect(status(400));
++        postJson("/api/v1/auth/passkeys/register", me, Map.of("challengeId", opt.get("challengeId").asText(),
++                "credential", key.register(pk.get("challenge").asText(), ORIGIN))).andExpect(status(400));
++        opt = data(postJson("/api/v1/auth/passkeys/register/options", me).andExpect(status(200)).andReturn());
++        postJson("/api/v1/auth/passkeys/register", me, Map.of("challengeId", opt.get("challengeId").asText(),
++                "credential", key.register(B64.encodeToString(new byte[32]), ORIGIN))).andExpect(status(400));
++
++        // a valid "none"-attestation registration
++        opt = data(postJson("/api/v1/auth/passkeys/register/options", me).andExpect(status(200)).andReturn());
++        JsonNode reg = data(postJson("/api/v1/auth/passkeys/register", me, Map.of("challengeId", opt.get("challengeId").asText(),
++                "credential", key.register(opt.get("publicKey").get("challenge").asText(), ORIGIN), "name", "My laptop")).andExpect(status(200)).andReturn());
++        assertThat(reg.get("name").asText()).isEqualTo("My laptop");
++        String passkeyId = reg.get("id").asText();
++        JsonNode list = data(getAs("/api/v1/auth/passkeys", me).andExpect(status(200)).andReturn());
++        assertThat(list).hasSize(1);
++        assertThat(list.get(0).hasNonNull("lastUsedAt")).isFalse();
++        // it is now excluded from new registrations
++        JsonNode again = data(postJson("/api/v1/auth/passkeys/register/options", me).andReturn());
++        assertThat(again.get("publicKey").get("excludeCredentials").get(0).get("id").asText()).isEqualTo(key.id());
++
++        // sign-in with the number: the passkey is offered
++        JsonNode lo = loginOptions(Map.of("phoneNumber", me.phone()));
++        assertThat(lo.get("publicKey").get("rpId").asText()).isEqualTo(RP_ID);
++        assertThat(lo.get("publicKey").get("allowCredentials").get(0).get("id").asText()).isEqualTo(key.id());
++        Map<String, Object> assertion = key.assert_(lo.get("publicKey").get("challenge").asText(), ORIGIN, me.userId());
++        JsonNode session = data(anon("/api/v1/auth/passkeys/login", Map.of("challengeId", lo.get("challengeId").asText(), "credential", assertion, "device", device()))
++                .andExpect(status(200)).andReturn());
++        assertThat(session.get("userId").asText()).isEqualTo(me.userId().toString());
++        Session web = new Session(me.userId(), UUID.fromString(session.get("deviceId").asText()), session.get("token").asText(), session.get("refreshToken").asText(), me.phone());
++        getAs("/api/v1/users/me", web).andExpect(status(200));
++        assertThat(data(getAs("/api/v1/auth/passkeys", me).andReturn()).get(0).hasNonNull("lastUsedAt")).isTrue();
++
++        // challenges are single-use
++        anon("/api/v1/auth/passkeys/login", Map.of("challengeId", lo.get("challengeId").asText(), "credential", assertion, "device", device())).andExpect(status(400));
++
++        // discoverable sign-in (no number) works too
++        JsonNode disc = loginOptions(Map.of());
++        assertThat(disc.get("publicKey").get("allowCredentials")).isEmpty();
++        anon("/api/v1/auth/passkeys/login", Map.of("challengeId", disc.get("challengeId").asText(),
++                "credential", key.assert_(disc.get("publicKey").get("challenge").asText(), ORIGIN, me.userId()), "device", device(),
++                "deviceId", web.deviceId().toString())).andExpect(status(200));
++
++        // a signature from another key is refused
++        JsonNode bad = loginOptions(Map.of());
++        KeyPairGenerator g = KeyPairGenerator.getInstance("EC");
++        g.initialize(new ECGenParameterSpec("secp256r1"));
++        anon("/api/v1/auth/passkeys/login", Map.of("challengeId", bad.get("challengeId").asText(),
++                "credential", key.assert_(bad.get("publicKey").get("challenge").asText(), ORIGIN, me.userId(), g.generateKeyPair().getPrivate()), "device", device()))
++                .andExpect(status(400));
++
++        // expired challenges are refused
++        JsonNode old = loginOptions(Map.of());
++        jdbc.update("UPDATE passkey_challenge SET expires_at = now() - interval '1 minute' WHERE id = ?", UUID.fromString(old.get("challengeId").asText()));
++        anon("/api/v1/auth/passkeys/login", Map.of("challengeId", old.get("challengeId").asText(),
++                "credential", key.assert_(old.get("publicKey").get("challenge").asText(), ORIGIN, me.userId()), "device", device())).andExpect(status(400));
++
++        // a registration challenge can't be used to sign in, and unknown challenge ids are refused
++        JsonNode regOpt = data(postJson("/api/v1/auth/passkeys/register/options", me).andReturn());
++        anon("/api/v1/auth/passkeys/login", Map.of("challengeId", regOpt.get("challengeId").asText(),
++                "credential", key.assert_(regOpt.get("publicKey").get("challenge").asText(), ORIGIN, me.userId()), "device", device())).andExpect(status(400));
++        anon("/api/v1/auth/passkeys/login", Map.of("challengeId", UUID.randomUUID().toString(), "credential", assertion, "device", device())).andExpect(status(400));
++
++        // removing it: no longer listed, offered or accepted
++        Session other = signUp();
++        deleteAs("/api/v1/auth/passkeys/" + passkeyId, other).andExpect(status(404));
++        deleteAs("/api/v1/auth/passkeys/" + passkeyId, me).andExpect(status(200));
++        assertThat(data(getAs("/api/v1/auth/passkeys", me).andReturn())).isEmpty();
++        JsonNode gone = loginOptions(Map.of("phoneNumber", me.phone()));
++        assertThat(gone.get("publicKey").get("allowCredentials")).isEmpty();
++        anon("/api/v1/auth/passkeys/login", Map.of("challengeId", gone.get("challengeId").asText(),
++                "credential", key.assert_(gone.get("publicKey").get("challenge").asText(), ORIGIN, me.userId()), "device", device())).andExpect(status(400));
++    }
++
++    @Test
++    void passkeySignIn_onNewDevice_stillAsksForTwoStepPin() throws Exception {
++        Session me = signUp();
++        SoftwareAuthenticator key = new SoftwareAuthenticator();
++        JsonNode opt = data(postJson("/api/v1/auth/passkeys/register/options", me).andReturn());
++        postJson("/api/v1/auth/passkeys/register", me, Map.of("challengeId", opt.get("challengeId").asText(),
++                "credential", key.register(opt.get("publicKey").get("challenge").asText(), ORIGIN))).andExpect(status(200));
++        putJson("/api/v1/auth/two-step", me, Map.of("pin", "135790")).andExpect(status(200));
++
++        JsonNode lo = loginOptions(Map.of("phoneNumber", me.phone()));
++        JsonNode r = data(anon("/api/v1/auth/passkeys/login", Map.of("challengeId", lo.get("challengeId").asText(),
++                "credential", key.assert_(lo.get("publicKey").get("challenge").asText(), ORIGIN, me.userId()), "device", device())).andExpect(status(200)).andReturn());
++        assertThat(r.hasNonNull("token")).isFalse();
++        String challengeId = r.get("twoStep").get("challengeId").asText();
++        JsonNode done = data(anon("/api/v1/auth/two-step/verify", Map.of("challengeId", challengeId, "pin", "135790")).andExpect(status(200)).andReturn());
++        assertThat(done.get("userId").asText()).isEqualTo(me.userId().toString());
++        assertThat(done.get("token").asText()).isNotBlank();
++    }
++
++    @Test
++    void passkeyEndpoints_needSignInExceptLogin() throws Exception {
++        mvc.perform(post("/api/v1/auth/passkeys/register/options").contentType(MediaType.APPLICATION_JSON).content("{}")).andExpect(status(401));
++        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/v1/auth/passkeys")).andExpect(status(401));
++        anon("/api/v1/auth/passkeys/login/options", Map.of("phoneNumber", "+919000000001")).andExpect(status(200));
++        anon("/api/v1/auth/passkeys/login", Map.of("challengeId", UUID.randomUUID().toString(), "credential", Map.of("id", "AAAA"), "device", device())).andExpect(status(400));
++    }
++}
+diff --git a/src/test/java/com/exiwave/wave/WaveTransferTest.java b/src/test/java/com/exiwave/wave/WaveTransferTest.java
+new file mode 100644
+index 0000000..ad8d646
+--- /dev/null
++++ b/src/test/java/com/exiwave/wave/WaveTransferTest.java
+@@ -0,0 +1,51 @@
++package com.exiwave.wave;
++
++import com.exiwave.calls.CallService;
++import com.exiwave.calls.dto.CallDtos.LiveKitAccess;
++import com.exiwave.common.error.ApiException;
++import com.exiwave.common.ratelimit.RateLimiter;
++import com.exiwave.common.security.AuthenticatedUser;
++import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
++import org.junit.jupiter.api.Test;
++
++import java.time.Clock;
++import java.time.Instant;
++import java.util.UUID;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++import static org.mockito.ArgumentMatchers.anyString;
++import static org.mockito.Mockito.*;
++
++/** Chat transfer over Wave: only the same account can join, with distinct room identities; normal waves unchanged. */
++class WaveTransferTest {
++    private final CallService calls = mock(CallService.class);
++    private final WaveService wave = new WaveService(calls, mock(RateLimiter.class), Clock.systemUTC(), new SimpleMeterRegistry());
++    private final UUID a = UUID.randomUUID(), b = UUID.randomUUID();
++
++    private AuthenticatedUser user(UUID id) { return new AuthenticatedUser(id, UUID.randomUUID(), UUID.randomUUID()); }
++
++    WaveTransferTest() {
++        when(calls.livekitEnabled()).thenReturn(true);
++        when(calls.mintLiveKit(anyString(), anyString())).thenAnswer(inv -> new LiveKitAccess("wss://x", inv.getArgument(0), "t", inv.getArgument(1), Instant.now()))
++        ;
++    }
++
++    @Test
++    void transfer_onlySameAccount_distinctIdentities() {
++        var s = wave.start(user(a), "chats.bin", 1000, true);
++        assertThat(s.livekit().identity()).isEqualTo(a + ":old");
++        assertThatThrownBy(() -> wave.join(user(b), s.code(), "ip")).isInstanceOf(ApiException.class);
++        var j = wave.join(user(a), s.code(), "ip");
++        assertThat(j.livekit().identity()).isEqualTo(a + ":new");
++        assertThat(j.livekit().room()).isEqualTo(s.livekit().room());
++    }
++
++    @Test
++    void normalWave_stillRejectsOwnCode() {
++        var s = wave.start(user(a), "photo.jpg", 1000);
++        assertThat(s.livekit().identity()).isEqualTo(a.toString());
++        assertThatThrownBy(() -> wave.join(user(a), s.code(), "ip")).isInstanceOf(ApiException.class);
++        assertThat(wave.join(user(b), s.code(), "ip").senderId()).isEqualTo(a);
++    }
++}

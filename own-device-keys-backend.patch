@@ -1,0 +1,103 @@
+From 5ab7d80d476f7899c22a198739ce6dc5d439ed05 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 29 Oct 2026 06:02:11 +0000
+Subject: [PATCH] Messaging: let a device fetch its own other devices' keys
+ (sent messages reach ExiWave Web)
+
+The app encrypts every message it sends to the user's other devices too, but GET /messages/keys/{me}
+was authorized like contacting another person and always refused, so messages sent from the phone
+never appeared on a linked web device. Own keys are now returned without contact rules, never
+including the calling device, and without consuming the calling device's one-time prekeys.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Npmty7SzxAM4HoujHtVNyS
+---
+ .../com/exiwave/identity/DeviceService.java   |  8 +++-
+ .../exiwave/messaging/MessagingService.java   |  5 +++
+ .../java/com/exiwave/it/OwnDevicesKeysIT.java | 37 +++++++++++++++++++
+ 3 files changed, 48 insertions(+), 2 deletions(-)
+ create mode 100644 src/test/java/com/exiwave/it/OwnDevicesKeysIT.java
+
+diff --git a/src/main/java/com/exiwave/identity/DeviceService.java b/src/main/java/com/exiwave/identity/DeviceService.java
+index b14edc5..8f137c9 100644
+--- a/src/main/java/com/exiwave/identity/DeviceService.java
++++ b/src/main/java/com/exiwave/identity/DeviceService.java
+@@ -110,10 +110,14 @@ public class DeviceService {
+      * the caller (messaging). One one-time prekey is consumed per fetched device, if available.
+      */
+     @Transactional
+-    public KeyBundles fetchKeyBundles(UUID targetUserId) {
++    public KeyBundles fetchKeyBundles(UUID targetUserId) { return fetchKeyBundles(targetUserId, null); }
++
++    /** As above, skipping {@code excludeDeviceId} entirely (its one-time prekeys are not consumed). */
++    @Transactional
++    public KeyBundles fetchKeyBundles(UUID targetUserId, UUID excludeDeviceId) {
+         List<KeyBundle> out = new ArrayList<>();
+         for (Device d : devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(targetUserId)) {
+-            if (d.getIdentityKey() == null) continue;
++            if (d.getIdentityKey() == null || d.getId().equals(excludeDeviceId)) continue;
+             List<String> otp = new ArrayList<>(readJson(d.getOneTimePrekeys()));
+             String consumed = otp.isEmpty() ? null : otp.remove(0);
+             if (consumed != null) {
+diff --git a/src/main/java/com/exiwave/messaging/MessagingService.java b/src/main/java/com/exiwave/messaging/MessagingService.java
+index aa96e69..2f5ceb1 100644
+--- a/src/main/java/com/exiwave/messaging/MessagingService.java
++++ b/src/main/java/com/exiwave/messaging/MessagingService.java
+@@ -298,6 +298,11 @@ public class MessagingService implements AccountDataEraser {
+     @Transactional
+     public DeviceDtos.KeyBundles keyBundles(AuthenticatedUser me, UUID userId) {
+         rateLimiter.check("keys:fetch:" + me.userId(), 120, Duration.ofMinutes(10));
++        if (userId.equals(me.userId())) {
++            // My own other devices (e.g. a linked web device): the phone encrypts its sent messages to them too,
++            // so they appear there. No contact authorization applies to yourself; never return the calling device.
++            return deviceService.fetchKeyBundles(userId, me.deviceId());
++        }
+         Decision decision = authz.authorize(me.userId(), userId, Channel.MESSAGE);
+         if (!decision.authorized()) throw new ApiException(ErrorCode.COMMUNICATION_NOT_ALLOWED, "You can't message this person right now.");
+         return deviceService.fetchKeyBundles(userId);
+diff --git a/src/test/java/com/exiwave/it/OwnDevicesKeysIT.java b/src/test/java/com/exiwave/it/OwnDevicesKeysIT.java
+new file mode 100644
+index 0000000..fa1a813
+--- /dev/null
++++ b/src/test/java/com/exiwave/it/OwnDevicesKeysIT.java
+@@ -0,0 +1,37 @@
++package com.exiwave.it;
++
++import com.fasterxml.jackson.databind.JsonNode;
++import org.junit.jupiter.api.Test;
++
++import java.util.List;
++import java.util.Map;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++/** A phone copies what it sends to the user's other devices (e.g. ExiWave Web), so it must be able to fetch their keys. */
++class OwnDevicesKeysIT extends AbstractIT {
++    private void publish(Session s, String tag) throws Exception {
++        putJson("/api/v1/devices/me/keys", s, Map.of("identityKey", "ik-" + tag, "signedPrekey", "spk-" + tag, "oneTimePrekeys", List.of("otk-" + tag + "-1"))).andExpect(status(200));
++    }
++
++    @Test
++    void ownOtherDevicesAreReturned_neverTheCallingDevice_andItsPrekeysAreNotConsumed() throws Exception {
++        Session phone = signUp();
++        Session web = signIn(phone.phone(), null, "WEB");
++        publish(phone, "phone");
++        publish(web, "web");
++
++        JsonNode mine = data(getAs("/api/v1/messages/keys/" + phone.userId(), phone).andExpect(status(200)).andReturn());
++        assertThat(mine.get("devices")).hasSize(1);
++        assertThat(mine.get("devices").get(0).get("deviceId").asText()).isEqualTo(web.deviceId().toString());
++
++        // The phone's own one-time prekey is still there for real senders.
++        Session friend = signUp();
++        postJson("/api/v1/contacts", friend, Map.of("userId", phone.userId())).andExpect(status(200));
++        postJson("/api/v1/contacts", phone, Map.of("userId", friend.userId())).andExpect(status(200));
++        JsonNode fromFriend = data(getAs("/api/v1/messages/keys/" + phone.userId(), friend).andExpect(status(200)).andReturn());
++        boolean phoneOtkLeft = false;
++        for (JsonNode d : fromFriend.get("devices")) if (d.get("deviceId").asText().equals(phone.deviceId().toString())) phoneOtkLeft = "otk-phone-1".equals(d.path("oneTimePrekey").asText());
++        assertThat(phoneOtkLeft).isTrue();
++    }
++}
+-- 
+2.43.0
+

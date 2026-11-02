@@ -24,3 +24,19 @@ concurrent messages from one customer (serialized per conversation via row lock)
 
 ## Baseline (2026-10-29)
 Backend 431 unit + 32 IT PASS · web 13 PASS + typecheck PASS · mobile 171+ checks PASS + typecheck PASS (clean install).
+
+
+## Executed 2026-10-30 (Milestones 3–8)
+| Suite | Covers | Result |
+|---|---|---|
+| `BusinessChatIT` | E2E-1, E2E-5, handoff, privacy (contacts-only customer), storage, paused business, block | PASS |
+| `RetailCatalogIT` + `CatalogMapperTest` | E2E-2 with a stub retailer system (**SIMULATED**), checkout link | PASS |
+| `SecurityAlertsIT` + `ConnectIT` (webhooks) | E2E-3, duplicate / unsigned / stale events | PASS |
+| `ConnectTenantIsolationIT` | E2E-4 | PASS |
+| `BusinessTemplatesIT` | all industry templates validate; 6 sample chats | PASS |
+| `ConversationEngineTest`, `BusinessChatInboundTest` | engine + inbound parsing | PASS |
+| Full suite (owner's pending patches + Connect M2–M7) | 485 unit + 52 IT | PASS |
+| Live dev server with tweetnacl / the app's `e2ee.ts` | Hi → menu → products → card; handoff; alerts | PASS |
+| Playwright | console Conversations, Catalog sources, Security Alerts; web companion business chat | PASS |
+| Mobile `npm test`, web vitest (42) | | PASS |
+| Real device, k6 load test | | NOT RUN (owner / staging) |

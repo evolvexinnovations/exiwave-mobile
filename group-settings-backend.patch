@@ -1,0 +1,1735 @@
+From 95f09c4df69e233e9db73f453dd4e2d45828b9af Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 28 Oct 2026 04:42:32 +0000
+Subject: [PATCH] Group settings & presence privacy: admin-controlled
+ receipts/typing/permissions, personal last seen/online/typing, enforced
+ server-side
+
+- V20: group privacy columns (receipts OFF by default), presence_privacy (+ exceptions)
+- GET/PATCH /groups/{id}/settings (admin-only, audited, propagated)
+- Receipts gated by group + personal policy; READ not collected when tracking is off
+- Ephemeral typing/recording relay (/app/typing) with TTL, gated by group + personal settings
+- /privacy/presence + /presence/{userId} enforcing Everyone/Contacts/Except/Nobody
+- Fix: group-event envelopes were never committed (AFTER_COMMIT without new tx)
+- Fix: audit rows over column length failed requests (remove member / set role); audit REQUIRES_NEW now applies
+- Tests: 29 unit + GroupSettingsIT (3) ; full suite 409 unit + 19 IT green
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Npmty7SzxAM4HoujHtVNyS
+---
+ .../exiwave/common/audit/AuditService.java    |  17 +-
+ .../java/com/exiwave/groups/GroupChat.java    |  51 ++++++
+ .../com/exiwave/groups/GroupController.java   |  11 ++
+ .../exiwave/groups/GroupMembershipQuery.java  |  21 +++
+ .../java/com/exiwave/groups/GroupService.java |  57 +++++++
+ .../exiwave/groups/GroupSettingsDefaults.java |  31 ++++
+ .../com/exiwave/groups/dto/GroupDtos.java     |  19 +++
+ .../exiwave/messaging/GroupEventRelay.java    |   5 +
+ .../exiwave/messaging/MessagingService.java   |  52 +++++-
+ .../exiwave/presence/PresenceController.java  |  43 +++++
+ .../com/exiwave/presence/PresencePrivacy.java |  48 ++++++
+ .../presence/PresencePrivacyException.java    |  38 +++++
+ .../presence/PresencePrivacyService.java      | 103 +++++++++++
+ .../presence/PresenceRepositories.java        |  23 +++
+ .../com/exiwave/presence/PresenceRules.java   |  32 ++++
+ .../exiwave/realtime/RealtimeController.java  |  10 +-
+ .../com/exiwave/realtime/TypingService.java   |  95 +++++++++++
+ ...0__group_settings_and_presence_privacy.sql |  36 ++++
+ .../com/exiwave/groups/GroupSettingsTest.java | 160 ++++++++++++++++++
+ .../java/com/exiwave/it/GroupSettingsIT.java  | 144 ++++++++++++++++
+ .../com/exiwave/it/PrivacyMessagingIT.java    |  11 +-
+ .../messaging/GroupReadCollectionTest.java    |  70 ++++++++
+ .../messaging/GroupReceiptPolicyTest.java     |  71 ++++++++
+ .../presence/PresencePrivacyServiceTest.java  |  94 ++++++++++
+ .../exiwave/presence/PresenceRulesTest.java   |  32 ++++
+ .../exiwave/realtime/TypingServiceTest.java   | 122 +++++++++++++
+ 26 files changed, 1382 insertions(+), 14 deletions(-)
+ create mode 100644 src/main/java/com/exiwave/groups/GroupSettingsDefaults.java
+ create mode 100644 src/main/java/com/exiwave/presence/PresenceController.java
+ create mode 100644 src/main/java/com/exiwave/presence/PresencePrivacy.java
+ create mode 100644 src/main/java/com/exiwave/presence/PresencePrivacyException.java
+ create mode 100644 src/main/java/com/exiwave/presence/PresencePrivacyService.java
+ create mode 100644 src/main/java/com/exiwave/presence/PresenceRepositories.java
+ create mode 100644 src/main/java/com/exiwave/presence/PresenceRules.java
+ create mode 100644 src/main/java/com/exiwave/realtime/TypingService.java
+ create mode 100644 src/main/resources/db/migration/V20__group_settings_and_presence_privacy.sql
+ create mode 100644 src/test/java/com/exiwave/groups/GroupSettingsTest.java
+ create mode 100644 src/test/java/com/exiwave/it/GroupSettingsIT.java
+ create mode 100644 src/test/java/com/exiwave/messaging/GroupReadCollectionTest.java
+ create mode 100644 src/test/java/com/exiwave/messaging/GroupReceiptPolicyTest.java
+ create mode 100644 src/test/java/com/exiwave/presence/PresencePrivacyServiceTest.java
+ create mode 100644 src/test/java/com/exiwave/presence/PresenceRulesTest.java
+ create mode 100644 src/test/java/com/exiwave/realtime/TypingServiceTest.java
+
+diff --git a/src/main/java/com/exiwave/common/audit/AuditService.java b/src/main/java/com/exiwave/common/audit/AuditService.java
+index 36ca598..0ede9b9 100644
+--- a/src/main/java/com/exiwave/common/audit/AuditService.java
++++ b/src/main/java/com/exiwave/common/audit/AuditService.java
+@@ -26,8 +26,11 @@ public class AuditService {
+     public void record(UUID actorUserId, UUID actorDeviceId, String action, String targetType, String targetId,
+                        String outcome, String metadata) {
+         try {
+-            repo.save(new AuditEvent(actorUserId, actorDeviceId, action, targetType, targetId, outcome,
+-                    MDC.get("requestId"), metadata == null ? null : truncate(metadata), clock.instant()));
++            // Fit every value to its column (64/64/64/16/64/1024) and flush INSIDE the try: before, an
++            // over-long target id ("groupId:userId" = 73 chars) failed at commit, after this catch, and
++            // took the whole request down with a 409.
++            repo.saveAndFlush(new AuditEvent(actorUserId, actorDeviceId, cut(action, 64), cut(targetType, 64), cut(targetId, 64), cut(outcome, 16),
++                    cut(MDC.get("requestId"), 64), metadata == null ? null : truncate(metadata), clock.instant()));
+         } catch (RuntimeException e) {
+             // Auditing must not take the request down, but its failure is itself notable.
+             log.error("audit-write-failed action={} outcome={}", action, outcome, e);
+@@ -35,14 +38,24 @@ public class AuditService {
+         log.info("audit action={} outcome={} actor={} target={}:{}", action, outcome, actorUserId, targetType, targetId);
+     }
+ 
++    // REQUIRES_NEW here too: success()/denied() call record() on `this`, which bypasses the proxy, so the
++    // annotation on record() alone never applied (audit rows were lost inside read-only transactions).
++    @Transactional(propagation = Propagation.REQUIRES_NEW)
+     public void success(UUID actor, UUID device, String action, String targetType, String targetId) {
+         record(actor, device, action, targetType, targetId, "SUCCESS", null);
+     }
+ 
++    // REQUIRES_NEW here too: success()/denied() call record() on `this`, which bypasses the proxy, so the
++    // annotation on record() alone never applied (audit rows were lost inside read-only transactions).
++    @Transactional(propagation = Propagation.REQUIRES_NEW)
+     public void denied(UUID actor, UUID device, String action, String targetType, String targetId, String reason) {
+         record(actor, device, action, targetType, targetId, "DENIED", reason);
+     }
+ 
++    static String cut(String s, int max) {
++        return s == null || s.length() <= max ? s : s.substring(0, max);
++    }
++
+     private static String truncate(String s) {
+         return s.length() <= 1000 ? s : s.substring(0, 1000);
+     }
+diff --git a/src/main/java/com/exiwave/groups/GroupChat.java b/src/main/java/com/exiwave/groups/GroupChat.java
+index 20209f5..c1ebd0c 100644
+--- a/src/main/java/com/exiwave/groups/GroupChat.java
++++ b/src/main/java/com/exiwave/groups/GroupChat.java
+@@ -28,6 +28,23 @@ public class GroupChat {
+     private Instant deletedAt;
+     @Column(name = "avatar_updated_at")
+     private Instant avatarUpdatedAt;
++    // ---- privacy / activity settings (defaults: see GroupSettingsDefaults) ----
++    @Column(name = "show_read_receipts", nullable = false)
++    private boolean showReadReceipts = GroupSettingsDefaults.SHOW_READ_RECEIPTS;
++    @Column(name = "track_read_receipts", nullable = false)
++    private boolean trackReadReceipts = GroupSettingsDefaults.TRACK_READ_RECEIPTS;
++    @Column(name = "show_read_timestamps", nullable = false)
++    private boolean showReadTimestamps = GroupSettingsDefaults.SHOW_READ_TIMESTAMPS;
++    @Column(name = "show_delivery_info", nullable = false)
++    private boolean showDeliveryInfo = GroupSettingsDefaults.SHOW_DELIVERY_INFO;
++    @Column(name = "show_typing", nullable = false)
++    private boolean showTyping = GroupSettingsDefaults.SHOW_TYPING;
++    @Column(name = "show_recording", nullable = false)
++    private boolean showRecording = GroupSettingsDefaults.SHOW_RECORDING;
++    @Column(name = "settings_updated_by")
++    private UUID settingsUpdatedBy;
++    @Column(name = "settings_updated_at")
++    private Instant settingsUpdatedAt;
+     @Version
+     private long version;
+ 
+@@ -40,6 +57,8 @@ public class GroupChat {
+         this.createdBy = createdBy;
+         this.createdAt = now;
+         this.updatedAt = now;
++        this.onlyAdminsPost = GroupSettingsDefaults.ONLY_ADMINS_POST;
++        this.onlyAdminsInvite = GroupSettingsDefaults.ONLY_ADMINS_ADD;
+     }
+ 
+     public UUID getId() { return id; }
+@@ -54,6 +73,38 @@ public class GroupChat {
+     public Instant getAvatarUpdatedAt() { return avatarUpdatedAt; }
+     public long getVersion() { return version; }
+     public boolean isDeleted() { return deletedAt != null; }
++    public boolean isShowReadReceipts() { return showReadReceipts; }
++    public boolean isTrackReadReceipts() { return trackReadReceipts; }
++    public boolean isShowReadTimestamps() { return showReadTimestamps; }
++    public boolean isShowDeliveryInfo() { return showDeliveryInfo; }
++    public boolean isShowTyping() { return showTyping; }
++    public boolean isShowRecording() { return showRecording; }
++    public UUID getSettingsUpdatedBy() { return settingsUpdatedBy; }
++    public Instant getSettingsUpdatedAt() { return settingsUpdatedAt; }
++
++    /** Apply a partial settings change (nulls = unchanged). Returns the names of the settings that changed. */
++    public java.util.List<String> applySettings(Boolean showReadReceipts, Boolean trackReadReceipts, Boolean showReadTimestamps,
++                                                Boolean showDeliveryInfo, Boolean showTyping, Boolean showRecording,
++                                                Boolean onlyAdminsPost, Boolean onlyAdminsAdd, UUID by, Instant now) {
++        java.util.List<String> changed = new java.util.ArrayList<>();
++        if (showReadReceipts != null && showReadReceipts != this.showReadReceipts) { this.showReadReceipts = showReadReceipts; changed.add("showReadReceipts"); }
++        if (trackReadReceipts != null && trackReadReceipts != this.trackReadReceipts) { this.trackReadReceipts = trackReadReceipts; changed.add("trackReadReceipts"); }
++        if (showReadTimestamps != null && showReadTimestamps != this.showReadTimestamps) { this.showReadTimestamps = showReadTimestamps; changed.add("showReadTimestamps"); }
++        if (showDeliveryInfo != null && showDeliveryInfo != this.showDeliveryInfo) { this.showDeliveryInfo = showDeliveryInfo; changed.add("showDeliveryInfo"); }
++        if (showTyping != null && showTyping != this.showTyping) { this.showTyping = showTyping; changed.add("showTyping"); }
++        if (showRecording != null && showRecording != this.showRecording) { this.showRecording = showRecording; changed.add("showRecording"); }
++        if (onlyAdminsPost != null && onlyAdminsPost != this.onlyAdminsPost) { this.onlyAdminsPost = onlyAdminsPost; changed.add("onlyAdminsPost"); }
++        if (onlyAdminsAdd != null && onlyAdminsAdd != this.onlyAdminsInvite) { this.onlyAdminsInvite = onlyAdminsAdd; changed.add("onlyAdminsAdd"); }
++        if (!changed.isEmpty()) { this.settingsUpdatedBy = by; this.settingsUpdatedAt = now; this.updatedAt = now; }
++        return changed;
++    }
++
++    /**
++     * Effective receipt rules for this group (single source of truth, used by messaging):
++     * READ receipts are only collected when tracking is on, and only reported to the sender when
++     * they are also shown. Timestamps are an additional opt-in on top of shown receipts.
++     */
++    public boolean readReceiptsReported() { return trackReadReceipts && showReadReceipts; }
+ 
+     public void markAvatar(Instant now) { this.avatarUpdatedAt = now; this.updatedAt = now; }
+     public void clearAvatar(Instant now) { this.avatarUpdatedAt = null; this.updatedAt = now; }
+diff --git a/src/main/java/com/exiwave/groups/GroupController.java b/src/main/java/com/exiwave/groups/GroupController.java
+index f76654a..2f34c17 100644
+--- a/src/main/java/com/exiwave/groups/GroupController.java
++++ b/src/main/java/com/exiwave/groups/GroupController.java
+@@ -79,6 +79,17 @@ public class GroupController {
+         return ApiResponse.ok();
+     }
+ 
++    @GetMapping("/{groupId}/settings")
++    public ApiResponse<GroupSettingsView> settings(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID groupId) {
++        return ApiResponse.ok(groups.settings(me, groupId));
++    }
++
++    @PatchMapping("/{groupId}/settings")
++    public ApiResponse<GroupSettingsView> updateSettings(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID groupId,
++                                                         @Valid @RequestBody UpdateGroupSettings req) {
++        return ApiResponse.ok(groups.updateSettings(me, groupId, req));
++    }
++
+     @GetMapping("/{groupId}/members")
+     public ApiResponse<List<MemberView>> members(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID groupId) {
+         return ApiResponse.ok(groups.listMembers(me, groupId));
+diff --git a/src/main/java/com/exiwave/groups/GroupMembershipQuery.java b/src/main/java/com/exiwave/groups/GroupMembershipQuery.java
+index 03c4512..f6941ab 100644
+--- a/src/main/java/com/exiwave/groups/GroupMembershipQuery.java
++++ b/src/main/java/com/exiwave/groups/GroupMembershipQuery.java
+@@ -10,4 +10,25 @@ public interface GroupMembershipQuery {
+     List<UUID> memberIds(UUID groupId);
+     /** True if {@code userId} may post to the group (member, and admin if the group restricts posting). */
+     boolean canPost(UUID groupId, UUID userId);
++
++    /**
++     * Effective privacy/activity policy of a group, read by messaging (receipts) and realtime (typing).
++     * Unknown/deleted groups return {@link GroupPrivacy#CLOSED} (nothing collected, nothing shown).
++     */
++    default GroupPrivacy privacy(UUID groupId) { return GroupPrivacy.DEFAULTS; }
++
++    /**
++     * @param collectReads    READ acknowledgements are recorded for this group's messages.
++     * @param reportReads     per-reader READ receipts may be sent to the message sender.
++     * @param readTimestamps  READ receipts may carry their time.
++     * @param deliveryInfo    per-recipient DELIVERED/PERSISTED receipts may be sent to the sender.
++     * @param typing          typing indicators may be relayed.
++     * @param recording       "recording a voice message" indicators may be relayed.
++     */
++    record GroupPrivacy(boolean collectReads, boolean reportReads, boolean readTimestamps, boolean deliveryInfo, boolean typing, boolean recording) {
++        public static final GroupPrivacy DEFAULTS = new GroupPrivacy(GroupSettingsDefaults.TRACK_READ_RECEIPTS,
++                GroupSettingsDefaults.TRACK_READ_RECEIPTS && GroupSettingsDefaults.SHOW_READ_RECEIPTS, false,
++                GroupSettingsDefaults.SHOW_DELIVERY_INFO, GroupSettingsDefaults.SHOW_TYPING, GroupSettingsDefaults.SHOW_RECORDING);
++        public static final GroupPrivacy CLOSED = new GroupPrivacy(false, false, false, false, false, false);
++    }
+ }
+diff --git a/src/main/java/com/exiwave/groups/GroupService.java b/src/main/java/com/exiwave/groups/GroupService.java
+index 19f530f..881c0a2 100644
+--- a/src/main/java/com/exiwave/groups/GroupService.java
++++ b/src/main/java/com/exiwave/groups/GroupService.java
+@@ -112,6 +112,54 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
+         events.publishEvent(new DomainEvents.GroupEvent(groupId, "group.deleted", me.userId(), null, ids));
+     }
+ 
++    // ------------------------------------------------------------------ settings
++
++    /** Any member may read the settings (so the UI can explain them); only admins get {@code canEdit}. */
++    @Transactional(readOnly = true)
++    public GroupSettingsView settings(AuthenticatedUser me, UUID groupId) {
++        GroupChat g = active(groupId);
++        GroupMember m = requireMember(groupId, me.userId());
++        return settingsView(g, m.isAdmin());
++    }
++
++    /**
++     * Admin-only, validated on the server (role is looked up here, never taken from the client).
++     * Turning "show who read" on implies collecting reads; turning tracking off also stops showing them,
++     * so the stored pair can never say "show" while "track" is off.
++     */
++    @Transactional
++    public GroupSettingsView updateSettings(AuthenticatedUser me, UUID groupId, UpdateGroupSettings req) {
++        GroupChat g = active(groupId);
++        requireAdmin(groupId, me.userId());
++        rateLimiter.check("group:settings:" + me.userId(), 60, Duration.ofHours(1));
++        Boolean show = req.showReadReceipts();
++        Boolean track = req.trackReadReceipts();
++        if (Boolean.TRUE.equals(show) && track == null && !g.isTrackReadReceipts()) track = true;
++        if (Boolean.FALSE.equals(track) && show == null && g.isShowReadReceipts()) show = false;
++        if (Boolean.TRUE.equals(show) && Boolean.FALSE.equals(track)) throw ApiException.badRequest("Showing who read a message needs read receipt tracking on.");
++        Boolean timestamps = req.showReadTimestamps();
++        List<String> changed = g.applySettings(show, track, timestamps, req.showDeliveryInfo(), req.showTypingIndicators(), req.showRecordingIndicators(),
++                req.whoCanSendMessages() == null ? null : req.whoCanSendMessages() == Audience.ADMINS_ONLY,
++                req.whoCanAddMembers() == null ? null : req.whoCanAddMembers() == Audience.ADMINS_ONLY,
++                me.userId(), clock.instant());
++        if (!changed.isEmpty()) {
++            groups.save(g);
++            audit.record(me.userId(), me.deviceId(), "GROUP_SETTINGS_UPDATED", "group", groupId.toString(), "SUCCESS", "changed=" + String.join(",", changed));
++            emit(groupId, "group.settings-updated", me.userId(), null);
++        }
++        return settingsView(g, true);
++    }
++
++    private GroupSettingsView settingsView(GroupChat g, boolean canEdit) {
++        return new GroupSettingsView(g.getId(), g.isShowReadReceipts(), g.isTrackReadReceipts(), g.isShowReadTimestamps(), g.isShowDeliveryInfo(),
++                g.isShowTyping(), g.isShowRecording(),
++                g.isOnlyAdminsPost() ? Audience.ADMINS_ONLY : Audience.ALL_MEMBERS,
++                g.isOnlyAdminsInvite() ? Audience.ADMINS_ONLY : Audience.ALL_MEMBERS,
++                Audience.ADMINS_ONLY,
++                "PERSONAL", "PERSONAL",
++                canEdit, g.getSettingsUpdatedBy(), g.getSettingsUpdatedAt());
++    }
++
+     // ------------------------------------------------------------------ membership
+ 
+     @Transactional(readOnly = true)
+@@ -260,6 +308,15 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
+         return members.findByGroupIdAndUserId(groupId, userId).map(m -> !g.isOnlyAdminsPost() || m.isAdmin()).orElse(false);
+     }
+ 
++    @Override
++    @Transactional(readOnly = true)
++    public GroupPrivacy privacy(UUID groupId) {
++        GroupChat g = groups.findById(groupId).orElse(null);
++        if (g == null || g.isDeleted()) return GroupPrivacy.CLOSED;
++        boolean report = g.readReceiptsReported();
++        return new GroupPrivacy(g.isTrackReadReceipts(), report, report && g.isShowReadTimestamps(), g.isShowDeliveryInfo(), g.isShowTyping(), g.isShowRecording());
++    }
++
+     // ------------------------------------------------------------------ helpers
+ 
+     private void emit(UUID groupId, String type, UUID actor, UUID subject) {
+diff --git a/src/main/java/com/exiwave/groups/GroupSettingsDefaults.java b/src/main/java/com/exiwave/groups/GroupSettingsDefaults.java
+new file mode 100644
+index 0000000..528d7d3
+--- /dev/null
++++ b/src/main/java/com/exiwave/groups/GroupSettingsDefaults.java
+@@ -0,0 +1,31 @@
++package com.exiwave.groups;
++
++/**
++ * Centralised defaults for group settings (documented in docs/group-settings.md). New groups start
++ * private: nobody can see who read a message, read receipts are not even collected, timestamps are
++ * hidden. Delivery information and typing/recording indicators are on. Only admins add members.
++ *
++ * <p>Distinctions (deliberate):
++ * <ul>
++ *   <li>Delivery information (DELIVERED/PERSISTED) is independent of read receipts.</li>
++ *   <li>{@code trackReadReceipts=false} means the server does not record READ for group messages at all.</li>
++ *   <li>{@code showReadReceipts=false} means no per-reader READ information leaves the server, even if tracked.</li>
++ *   <li>Read timestamps are only included when receipts are reported AND {@code showReadTimestamps} is on.</li>
++ *   <li>No aggregate "read by N" counts are produced, so individual reading behaviour cannot be inferred.</li>
++ *   <li>Personal settings always win: a member whose personal read receipts are off is never reported as a reader.</li>
++ * </ul>
++ */
++public final class GroupSettingsDefaults {
++    private GroupSettingsDefaults() {}
++
++    public static final boolean SHOW_READ_RECEIPTS = false;
++    public static final boolean TRACK_READ_RECEIPTS = false;
++    public static final boolean SHOW_READ_TIMESTAMPS = false;
++    public static final boolean SHOW_DELIVERY_INFO = true;
++    public static final boolean SHOW_TYPING = true;
++    public static final boolean SHOW_RECORDING = true;
++    /** Who can send messages: all members. */
++    public static final boolean ONLY_ADMINS_POST = false;
++    /** Who can add / invite members: admins only. */
++    public static final boolean ONLY_ADMINS_ADD = true;
++}
+diff --git a/src/main/java/com/exiwave/groups/dto/GroupDtos.java b/src/main/java/com/exiwave/groups/dto/GroupDtos.java
+index aaaeeb0..f0d0d1d 100644
+--- a/src/main/java/com/exiwave/groups/dto/GroupDtos.java
++++ b/src/main/java/com/exiwave/groups/dto/GroupDtos.java
+@@ -29,4 +29,23 @@ public final class GroupDtos {
+     public record InviteView(UUID id, UUID groupId, String groupName, UUID inviterId, String state, Instant createdAt, Instant expiresAt) {}
+ 
+     public record SetRole(@NotNull GroupMember.Role role) {}
++
++    /** Who may do something in a group. Only values the backend can enforce are offered. */
++    public enum Audience { ALL_MEMBERS, ADMINS_ONLY }
++
++    /**
++     * Group settings as seen by a member. {@code canEdit} tells the client whether to render editable
++     * controls (owner/admin) or a read-only summary. Fixed policies are reported so the UI can show them.
++     */
++    public record GroupSettingsView(UUID groupId,
++                                    boolean showReadReceipts, boolean trackReadReceipts, boolean showReadTimestamps, boolean showDeliveryInfo,
++                                    boolean showTypingIndicators, boolean showRecordingIndicators,
++                                    Audience whoCanSendMessages, Audience whoCanAddMembers, Audience whoCanEditGroupInfo,
++                                    String lastSeenPolicy, String onlineStatusPolicy,
++                                    boolean canEdit, UUID updatedBy, Instant updatedAt) {}
++
++    /** Partial update; null = unchanged. Admin-only (validated on the server). */
++    public record UpdateGroupSettings(Boolean showReadReceipts, Boolean trackReadReceipts, Boolean showReadTimestamps, Boolean showDeliveryInfo,
++                                      Boolean showTypingIndicators, Boolean showRecordingIndicators,
++                                      Audience whoCanSendMessages, Audience whoCanAddMembers) {}
+ }
+diff --git a/src/main/java/com/exiwave/messaging/GroupEventRelay.java b/src/main/java/com/exiwave/messaging/GroupEventRelay.java
+index 4ed00d4..cad5ec1 100644
+--- a/src/main/java/com/exiwave/messaging/GroupEventRelay.java
++++ b/src/main/java/com/exiwave/messaging/GroupEventRelay.java
+@@ -2,6 +2,8 @@ package com.exiwave.messaging;
+ 
+ import com.exiwave.common.events.DomainEvents;
+ import org.springframework.stereotype.Component;
++import org.springframework.transaction.annotation.Propagation;
++import org.springframework.transaction.annotation.Transactional;
+ import org.springframework.transaction.event.TransactionPhase;
+ import org.springframework.transaction.event.TransactionalEventListener;
+ 
+@@ -18,7 +20,10 @@ public class GroupEventRelay {
+         this.messaging = messaging;
+     }
+ 
++    // AFTER_COMMIT runs when the business transaction is already committed; without a NEW transaction the
++    // queued "group-event" envelopes were never committed, so offline devices missed membership/settings changes.
+     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
++    @Transactional(propagation = Propagation.REQUIRES_NEW)
+     public void on(DomainEvents.GroupEvent e) {
+         Map<String, Object> payload = new LinkedHashMap<>();
+         payload.put("groupId", e.groupId().toString());
+diff --git a/src/main/java/com/exiwave/messaging/MessagingService.java b/src/main/java/com/exiwave/messaging/MessagingService.java
+index b5244c7..aa96e69 100644
+--- a/src/main/java/com/exiwave/messaging/MessagingService.java
++++ b/src/main/java/com/exiwave/messaging/MessagingService.java
+@@ -220,7 +220,16 @@ public class MessagingService implements AccountDataEraser {
+             if (od.isEmpty()) continue;
+             MessageDelivery d = od.get();
+             DeliveryState before = d.getState();
+-            if (d.advance(a.state(), now)) {
++            DeliveryState target = a.state();
++            // Group read-receipt tracking off: READ is not collected at all for that group's messages
++            // (recorded as PERSISTED so the queue still drains), so nothing can leak later.
++            if (target == DeliveryState.READ) {
++                MessageEnvelope ge = envelopes.findById(d.getEnvelopeId()).orElse(null);
++                if (ge != null && GROUP.equals(ge.getConversationType()) && ge.getGroupId() != null && !groups.privacy(ge.getGroupId()).collectReads()) {
++                    target = DeliveryState.PERSISTED;
++                }
++            }
++            if (d.advance(target, now)) {
+                 deliveries.save(d);
+                 applied++;
+                 touched.add(d.getEnvelopeId());
+@@ -238,24 +247,49 @@ public class MessagingService implements AccountDataEraser {
+         return new AckResponse(applied);
+     }
+ 
+-    /** Receipts to the sender's devices: DELIVERED / PERSISTED on the first device, READ if the reader allows. */
++    /**
++     * Receipts to the sender's devices: DELIVERED / PERSISTED on the first device, READ if allowed.
++     * Direct chats: the reader's personal read-receipt setting decides. Groups additionally apply the
++     * group policy (see {@link #receiptFor}); nothing is sent when the policy hides it.
++     */
+     private void notifySender(MessageDelivery d, DeliveryState before, Instant now) {
+         MessageEnvelope env = envelopes.findById(d.getEnvelopeId()).orElse(null);
+         if (env == null || SYSTEM_CONTENT_TYPES.contains(env.getContentType())) return;
+         if (env.getSenderId().equals(d.getRecipientUserId())) return; // the sender's own device syncing
+-        DeliveryState state = d.getState();
+-        if (state == DeliveryState.READ && !policies.snapshot(d.getRecipientUserId()).readReceiptsEnabled()) {
++        boolean group = GROUP.equals(env.getConversationType()) && env.getGroupId() != null;
++        GroupMembershipQuery.GroupPrivacy gp = group ? groups.privacy(env.getGroupId()) : null;
++        Map<String, Object> payload = receiptFor(env, d.getRecipientUserId(), d.getState(), before, now,
++                policies.snapshot(d.getRecipientUserId()).readReceiptsEnabled(), gp);
++        if (payload != null) sendSystem(env.getSenderId(), RECEIPT, payload, "message.receipt");
++    }
++
++    /**
++     * The receipt the sender may see for one recipient transition, or null when nothing may be sent.
++     * Pure decision (package-private for tests):
++     * <ul>
++     *   <li>READ is downgraded to PERSISTED when the reader's personal receipts are off, or (groups) when
++     *       the group does not report reads; a downgrade that changes nothing sends nothing.</li>
++     *   <li>Groups with delivery information off send no per-recipient DELIVERED/PERSISTED receipts.</li>
++     *   <li>Group READ receipts carry {@code at} only if the group shows read timestamps.</li>
++     * </ul>
++     */
++    static Map<String, Object> receiptFor(MessageEnvelope env, UUID recipientId, DeliveryState state, DeliveryState before, Instant now,
++                                          boolean readerAllowsReceipts, GroupMembershipQuery.GroupPrivacy group) {
++        boolean isGroup = group != null;
++        if (state == DeliveryState.READ && (!readerAllowsReceipts || (isGroup && !group.reportReads()))) {
+             state = DeliveryState.PERSISTED;
+-            if (before == DeliveryState.PERSISTED) return;
++            if (before == DeliveryState.PERSISTED) return null;
+         }
+-        if (state == DeliveryState.DELIVERED && before != DeliveryState.QUEUED) return;
++        if (state == DeliveryState.DELIVERED && before != DeliveryState.QUEUED) return null;
++        if (isGroup && state != DeliveryState.READ && !group.deliveryInfo()) return null;
+         Map<String, Object> payload = new LinkedHashMap<>();
+         payload.put("envelopeId", env.getId().toString());
+         payload.put("clientMessageId", env.getClientMessageId());
+-        payload.put("recipientId", d.getRecipientUserId().toString());
++        payload.put("recipientId", recipientId.toString());
+         payload.put("state", state.name());
+-        payload.put("at", now.toString());
+-        sendSystem(env.getSenderId(), RECEIPT, payload, "message.receipt");
++        boolean timestamp = !isGroup || state != DeliveryState.READ || group.readTimestamps();
++        if (timestamp) payload.put("at", now.toString());
++        return payload;
+     }
+ 
+     // ------------------------------------------------------------------ keys
+diff --git a/src/main/java/com/exiwave/presence/PresenceController.java b/src/main/java/com/exiwave/presence/PresenceController.java
+new file mode 100644
+index 0000000..f2d2ef8
+--- /dev/null
++++ b/src/main/java/com/exiwave/presence/PresenceController.java
+@@ -0,0 +1,43 @@
++package com.exiwave.presence;
++
++import com.exiwave.common.api.ApiResponse;
++import com.exiwave.common.security.AuthenticatedUser;
++import com.exiwave.presence.PresencePrivacyService.*;
++import io.swagger.v3.oas.annotations.tags.Tag;
++import jakarta.validation.Valid;
++import jakarta.validation.constraints.NotNull;
++import jakarta.validation.constraints.Size;
++import org.springframework.security.core.annotation.AuthenticationPrincipal;
++import org.springframework.web.bind.annotation.*;
++
++import java.util.List;
++import java.util.UUID;
++
++@RestController
++@RequestMapping("/api/v1")
++@Tag(name = "Presence privacy")
++public class PresenceController {
++    private final PresencePrivacyService service;
++
++    public PresenceController(PresencePrivacyService service) { this.service = service; }
++
++    public record ExceptionsRequest(@NotNull @Size(max = 500) List<UUID> userIds) {}
++
++    @GetMapping("/privacy/presence")
++    public ApiResponse<PresenceSettingsView> mine(@AuthenticationPrincipal AuthenticatedUser me) { return ApiResponse.ok(service.mine(me)); }
++
++    @PatchMapping("/privacy/presence")
++    public ApiResponse<PresenceSettingsView> update(@AuthenticationPrincipal AuthenticatedUser me, @RequestBody UpdatePresenceSettings req) {
++        return ApiResponse.ok(service.update(me, req));
++    }
++
++    @PutMapping("/privacy/presence/except")
++    public ApiResponse<PresenceSettingsView> except(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody ExceptionsRequest req) {
++        return ApiResponse.ok(service.setExceptions(me, req.userIds()));
++    }
++
++    @GetMapping("/presence/{userId}")
++    public ApiResponse<PresenceView> presence(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID userId) {
++        return ApiResponse.ok(service.presenceOf(me, userId));
++    }
++}
+diff --git a/src/main/java/com/exiwave/presence/PresencePrivacy.java b/src/main/java/com/exiwave/presence/PresencePrivacy.java
+new file mode 100644
+index 0000000..f82833e
+--- /dev/null
++++ b/src/main/java/com/exiwave/presence/PresencePrivacy.java
+@@ -0,0 +1,48 @@
++package com.exiwave.presence;
++
++import jakarta.persistence.*;
++
++import java.time.Instant;
++import java.util.UUID;
++
++/** A user's personal presence privacy. Separate from group settings; group admins can never override it. */
++@Entity
++@Table(name = "presence_privacy")
++public class PresencePrivacy {
++    public enum LastSeen { EVERYONE, CONTACTS, CONTACTS_EXCEPT, NOBODY }
++    public enum Online { EVERYONE, SAME_AS_LAST_SEEN }
++
++    @Id @Column(name = "user_id")
++    private UUID userId;
++    @Column(name = "typing_enabled", nullable = false)
++    private boolean typingEnabled = true;
++    @Enumerated(EnumType.STRING) @Column(name = "last_seen_visibility", nullable = false, length = 16)
++    private LastSeen lastSeen = LastSeen.CONTACTS;
++    @Enumerated(EnumType.STRING) @Column(name = "online_visibility", nullable = false, length = 20)
++    private Online online = Online.SAME_AS_LAST_SEEN;
++    @Column(name = "updated_at", nullable = false)
++    private Instant updatedAt;
++
++    protected PresencePrivacy() {}
++
++    public PresencePrivacy(UUID userId, Instant now) {
++        this.userId = userId;
++        this.updatedAt = now;
++    }
++
++    /** Defaults for a user who never saved settings (not persisted). */
++    public static PresencePrivacy defaults(UUID userId) { return new PresencePrivacy(userId, Instant.EPOCH); }
++
++    public UUID getUserId() { return userId; }
++    public boolean isTypingEnabled() { return typingEnabled; }
++    public LastSeen getLastSeen() { return lastSeen; }
++    public Online getOnline() { return online; }
++    public Instant getUpdatedAt() { return updatedAt; }
++
++    public void apply(Boolean typingEnabled, LastSeen lastSeen, Online online, Instant now) {
++        if (typingEnabled != null) this.typingEnabled = typingEnabled;
++        if (lastSeen != null) this.lastSeen = lastSeen;
++        if (online != null) this.online = online;
++        this.updatedAt = now;
++    }
++}
+diff --git a/src/main/java/com/exiwave/presence/PresencePrivacyException.java b/src/main/java/com/exiwave/presence/PresencePrivacyException.java
+new file mode 100644
+index 0000000..2a5f715
+--- /dev/null
++++ b/src/main/java/com/exiwave/presence/PresencePrivacyException.java
+@@ -0,0 +1,38 @@
++package com.exiwave.presence;
++
++import jakarta.persistence.*;
++
++import java.io.Serializable;
++import java.time.Instant;
++import java.util.Objects;
++import java.util.UUID;
++
++/** "My contacts except …": one person excluded from seeing a user's last seen / online. */
++@Entity
++@Table(name = "presence_privacy_exception")
++@IdClass(PresencePrivacyException.Key.class)
++public class PresencePrivacyException {
++    @Id @Column(name = "user_id") private UUID userId;
++    @Id @Column(name = "excluded_id") private UUID excludedId;
++    @Column(name = "created_at", nullable = false) private Instant createdAt;
++
++    protected PresencePrivacyException() {}
++
++    public PresencePrivacyException(UUID userId, UUID excludedId, Instant now) {
++        this.userId = userId;
++        this.excludedId = excludedId;
++        this.createdAt = now;
++    }
++
++    public UUID getUserId() { return userId; }
++    public UUID getExcludedId() { return excludedId; }
++
++    public static class Key implements Serializable {
++        private UUID userId;
++        private UUID excludedId;
++        public Key() {}
++        public Key(UUID userId, UUID excludedId) { this.userId = userId; this.excludedId = excludedId; }
++        @Override public boolean equals(Object o) { return o instanceof Key k && Objects.equals(userId, k.userId) && Objects.equals(excludedId, k.excludedId); }
++        @Override public int hashCode() { return Objects.hash(userId, excludedId); }
++    }
++}
+diff --git a/src/main/java/com/exiwave/presence/PresencePrivacyService.java b/src/main/java/com/exiwave/presence/PresencePrivacyService.java
+new file mode 100644
+index 0000000..d7e9aee
+--- /dev/null
++++ b/src/main/java/com/exiwave/presence/PresencePrivacyService.java
+@@ -0,0 +1,103 @@
++package com.exiwave.presence;
++
++import com.exiwave.common.error.ApiException;
++import com.exiwave.common.lifecycle.AccountDataEraser;
++import com.exiwave.common.security.AuthenticatedUser;
++import com.exiwave.contacts.RelationshipQuery;
++import com.exiwave.identity.Device;
++import com.exiwave.identity.DeviceRepository;
++import com.exiwave.realtime.PresenceService;
++import org.springframework.stereotype.Service;
++import org.springframework.transaction.annotation.Transactional;
++
++import java.time.Clock;
++import java.time.Instant;
++import java.util.*;
++
++/**
++ * Personal presence privacy (typing, last seen, online) and the only API that reveals someone's
++ * presence. Every answer is computed from the TARGET's personal settings; group settings never widen it.
++ */
++@Service
++public class PresencePrivacyService implements AccountDataEraser {
++    public record PresenceSettingsView(boolean typingIndicators, PresencePrivacy.LastSeen lastSeen, PresencePrivacy.Online online, List<UUID> lastSeenExcept) {}
++    public record UpdatePresenceSettings(Boolean typingIndicators, PresencePrivacy.LastSeen lastSeen, PresencePrivacy.Online online) {}
++    /** null fields = not visible to this viewer (indistinguishable from "unknown"). */
++    public record PresenceView(UUID userId, Boolean online, Instant lastSeenAt) {}
++
++    private static final int MAX_EXCEPTIONS = 500;
++
++    private final PresenceRepositories.Settings settings;
++    private final PresenceRepositories.Exceptions exceptions;
++    private final RelationshipQuery relationships;
++    private final DeviceRepository devices;
++    private final PresenceService presence;
++    private final Clock clock;
++
++    public PresencePrivacyService(PresenceRepositories.Settings settings, PresenceRepositories.Exceptions exceptions, RelationshipQuery relationships,
++                                  DeviceRepository devices, PresenceService presence, Clock clock) {
++        this.settings = settings;
++        this.exceptions = exceptions;
++        this.relationships = relationships;
++        this.devices = devices;
++        this.presence = presence;
++        this.clock = clock;
++    }
++
++    public PresencePrivacy of(UUID userId) {
++        return settings.findById(userId).orElseGet(() -> PresencePrivacy.defaults(userId));
++    }
++
++    public boolean typingEnabled(UUID userId) { return of(userId).isTypingEnabled(); }
++
++    @Transactional(readOnly = true)
++    public PresenceSettingsView mine(AuthenticatedUser me) {
++        PresencePrivacy p = of(me.userId());
++        return new PresenceSettingsView(p.isTypingEnabled(), p.getLastSeen(), p.getOnline(),
++                exceptions.findByUserId(me.userId()).stream().map(PresencePrivacyException::getExcludedId).toList());
++    }
++
++    @Transactional
++    public PresenceSettingsView update(AuthenticatedUser me, UpdatePresenceSettings req) {
++        Instant now = clock.instant();
++        PresencePrivacy p = settings.findById(me.userId()).orElseGet(() -> new PresencePrivacy(me.userId(), now));
++        p.apply(req.typingIndicators(), req.lastSeen(), req.online(), now);
++        settings.save(p);
++        return mine(me);
++    }
++
++    @Transactional
++    public PresenceSettingsView setExceptions(AuthenticatedUser me, List<UUID> excluded) {
++        if (excluded.size() > MAX_EXCEPTIONS) throw ApiException.badRequest("Too many people in the list.");
++        Instant now = clock.instant();
++        exceptions.deleteByUserId(me.userId());
++        exceptions.flush();
++        for (UUID id : new LinkedHashSet<>(excluded)) if (!id.equals(me.userId())) exceptions.save(new PresencePrivacyException(me.userId(), id, now));
++        return mine(me);
++    }
++
++    /** What {@code viewer} may know about {@code target}'s presence right now. */
++    @Transactional(readOnly = true)
++    public PresenceView presenceOf(AuthenticatedUser viewer, UUID target) {
++        boolean self = viewer.userId().equals(target);
++        boolean blocked = !self && relationships.isBlockedEitherDirection(viewer.userId(), target);
++        PresencePrivacy p = of(target);
++        boolean contact = !self && !blocked && relationships.isContact(target, viewer.userId());
++        boolean excluded = !self && p.getLastSeen() == PresencePrivacy.LastSeen.CONTACTS_EXCEPT && exceptions.existsByUserIdAndExcludedId(target, viewer.userId());
++        boolean lastSeenOk = PresenceRules.canSeeLastSeen(p.getLastSeen(), self, blocked, contact, excluded);
++        boolean onlineOk = PresenceRules.canSeeOnline(p.getOnline(), lastSeenOk, self, blocked);
++        Boolean online = onlineOk ? presence.isUserOnline(target) : null;
++        Instant lastSeen = lastSeenOk ? devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(target).stream()
++                .map(Device::getLastSeenAt).filter(Objects::nonNull).max(Comparator.naturalOrder()).orElse(null) : null;
++        return new PresenceView(target, online, lastSeen);
++    }
++
++    @Override public String domain() { return "presence"; }
++
++    @Override
++    @Transactional
++    public void eraseUserData(UUID userId) {
++        settings.deleteById(userId);
++        exceptions.deleteAllInvolving(userId);
++    }
++}
+diff --git a/src/main/java/com/exiwave/presence/PresenceRepositories.java b/src/main/java/com/exiwave/presence/PresenceRepositories.java
+new file mode 100644
+index 0000000..d62a536
+--- /dev/null
++++ b/src/main/java/com/exiwave/presence/PresenceRepositories.java
+@@ -0,0 +1,23 @@
++package com.exiwave.presence;
++
++import org.springframework.data.jpa.repository.JpaRepository;
++import org.springframework.data.jpa.repository.Modifying;
++import org.springframework.data.jpa.repository.Query;
++
++import java.util.List;
++import java.util.UUID;
++
++public final class PresenceRepositories {
++    private PresenceRepositories() {}
++
++    public interface Settings extends JpaRepository<PresencePrivacy, UUID> {}
++
++    public interface Exceptions extends JpaRepository<PresencePrivacyException, PresencePrivacyException.Key> {
++        List<PresencePrivacyException> findByUserId(UUID userId);
++        boolean existsByUserIdAndExcludedId(UUID userId, UUID excludedId);
++        @Modifying @Query("delete from PresencePrivacyException e where e.userId = :userId")
++        int deleteByUserId(UUID userId);
++        @Modifying @Query("delete from PresencePrivacyException e where e.userId = :userId or e.excludedId = :userId")
++        int deleteAllInvolving(UUID userId);
++    }
++}
+diff --git a/src/main/java/com/exiwave/presence/PresenceRules.java b/src/main/java/com/exiwave/presence/PresenceRules.java
+new file mode 100644
+index 0000000..6ae906c
+--- /dev/null
++++ b/src/main/java/com/exiwave/presence/PresenceRules.java
+@@ -0,0 +1,32 @@
++package com.exiwave.presence;
++
++/**
++ * Deterministic visibility rules for a person's presence (pure, unit-tested). Group membership is NOT
++ * an input: being in the same group never reveals anything (Rule 4 of the spec).
++ */
++public final class PresenceRules {
++    private PresenceRules() {}
++
++    /**
++     * @param self       the viewer is the person themself
++     * @param blocked    a block exists in either direction
++     * @param isContact  the person has the viewer saved as a contact
++     * @param excluded   the viewer is on the person's "contacts except" list
++     */
++    public static boolean canSeeLastSeen(PresencePrivacy.LastSeen rule, boolean self, boolean blocked, boolean isContact, boolean excluded) {
++        if (self) return true;
++        if (blocked) return false;
++        return switch (rule) {
++            case EVERYONE -> true;
++            case CONTACTS -> isContact;
++            case CONTACTS_EXCEPT -> isContact && !excluded;
++            case NOBODY -> false;
++        };
++    }
++
++    public static boolean canSeeOnline(PresencePrivacy.Online rule, boolean lastSeenVisible, boolean self, boolean blocked) {
++        if (self) return true;
++        if (blocked) return false;
++        return rule == PresencePrivacy.Online.EVERYONE || lastSeenVisible;
++    }
++}
+diff --git a/src/main/java/com/exiwave/realtime/RealtimeController.java b/src/main/java/com/exiwave/realtime/RealtimeController.java
+index 9844979..4cc5ff1 100644
+--- a/src/main/java/com/exiwave/realtime/RealtimeController.java
++++ b/src/main/java/com/exiwave/realtime/RealtimeController.java
+@@ -18,10 +18,18 @@ import java.security.Principal;
+ public class RealtimeController {
+     private final RealtimeRouter router;
+     private final MessagingService messaging;
++    private final TypingService typing;
+ 
+-    public RealtimeController(RealtimeRouter router, MessagingService messaging) {
++    public RealtimeController(RealtimeRouter router, MessagingService messaging, TypingService typing) {
+         this.router = router;
+         this.messaging = messaging;
++        this.typing = typing;
++    }
++
++    /** Ephemeral typing / recording indicator; all policy checks happen in {@link TypingService}. */
++    @MessageMapping("/typing")
++    public void typing(@Payload @Valid TypingService.TypingRequest req, Principal principal) {
++        typing.relay(user(principal), req);
+     }
+ 
+     @MessageMapping("/presence/ping")
+diff --git a/src/main/java/com/exiwave/realtime/TypingService.java b/src/main/java/com/exiwave/realtime/TypingService.java
+new file mode 100644
+index 0000000..fa980c4
+--- /dev/null
++++ b/src/main/java/com/exiwave/realtime/TypingService.java
+@@ -0,0 +1,95 @@
++package com.exiwave.realtime;
++
++import com.exiwave.common.events.DomainEvents;
++import com.exiwave.common.ratelimit.RateLimiter;
++import com.exiwave.common.security.AuthenticatedUser;
++import com.exiwave.contacts.RelationshipQuery;
++import com.exiwave.groups.GroupMembershipQuery;
++import com.exiwave.identity.Device;
++import com.exiwave.identity.DeviceRepository;
++import com.exiwave.presence.PresencePrivacyService;
++import com.exiwave.privacy.Channel;
++import com.exiwave.privacy.CommunicationAuthorizationService;
++import jakarta.validation.constraints.NotNull;
++import org.springframework.context.ApplicationEventPublisher;
++import org.springframework.stereotype.Service;
++
++import java.time.Duration;
++import java.util.*;
++
++/**
++ * Ephemeral "is typing / is recording" relay. Nothing is stored or queued: frames go only to devices
++ * that are connected right now and carry a short TTL, so indicators expire on their own (lost
++ * connection, app killed) and nothing stale is ever replayed when a setting is turned back on.
++ *
++ * Not relayed when: the sender turned typing indicators off personally; the group disabled typing
++ * (or recording) indicators; the sender may not post / message the target; a block exists. Recipients
++ * who turned their own typing indicators off don't receive others' either (reciprocal, like receipts).
++ */
++@Service
++public class TypingService {
++    public enum Kind { TYPING, RECORDING, STOP }
++    public enum Conversation { DIRECT, GROUP }
++    public record TypingRequest(@NotNull Conversation conversationType, UUID peerId, UUID groupId, @NotNull Kind kind) {}
++
++    public static final long TTL_MS = 6_000;
++
++    private final GroupMembershipQuery groups;
++    private final CommunicationAuthorizationService authz;
++    private final RelationshipQuery relationships;
++    private final PresencePrivacyService presencePrivacy;
++    private final DeviceRepository devices;
++    private final RateLimiter rateLimiter;
++    private final ApplicationEventPublisher events;
++
++    public TypingService(GroupMembershipQuery groups, CommunicationAuthorizationService authz, RelationshipQuery relationships,
++                         PresencePrivacyService presencePrivacy, DeviceRepository devices, RateLimiter rateLimiter, ApplicationEventPublisher events) {
++        this.groups = groups;
++        this.authz = authz;
++        this.relationships = relationships;
++        this.presencePrivacy = presencePrivacy;
++        this.devices = devices;
++        this.rateLimiter = rateLimiter;
++        this.events = events;
++    }
++
++    /** @return number of devices the indicator was relayed to (0 = suppressed). Never throws for policy reasons. */
++    public int relay(AuthenticatedUser me, TypingRequest req) {
++        try {
++            rateLimiter.check("typing:" + me.userId(), 40, Duration.ofSeconds(20));
++        } catch (RuntimeException limited) {
++            return 0;
++        }
++        if (!presencePrivacy.typingEnabled(me.userId())) return 0;
++        List<UUID> recipients;
++        if (req.conversationType() == Conversation.GROUP) {
++            if (req.groupId() == null || !groups.canPost(req.groupId(), me.userId())) return 0;
++            GroupMembershipQuery.GroupPrivacy p = groups.privacy(req.groupId());
++            if (req.kind() == Kind.TYPING && !p.typing()) return 0;
++            if (req.kind() == Kind.RECORDING && !p.recording()) return 0;
++            if (req.kind() == Kind.STOP && !p.typing() && !p.recording()) return 0;
++            List<UUID> members = groups.memberIds(req.groupId()).stream().filter(id -> !id.equals(me.userId())).toList();
++            Set<UUID> blocked = relationships.blockedEitherDirectionAmong(me.userId(), members);
++            recipients = members.stream().filter(m -> !blocked.contains(m)).toList();
++        } else {
++            if (req.peerId() == null || req.peerId().equals(me.userId())) return 0;
++            if (relationships.isBlockedEitherDirection(me.userId(), req.peerId())) return 0;
++            if (!authz.authorize(me.userId(), req.peerId(), Channel.MESSAGE).authorized()) return 0;
++            recipients = List.of(req.peerId());
++        }
++        recipients = recipients.stream().filter(presencePrivacy::typingEnabled).toList();
++        if (recipients.isEmpty()) return 0;
++        Map<String, Object> payload = new LinkedHashMap<>();
++        payload.put("conversationType", req.conversationType().name());
++        payload.put("groupId", req.groupId() == null ? null : req.groupId().toString());
++        payload.put("userId", me.userId().toString());
++        payload.put("kind", req.kind().name());
++        payload.put("ttlMs", TTL_MS);
++        int n = 0;
++        for (Device d : devices.findActiveByUserIds(recipients)) {
++            events.publishEvent(new DomainEvents.RealtimeFrame(d.getUserId(), d.getId(), "typing", payload));
++            n++;
++        }
++        return n;
++    }
++}
+diff --git a/src/main/resources/db/migration/V20__group_settings_and_presence_privacy.sql b/src/main/resources/db/migration/V20__group_settings_and_presence_privacy.sql
+new file mode 100644
+index 0000000..21d1986
+--- /dev/null
++++ b/src/main/resources/db/migration/V20__group_settings_and_presence_privacy.sql
+@@ -0,0 +1,36 @@
++-- Group settings + personal presence privacy.
++--
++-- Group privacy defaults (every existing and new group): read receipts are NOT collected and NOT shown,
++-- read timestamps hidden, delivery information shown, typing/recording indicators on. Existing
++-- groups keep their current "who can send" and "who can add members" choices; NEW groups default to
++-- "admins only" for adding/inviting (set by the application on create).
++--
++-- NOTE: numbered V20 so it does not collide with V19__exiwave_connect.sql (pending patch). If V20 is
++-- deployed before V19, Flyway will refuse V19 later unless out-of-order is enabled — deploy V19 first
++-- or together.
++ALTER TABLE group_chat ADD COLUMN show_read_receipts   BOOLEAN NOT NULL DEFAULT FALSE;
++ALTER TABLE group_chat ADD COLUMN track_read_receipts  BOOLEAN NOT NULL DEFAULT FALSE;
++ALTER TABLE group_chat ADD COLUMN show_read_timestamps BOOLEAN NOT NULL DEFAULT FALSE;
++ALTER TABLE group_chat ADD COLUMN show_delivery_info   BOOLEAN NOT NULL DEFAULT TRUE;
++ALTER TABLE group_chat ADD COLUMN show_typing          BOOLEAN NOT NULL DEFAULT TRUE;
++ALTER TABLE group_chat ADD COLUMN show_recording       BOOLEAN NOT NULL DEFAULT TRUE;
++ALTER TABLE group_chat ADD COLUMN settings_updated_by  UUID;
++ALTER TABLE group_chat ADD COLUMN settings_updated_at  TIMESTAMP WITH TIME ZONE;
++
++-- Personal presence privacy, separate from group settings and from the communication policy.
++CREATE TABLE presence_privacy (
++    user_id              UUID PRIMARY KEY,
++    typing_enabled       BOOLEAN     NOT NULL DEFAULT TRUE,
++    last_seen_visibility VARCHAR(16) NOT NULL DEFAULT 'CONTACTS',   -- EVERYONE | CONTACTS | CONTACTS_EXCEPT | NOBODY
++    online_visibility    VARCHAR(20) NOT NULL DEFAULT 'SAME_AS_LAST_SEEN', -- EVERYONE | SAME_AS_LAST_SEEN
++    updated_at           TIMESTAMP WITH TIME ZONE NOT NULL
++);
++
++-- "My contacts except…": people who must never see this user's last seen / online.
++CREATE TABLE presence_privacy_exception (
++    user_id     UUID NOT NULL,
++    excluded_id UUID NOT NULL,
++    created_at  TIMESTAMP WITH TIME ZONE NOT NULL,
++    PRIMARY KEY (user_id, excluded_id)
++);
++CREATE INDEX idx_presence_exc_excluded ON presence_privacy_exception (excluded_id);
+diff --git a/src/test/java/com/exiwave/groups/GroupSettingsTest.java b/src/test/java/com/exiwave/groups/GroupSettingsTest.java
+new file mode 100644
+index 0000000..e4dedb7
+--- /dev/null
++++ b/src/test/java/com/exiwave/groups/GroupSettingsTest.java
+@@ -0,0 +1,160 @@
++package com.exiwave.groups;
++
++import com.exiwave.common.audit.AuditService;
++import com.exiwave.common.error.ApiException;
++import com.exiwave.common.error.ErrorCode;
++import com.exiwave.common.events.DomainEvents;
++import com.exiwave.common.ratelimit.RateLimiter;
++import com.exiwave.common.security.AuthenticatedUser;
++import com.exiwave.groups.dto.GroupDtos.*;
++import com.exiwave.identity.UserService;
++import com.exiwave.privacy.CommunicationAuthorizationService;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.mockito.ArgumentCaptor;
++import org.springframework.context.ApplicationEventPublisher;
++
++import java.time.Clock;
++import java.time.Instant;
++import java.time.ZoneOffset;
++import java.util.List;
++import java.util.Optional;
++import java.util.UUID;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++import static org.mockito.ArgumentMatchers.*;
++import static org.mockito.Mockito.*;
++
++/** Group settings: defaults, admin-only authorization (role looked up server-side), consistency rules, audit + propagation. */
++class GroupSettingsTest {
++    private final GroupRepositories.Groups groups = mock(GroupRepositories.Groups.class);
++    private final GroupRepositories.Members members = mock(GroupRepositories.Members.class);
++    private final AuditService audit = mock(AuditService.class);
++    private final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
++    private final Clock clock = Clock.fixed(Instant.parse("2026-10-28T10:00:00Z"), ZoneOffset.UTC);
++    private GroupService service;
++
++    private final UUID owner = UUID.randomUUID(), admin = UUID.randomUUID(), member = UUID.randomUUID();
++    private GroupChat g;
++
++    private static AuthenticatedUser u(UUID id) { return new AuthenticatedUser(id, UUID.randomUUID(), UUID.randomUUID()); }
++
++    @BeforeEach
++    void setUp() {
++        service = new GroupService(groups, members, mock(GroupRepositories.Invites.class), mock(UserService.class),
++                mock(CommunicationAuthorizationService.class), mock(RateLimiter.class), audit, events, clock);
++        g = new GroupChat("Team", "", owner, clock.instant());
++        when(groups.findById(g.getId())).thenReturn(Optional.of(g));
++        when(groups.save(any(GroupChat.class))).thenAnswer(i -> i.getArgument(0));
++        when(members.findByGroupIdAndUserId(g.getId(), owner)).thenReturn(Optional.of(new GroupMember(g.getId(), owner, GroupMember.Role.OWNER, owner, clock.instant())));
++        when(members.findByGroupIdAndUserId(g.getId(), admin)).thenReturn(Optional.of(new GroupMember(g.getId(), admin, GroupMember.Role.ADMIN, owner, clock.instant())));
++        when(members.findByGroupIdAndUserId(g.getId(), member)).thenReturn(Optional.of(new GroupMember(g.getId(), member, GroupMember.Role.MEMBER, owner, clock.instant())));
++        when(members.memberIds(g.getId())).thenReturn(List.of(owner, admin, member));
++    }
++
++    @Test
++    void newGroup_hasPrivateDefaults() {
++        GroupSettingsView v = service.settings(u(member), g.getId());
++        assertThat(v.showReadReceipts()).isFalse();
++        assertThat(v.trackReadReceipts()).isFalse();
++        assertThat(v.showReadTimestamps()).isFalse();
++        assertThat(v.showDeliveryInfo()).isTrue();
++        assertThat(v.showTypingIndicators()).isTrue();
++        assertThat(v.showRecordingIndicators()).isTrue();
++        assertThat(v.whoCanSendMessages()).isEqualTo(Audience.ALL_MEMBERS);
++        assertThat(v.whoCanAddMembers()).isEqualTo(Audience.ADMINS_ONLY);
++        assertThat(v.whoCanEditGroupInfo()).isEqualTo(Audience.ADMINS_ONLY);
++        assertThat(v.lastSeenPolicy()).isEqualTo("PERSONAL");
++        assertThat(v.canEdit()).isFalse();
++        GroupMembershipQuery.GroupPrivacy p = service.privacy(g.getId());
++        assertThat(p.collectReads()).isFalse();
++        assertThat(p.reportReads()).isFalse();
++        assertThat(p.readTimestamps()).isFalse();
++        assertThat(p.deliveryInfo()).isTrue();
++    }
++
++    @Test
++    void ordinaryMember_cannotChangeSettings_andNothingChanges() {
++        assertThatThrownBy(() -> service.updateSettings(u(member), g.getId(), new UpdateGroupSettings(true, true, true, null, false, null, null, null)))
++                .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.PERMISSION_DENIED));
++        assertThat(g.isShowReadReceipts()).isFalse();
++        assertThat(g.isShowTyping()).isTrue();
++        verify(groups, never()).save(any());
++        verifyNoInteractions(audit);
++    }
++
++    @Test
++    void nonMember_getsNotFound() {
++        UUID stranger = UUID.randomUUID();
++        when(members.findByGroupIdAndUserId(g.getId(), stranger)).thenReturn(Optional.empty());
++        assertThatThrownBy(() -> service.settings(u(stranger), g.getId())).isInstanceOf(ApiException.class);
++        assertThatThrownBy(() -> service.updateSettings(u(stranger), g.getId(), new UpdateGroupSettings(true, null, null, null, null, null, null, null)))
++                .isInstanceOf(ApiException.class);
++    }
++
++    @Test
++    void admin_updates_auditsAndPropagates() {
++        GroupSettingsView v = service.updateSettings(u(admin), g.getId(), new UpdateGroupSettings(null, null, null, false, false, false, Audience.ADMINS_ONLY, Audience.ALL_MEMBERS));
++        assertThat(v.showDeliveryInfo()).isFalse();
++        assertThat(v.showTypingIndicators()).isFalse();
++        assertThat(v.showRecordingIndicators()).isFalse();
++        assertThat(v.whoCanSendMessages()).isEqualTo(Audience.ADMINS_ONLY);
++        assertThat(v.whoCanAddMembers()).isEqualTo(Audience.ALL_MEMBERS);
++        assertThat(v.canEdit()).isTrue();
++        assertThat(v.updatedBy()).isEqualTo(admin);
++        verify(audit).record(eq(admin), any(), eq("GROUP_SETTINGS_UPDATED"), eq("group"), eq(g.getId().toString()), eq("SUCCESS"), contains("showTyping"));
++        ArgumentCaptor<Object> ev = ArgumentCaptor.forClass(Object.class);
++        verify(events, atLeastOnce()).publishEvent(ev.capture());
++        assertThat(ev.getAllValues()).anySatisfy(e -> {
++            assertThat(e).isInstanceOf(DomainEvents.GroupEvent.class);
++            assertThat(((DomainEvents.GroupEvent) e).type()).isEqualTo("group.settings-updated");
++            assertThat(((DomainEvents.GroupEvent) e).memberIds()).containsExactlyInAnyOrder(owner, admin, member);
++        });
++        // sender policy is the same flag messaging enforces
++        assertThat(service.canPost(g.getId(), member)).isFalse();
++        assertThat(service.canPost(g.getId(), admin)).isTrue();
++    }
++
++    @Test
++    void noOpUpdate_doesNotAuditOrEmit() {
++        service.updateSettings(u(owner), g.getId(), new UpdateGroupSettings(false, false, false, true, true, true, Audience.ALL_MEMBERS, Audience.ADMINS_ONLY));
++        verifyNoInteractions(audit);
++        verify(events, never()).publishEvent(any(Object.class));
++    }
++
++    @Test
++    void showingReaders_turnsOnTracking_andStoppingTracking_hidesReaders() {
++        service.updateSettings(u(owner), g.getId(), new UpdateGroupSettings(true, null, null, null, null, null, null, null));
++        assertThat(g.isShowReadReceipts()).isTrue();
++        assertThat(g.isTrackReadReceipts()).isTrue();
++        assertThat(service.privacy(g.getId()).reportReads()).isTrue();
++        assertThat(service.privacy(g.getId()).readTimestamps()).as("timestamps are a separate opt-in").isFalse();
++
++        service.updateSettings(u(owner), g.getId(), new UpdateGroupSettings(null, null, true, null, null, null, null, null));
++        assertThat(service.privacy(g.getId()).readTimestamps()).isTrue();
++
++        service.updateSettings(u(owner), g.getId(), new UpdateGroupSettings(null, false, null, null, null, null, null, null));
++        assertThat(g.isTrackReadReceipts()).isFalse();
++        assertThat(g.isShowReadReceipts()).isFalse();
++        GroupMembershipQuery.GroupPrivacy p = service.privacy(g.getId());
++        assertThat(p.reportReads()).isFalse();
++        assertThat(p.readTimestamps()).as("timestamps never leak when receipts are off").isFalse();
++    }
++
++    @Test
++    void contradictoryRequest_isRejected() {
++        assertThatThrownBy(() -> service.updateSettings(u(owner), g.getId(), new UpdateGroupSettings(true, false, null, null, null, null, null, null)))
++                .isInstanceOf(ApiException.class);
++        assertThat(g.isShowReadReceipts()).isFalse();
++    }
++
++    @Test
++    void deletedOrUnknownGroup_isClosed() {
++        UUID unknown = UUID.randomUUID();
++        when(groups.findById(unknown)).thenReturn(Optional.empty());
++        assertThat(service.privacy(unknown)).isEqualTo(GroupMembershipQuery.GroupPrivacy.CLOSED);
++        g.delete(clock.instant());
++        assertThat(service.privacy(g.getId())).isEqualTo(GroupMembershipQuery.GroupPrivacy.CLOSED);
++    }
++}
+diff --git a/src/test/java/com/exiwave/it/GroupSettingsIT.java b/src/test/java/com/exiwave/it/GroupSettingsIT.java
+new file mode 100644
+index 0000000..4b2068a
+--- /dev/null
++++ b/src/test/java/com/exiwave/it/GroupSettingsIT.java
+@@ -0,0 +1,144 @@
++package com.exiwave.it;
++
++import com.fasterxml.jackson.databind.JsonNode;
++import org.junit.jupiter.api.Test;
++
++import java.nio.charset.StandardCharsets;
++import java.util.*;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++/**
++ * End-to-end (real PostgreSQL + Redis, real migrations): group settings defaults, admin-only changes,
++ * propagation to members, and read-receipt exposure following the group + personal policy.
++ */
++class GroupSettingsIT extends AbstractIT {
++    private static final String CT = Base64.getEncoder().encodeToString("opaque".getBytes(StandardCharsets.UTF_8));
++
++    private List<JsonNode> sync(Session s) throws Exception {
++        List<JsonNode> out = new ArrayList<>();
++        data(getAs("/api/v1/messages/sync?limit=200", s).andExpect(status(200)).andReturn()).get("envelopes").forEach(out::add);
++        return out;
++    }
++
++    private List<JsonNode> receipts(Session sender) throws Exception {
++        List<JsonNode> out = new ArrayList<>();
++        for (JsonNode e : sync(sender)) {
++            if (!"receipt".equals(e.get("contentType").asText())) continue;
++            out.add(json.readTree(Base64.getDecoder().decode(e.get("ciphertext").asText())));
++            postJson("/api/v1/messages/ack", sender, Map.of("acks", List.of(Map.of("envelopeId", e.get("envelopeId").asText(), "state", "PERSISTED")))); // drain
++        }
++        return out;
++    }
++
++    private String sendAndRead(Session from, Session reader, String groupId, String cid) throws Exception {
++        String envId = data(postJson("/api/v1/messages/group", from, Map.of("groupId", groupId, "clientMessageId", cid, "contentType", "text", "ciphertext", CT))
++                .andExpect(status(200)).andReturn()).get("envelopeId").asText();
++        for (JsonNode e : sync(reader)) {
++            String id = e.get("envelopeId").asText();
++            String st = id.equals(envId) ? "READ" : "DELIVERED";
++            if (id.equals(envId)) postJson("/api/v1/messages/ack", reader, Map.of("acks", List.of(Map.of("envelopeId", id, "state", "DELIVERED")))).andExpect(status(200));
++            postJson("/api/v1/messages/ack", reader, Map.of("acks", List.of(Map.of("envelopeId", id, "state", st)))).andExpect(status(200));
++        }
++        return envId;
++    }
++
++    @Test
++    void settingsDefaults_adminOnly_propagation_andReceiptPolicy() throws Exception {
++        Session owner = signUp(), member = signUp(), reader = signUp();
++        String groupId = data(postJson("/api/v1/groups", owner, Map.of("name", "Settings", "inviteUserIds", List.of(member.userId(), reader.userId())))
++                .andExpect(status(200)).andReturn()).get("id").asText();
++
++        // 1. defaults, read by an ordinary member (read-only)
++        JsonNode s = data(getAs("/api/v1/groups/" + groupId + "/settings", member).andExpect(status(200)).andReturn());
++        assertThat(s.get("showReadReceipts").asBoolean()).isFalse();
++        assertThat(s.get("trackReadReceipts").asBoolean()).isFalse();
++        assertThat(s.get("showReadTimestamps").asBoolean()).isFalse();
++        assertThat(s.get("showDeliveryInfo").asBoolean()).isTrue();
++        assertThat(s.get("showTypingIndicators").asBoolean()).isTrue();
++        assertThat(s.get("whoCanAddMembers").asText()).isEqualTo("ADMINS_ONLY");
++        assertThat(s.get("canEdit").asBoolean()).isFalse();
++        // non-members can't even read them
++        getAs("/api/v1/groups/" + groupId + "/settings", signUp()).andExpect(status(404));
++
++        // 2. ordinary members cannot change settings; nothing changes
++        patchJson("/api/v1/groups/" + groupId + "/settings", member, Map.of("showReadReceipts", true)).andExpect(status(403));
++        assertThat(data(getAs("/api/v1/groups/" + groupId + "/settings", owner).andReturn()).get("showReadReceipts").asBoolean()).isFalse();
++        // and with "admins only" adding, a member can't add people
++        postJson("/api/v1/groups/" + groupId + "/invites", member, Map.of("userIds", List.of(signUp().userId()))).andExpect(status(403));
++
++        // 3. default group: the sender never learns who READ (only delivery info)
++        sync(owner); // drain group-join events
++        sendAndRead(owner, reader, groupId, "m1");
++        List<JsonNode> r1 = receipts(owner);
++        assertThat(r1).isNotEmpty();
++        assertThat(r1).noneMatch(x -> "READ".equals(x.get("state").asText()));
++
++        // 4. owner turns on "who has seen" (tracking switches on with it), timestamps still hidden
++        JsonNode on = data(patchJson("/api/v1/groups/" + groupId + "/settings", owner, Map.of("showReadReceipts", true)).andExpect(status(200)).andReturn());
++        assertThat(on.get("trackReadReceipts").asBoolean()).isTrue();
++        // propagation: members receive a group-event about the change
++        assertThat(sync(member)).anyMatch(e -> "group-event".equals(e.get("contentType").asText())
++                && new String(Base64.getDecoder().decode(e.get("ciphertext").asText()), StandardCharsets.UTF_8).contains("group.settings-updated"));
++        sendAndRead(owner, reader, groupId, "m2");
++        JsonNode read = receipts(owner).stream().filter(x -> "READ".equals(x.get("state").asText())).findFirst().orElseThrow();
++        assertThat(read.get("recipientId").asText()).isEqualTo(reader.userId().toString());
++        assertThat(read.has("at")).as("read timestamps are a separate opt-in").isFalse();
++
++        // 5. timestamps on → READ carries its time
++        patchJson("/api/v1/groups/" + groupId + "/settings", owner, Map.of("showReadTimestamps", true)).andExpect(status(200));
++        sendAndRead(owner, reader, groupId, "m3");
++        assertThat(receipts(owner).stream().filter(x -> "READ".equals(x.get("state").asText())).findFirst().orElseThrow().has("at")).isTrue();
++
++        // 6. the reader's personal opt-out beats the group setting
++        patchJson("/api/v1/privacy/policy", reader, Map.of("readReceiptsEnabled", false)).andExpect(status(200));
++        sendAndRead(owner, reader, groupId, "m4");
++        assertThat(receipts(owner)).noneMatch(x -> "READ".equals(x.get("state").asText()));
++
++        // 7. tracking off again → also hidden, immediately
++        patchJson("/api/v1/privacy/policy", reader, Map.of("readReceiptsEnabled", true)).andExpect(status(200));
++        JsonNode off = data(patchJson("/api/v1/groups/" + groupId + "/settings", owner, Map.of("trackReadReceipts", false)).andExpect(status(200)).andReturn());
++        assertThat(off.get("showReadReceipts").asBoolean()).isFalse();
++        sendAndRead(owner, reader, groupId, "m5");
++        assertThat(receipts(owner)).noneMatch(x -> "READ".equals(x.get("state").asText()));
++
++        // 8. who can send: admins only → members are refused by the server
++        patchJson("/api/v1/groups/" + groupId + "/settings", owner, Map.of("whoCanSendMessages", "ADMINS_ONLY")).andExpect(status(200));
++        postJson("/api/v1/messages/group", member, Map.of("groupId", groupId, "clientMessageId", "m6", "contentType", "text", "ciphertext", CT)).andExpect(status(403));
++    }
++
++    @Test
++    void removeMemberAndRoleChange_workDespiteLongAuditTargets() throws Exception {
++        // Regression: audit target "groupId:userId" (73 chars) used to overflow its 64-char column and fail the request.
++        Session owner = signUp(), m1 = signUp(), m2 = signUp();
++        String groupId = data(postJson("/api/v1/groups", owner, Map.of("name", "R", "inviteUserIds", List.of(m1.userId(), m2.userId())))
++                .andExpect(status(200)).andReturn()).get("id").asText();
++        putJson("/api/v1/groups/" + groupId + "/members/" + m1.userId() + "/role", owner, Map.of("role", "ADMIN")).andExpect(status(200));
++        deleteAs("/api/v1/groups/" + groupId + "/members/" + m2.userId(), owner).andExpect(status(200));
++        JsonNode members = data(getAs("/api/v1/groups/" + groupId + "/members", owner).andExpect(status(200)).andReturn());
++        assertThat(members.toString()).doesNotContain(m2.userId().toString()).contains(m1.userId().toString());
++    }
++
++    @Test
++    void presence_followsPersonalPrivacy_notGroupMembership() throws Exception {
++        Session a = signUp(), b = signUp();
++        data(postJson("/api/v1/groups", a, Map.of("name", "P", "inviteUserIds", List.of(b.userId()))).andExpect(status(200)).andReturn());
++        // same group, not a contact, defaults (contacts only): nothing visible
++        JsonNode p = data(getAs("/api/v1/presence/" + a.userId(), b).andExpect(status(200)).andReturn());
++        assertThat(p.path("online").isMissingNode() || p.path("online").isNull()).isTrue();
++        assertThat(p.path("lastSeenAt").isMissingNode() || p.path("lastSeenAt").isNull()).isTrue();
++        // a opens last seen to everyone → visible
++        patchJson("/api/v1/privacy/presence", a, Map.of("lastSeen", "EVERYONE")).andExpect(status(200));
++        JsonNode p2 = data(getAs("/api/v1/presence/" + a.userId(), b).andReturn());
++        assertThat(p2.path("online").isBoolean()).as("visible once opened to everyone").isTrue();
++        // a sets nobody → hidden again
++        patchJson("/api/v1/privacy/presence", a, Map.of("lastSeen", "NOBODY")).andExpect(status(200));
++        JsonNode p3 = data(getAs("/api/v1/presence/" + a.userId(), b).andReturn());
++        assertThat(p3.path("online").isMissingNode() || p3.path("online").isNull()).isTrue();
++        assertThat(p3.path("lastSeenAt").isMissingNode() || p3.path("lastSeenAt").isNull()).isTrue();
++        // own settings round-trip
++        JsonNode mine = data(getAs("/api/v1/privacy/presence", a).andReturn());
++        assertThat(mine.get("lastSeen").asText()).isEqualTo("NOBODY");
++        assertThat(mine.get("typingIndicators").asBoolean()).isTrue();
++    }
++}
+diff --git a/src/test/java/com/exiwave/it/PrivacyMessagingIT.java b/src/test/java/com/exiwave/it/PrivacyMessagingIT.java
+index 9ea2f8d..89dd589 100644
+--- a/src/test/java/com/exiwave/it/PrivacyMessagingIT.java
++++ b/src/test/java/com/exiwave/it/PrivacyMessagingIT.java
+@@ -105,6 +105,12 @@ class PrivacyMessagingIT extends AbstractIT {
+                 .andExpect(status(400)).andReturn());
+     }
+ 
++    private static java.util.List<JsonNode> userEnvelopes(JsonNode envelopes) {
++        java.util.List<JsonNode> out = new java.util.ArrayList<>();
++        envelopes.forEach(e -> { if (!"group-event".equals(e.get("contentType").asText()) && !"receipt".equals(e.get("contentType").asText())) out.add(e); });
++        return out;
++    }
++
+     @Test
+     void groupMembershipDoesNotBypassBlocks() throws Exception {
+         Session a = signUp();
+@@ -122,8 +128,9 @@ class PrivacyMessagingIT extends AbstractIT {
+         putJson("/api/v1/contacts/blocks/" + a.userId(), c, Map.of()).andExpect(status(200));   // C blocks A
+         JsonNode sent = data(postJson("/api/v1/messages/group", a, Map.of("groupId", groupId, "clientMessageId", "g1", "contentType", "text", "ciphertext", CT)).andExpect(status(200)).andReturn());
+         assertThat(sent.get("queuedDevices").asInt()).isEqualTo(1);   // only B
+-        assertThat(data(getAs("/api/v1/messages/sync", b).andReturn()).get("envelopes")).hasSize(1);
+-        assertThat(data(getAs("/api/v1/messages/sync", c).andReturn()).get("envelopes")).isEmpty();
++        // Count real messages only: members also (correctly) receive queued "group-event" system envelopes.
++        assertThat(userEnvelopes(data(getAs("/api/v1/messages/sync", b).andReturn()).get("envelopes"))).hasSize(1);
++        assertThat(userEnvelopes(data(getAs("/api/v1/messages/sync", c).andReturn()).get("envelopes"))).isEmpty();
+         // non-member cannot post
+         Session d = signUp();
+         postJson("/api/v1/messages/group", d, Map.of("groupId", groupId, "clientMessageId", "g2", "contentType", "text", "ciphertext", CT)).andExpect(status(403));
+diff --git a/src/test/java/com/exiwave/messaging/GroupReadCollectionTest.java b/src/test/java/com/exiwave/messaging/GroupReadCollectionTest.java
+new file mode 100644
+index 0000000..5211343
+--- /dev/null
++++ b/src/test/java/com/exiwave/messaging/GroupReadCollectionTest.java
+@@ -0,0 +1,70 @@
++package com.exiwave.messaging;
++
++import com.exiwave.common.config.ExiWaveProperties;
++import com.exiwave.common.ratelimit.RateLimiter;
++import com.exiwave.common.security.AuthenticatedUser;
++import com.exiwave.contacts.RelationshipQuery;
++import com.exiwave.groups.GroupMembershipQuery;
++import com.exiwave.identity.DeviceRepository;
++import com.exiwave.identity.DeviceService;
++import com.exiwave.messaging.dto.MessagingDtos.*;
++import com.exiwave.privacy.CommunicationAuthorizationService;
++import com.exiwave.privacy.PolicyService;
++import com.exiwave.privacy.PolicySnapshot;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
++import org.junit.jupiter.api.Test;
++import org.springframework.context.ApplicationEventPublisher;
++
++import java.time.Clock;
++import java.time.Duration;
++import java.time.Instant;
++import java.time.ZoneOffset;
++import java.util.List;
++import java.util.Optional;
++import java.util.UUID;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.Mockito.*;
++
++/** With group read tracking off, a READ ack is stored as PERSISTED (never collected), and the sender gets no READ. */
++class GroupReadCollectionTest {
++    @Test
++    void readAck_inUntrackedGroup_isNotCollected_andNotReported() {
++        var envelopes = mock(MessagingRepositories.Envelopes.class);
++        var deliveries = mock(MessagingRepositories.Deliveries.class);
++        var groups = mock(GroupMembershipQuery.class);
++        var policies = mock(PolicyService.class);
++        var props = mock(ExiWaveProperties.class, RETURNS_DEEP_STUBS);
++        when(props.messaging().queueRetention()).thenReturn(Duration.ofDays(7));
++        when(props.messaging().maxPendingPerRecipientDevice()).thenReturn(1000);
++        Clock clock = Clock.fixed(Instant.parse("2026-10-28T10:00:00Z"), ZoneOffset.UTC);
++        MessagingService svc = new MessagingService(envelopes, deliveries, mock(DeviceRepository.class), mock(DeviceService.class),
++                mock(CommunicationAuthorizationService.class), policies, mock(RelationshipQuery.class), groups, mock(RateLimiter.class),
++                mock(ApplicationEventPublisher.class), new ObjectMapper(), props, clock, new SimpleMeterRegistry());
++
++        UUID groupId = UUID.randomUUID(), reader = UUID.randomUUID(), readerDevice = UUID.randomUUID();
++        MessageEnvelope env = new MessageEnvelope(UUID.randomUUID(), UUID.randomUUID(), "c1", "GROUP", null, groupId, "text", null, new byte[]{1}, 1,
++                clock.instant(), clock.instant().plusSeconds(60));
++        MessageDelivery d = new MessageDelivery(env.getId(), reader, readerDevice, new byte[]{1}, clock.instant(), clock.instant().plusSeconds(60));
++        d.advance(DeliveryState.PERSISTED, clock.instant());
++        when(envelopes.findById(env.getId())).thenReturn(Optional.of(env));
++        when(envelopes.save(any(MessageEnvelope.class))).thenAnswer(i -> i.getArgument(0));
++        when(envelopes.findFullyAcknowledged(any())).thenReturn(List.of());
++        when(deliveries.findByEnvelopeIdAndRecipientDeviceId(env.getId(), readerDevice)).thenReturn(Optional.of(d));
++        when(groups.privacy(groupId)).thenReturn(GroupMembershipQuery.GroupPrivacy.DEFAULTS);
++        PolicySnapshot snap = mock(PolicySnapshot.class);
++        when(snap.readReceiptsEnabled()).thenReturn(true);
++        when(policies.snapshot(reader)).thenReturn(snap);
++
++        svc.ack(new AuthenticatedUser(reader, readerDevice, UUID.randomUUID()), new AckRequest(List.of(new Ack(env.getId(), DeliveryState.READ))));
++
++        assertThat(d.getState()).isEqualTo(DeliveryState.PERSISTED);
++        verify(envelopes, never()).save(argThatIsReceipt());
++    }
++
++    private static MessageEnvelope argThatIsReceipt() {
++        return org.mockito.ArgumentMatchers.argThat(e -> e != null && "receipt".equals(e.getContentType()));
++    }
++}
+diff --git a/src/test/java/com/exiwave/messaging/GroupReceiptPolicyTest.java b/src/test/java/com/exiwave/messaging/GroupReceiptPolicyTest.java
+new file mode 100644
+index 0000000..b1862c2
+--- /dev/null
++++ b/src/test/java/com/exiwave/messaging/GroupReceiptPolicyTest.java
+@@ -0,0 +1,71 @@
++package com.exiwave.messaging;
++
++import com.exiwave.groups.GroupMembershipQuery.GroupPrivacy;
++import org.junit.jupiter.api.Test;
++
++import java.time.Instant;
++import java.util.Map;
++import java.util.UUID;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++/** What the sender may learn about one recipient's transition — the single decision used for every receipt. */
++class GroupReceiptPolicyTest {
++    private static final Instant NOW = Instant.parse("2026-10-28T10:00:00Z");
++    private final UUID reader = UUID.randomUUID();
++    private final MessageEnvelope groupEnv = new MessageEnvelope(UUID.randomUUID(), UUID.randomUUID(), "c1", "GROUP", null, UUID.randomUUID(),
++            "text", null, new byte[]{1}, 1, NOW, NOW.plusSeconds(60));
++    private final MessageEnvelope directEnv = new MessageEnvelope(UUID.randomUUID(), UUID.randomUUID(), "c2", "DIRECT", reader, null,
++            "text", null, new byte[]{1}, 2, NOW, NOW.plusSeconds(60));
++
++    private static GroupPrivacy gp(boolean report, boolean ts, boolean delivery) { return new GroupPrivacy(report, report, report && ts, delivery, true, true); }
++
++    private Map<String, Object> r(MessageEnvelope e, DeliveryState s, DeliveryState before, boolean personal, GroupPrivacy p) {
++        return MessagingService.receiptFor(e, reader, s, before, NOW, personal, p);
++    }
++
++    @Test
++    void defaultGroup_neverReportsReaders() {
++        GroupPrivacy defaults = GroupPrivacy.DEFAULTS;
++        assertThat(defaults.reportReads()).isFalse();
++        assertThat(r(groupEnv, DeliveryState.READ, DeliveryState.PERSISTED, true, defaults)).isNull();
++        Map<String, Object> m = r(groupEnv, DeliveryState.READ, DeliveryState.DELIVERED, true, defaults);
++        assertThat(m).isNotNull();
++        assertThat(m.get("state")).as("downgraded, no reader identity for READ").isEqualTo("PERSISTED");
++    }
++
++    @Test
++    void groupReportingOn_butTimestampsOff_hidesTime() {
++        Map<String, Object> m = r(groupEnv, DeliveryState.READ, DeliveryState.PERSISTED, true, gp(true, false, true));
++        assertThat(m.get("state")).isEqualTo("READ");
++        assertThat(m).doesNotContainKey("at");
++    }
++
++    @Test
++    void groupReportingAndTimestampsOn_includesTime() {
++        Map<String, Object> m = r(groupEnv, DeliveryState.READ, DeliveryState.PERSISTED, true, gp(true, true, true));
++        assertThat(m).containsEntry("state", "READ").containsEntry("at", NOW.toString());
++    }
++
++    @Test
++    void personalOptOut_beatsGroupSetting() {
++        assertThat(r(groupEnv, DeliveryState.READ, DeliveryState.PERSISTED, false, gp(true, true, true))).isNull();
++        assertThat(r(directEnv, DeliveryState.READ, DeliveryState.PERSISTED, false, null)).isNull();
++    }
++
++    @Test
++    void deliveryInfoOff_hidesDeliveredAndPersisted_butIndependentOfReads() {
++        assertThat(r(groupEnv, DeliveryState.DELIVERED, DeliveryState.QUEUED, true, gp(false, false, false))).isNull();
++        assertThat(r(groupEnv, DeliveryState.PERSISTED, DeliveryState.DELIVERED, true, gp(false, false, false))).isNull();
++        assertThat(r(groupEnv, DeliveryState.READ, DeliveryState.PERSISTED, true, gp(true, false, false)).get("state")).isEqualTo("READ");
++        assertThat(r(groupEnv, DeliveryState.DELIVERED, DeliveryState.QUEUED, true, gp(false, false, true)).get("state")).isEqualTo("DELIVERED");
++    }
++
++    @Test
++    void directChats_followTheirOwnPolicy() {
++        Map<String, Object> m = r(directEnv, DeliveryState.READ, DeliveryState.PERSISTED, true, null);
++        assertThat(m).containsEntry("state", "READ").containsKey("at");
++        assertThat(r(directEnv, DeliveryState.DELIVERED, DeliveryState.QUEUED, true, null).get("state")).isEqualTo("DELIVERED");
++        assertThat(r(directEnv, DeliveryState.DELIVERED, DeliveryState.DELIVERED, true, null)).as("duplicate").isNull();
++    }
++}
+diff --git a/src/test/java/com/exiwave/presence/PresencePrivacyServiceTest.java b/src/test/java/com/exiwave/presence/PresencePrivacyServiceTest.java
+new file mode 100644
+index 0000000..7544892
+--- /dev/null
++++ b/src/test/java/com/exiwave/presence/PresencePrivacyServiceTest.java
+@@ -0,0 +1,94 @@
++package com.exiwave.presence;
++
++import com.exiwave.common.security.AuthenticatedUser;
++import com.exiwave.contacts.RelationshipQuery;
++import com.exiwave.identity.Device;
++import com.exiwave.identity.DeviceRepository;
++import com.exiwave.realtime.PresenceService;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++import java.time.Clock;
++import java.time.Instant;
++import java.time.ZoneOffset;
++import java.util.List;
++import java.util.Optional;
++import java.util.UUID;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.mockito.Mockito.*;
++
++/** Personal Last Seen / Online privacy is enforced on the only endpoint that reveals presence. */
++class PresencePrivacyServiceTest {
++    private final PresenceRepositories.Settings settings = mock(PresenceRepositories.Settings.class);
++    private final PresenceRepositories.Exceptions exceptions = mock(PresenceRepositories.Exceptions.class);
++    private final RelationshipQuery rel = mock(RelationshipQuery.class);
++    private final DeviceRepository devices = mock(DeviceRepository.class);
++    private final PresenceService presence = mock(PresenceService.class);
++    private final Clock clock = Clock.fixed(Instant.parse("2026-10-28T10:00:00Z"), ZoneOffset.UTC);
++    private PresencePrivacyService svc;
++    private final UUID target = UUID.randomUUID(), viewer = UUID.randomUUID();
++    private final Instant seen = Instant.parse("2026-10-28T09:30:00Z");
++
++    @BeforeEach
++    void setUp() {
++        svc = new PresencePrivacyService(settings, exceptions, rel, devices, presence, clock);
++        Device d = mock(Device.class);
++        when(d.getLastSeenAt()).thenReturn(seen);
++        when(devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(target)).thenReturn(List.of(d));
++        when(presence.isUserOnline(target)).thenReturn(true);
++    }
++
++    private PresencePrivacyService.PresenceView view() { return svc.presenceOf(new AuthenticatedUser(viewer, UUID.randomUUID(), UUID.randomUUID()), target); }
++
++    private void rule(PresencePrivacy.LastSeen ls, PresencePrivacy.Online on) {
++        PresencePrivacy p = new PresencePrivacy(target, clock.instant());
++        p.apply(null, ls, on, clock.instant());
++        when(settings.findById(target)).thenReturn(Optional.of(p));
++    }
++
++    @Test
++    void defaults_hideFromNonContacts_evenGroupMates() {
++        when(settings.findById(target)).thenReturn(Optional.empty()); // defaults: CONTACTS / SAME_AS_LAST_SEEN
++        var v = view();
++        assertThat(v.online()).isNull();
++        assertThat(v.lastSeenAt()).isNull();
++        verifyNoInteractions(presence);
++    }
++
++    @Test
++    void contact_seesBoth() {
++        when(settings.findById(target)).thenReturn(Optional.empty());
++        when(rel.isContact(target, viewer)).thenReturn(true);
++        var v = view();
++        assertThat(v.online()).isTrue();
++        assertThat(v.lastSeenAt()).isEqualTo(seen);
++    }
++
++    @Test
++    void contactsExcept_hidesFromExcluded() {
++        rule(PresencePrivacy.LastSeen.CONTACTS_EXCEPT, PresencePrivacy.Online.SAME_AS_LAST_SEEN);
++        when(rel.isContact(target, viewer)).thenReturn(true);
++        when(exceptions.existsByUserIdAndExcludedId(target, viewer)).thenReturn(true);
++        var v = view();
++        assertThat(v.lastSeenAt()).isNull();
++        assertThat(v.online()).isNull();
++    }
++
++    @Test
++    void nobody_butOnlineEveryone_showsOnlineOnly() {
++        rule(PresencePrivacy.LastSeen.NOBODY, PresencePrivacy.Online.EVERYONE);
++        var v = view();
++        assertThat(v.lastSeenAt()).isNull();
++        assertThat(v.online()).isTrue();
++    }
++
++    @Test
++    void block_hidesEverything_evenForEveryone() {
++        rule(PresencePrivacy.LastSeen.EVERYONE, PresencePrivacy.Online.EVERYONE);
++        when(rel.isBlockedEitherDirection(viewer, target)).thenReturn(true);
++        var v = view();
++        assertThat(v.lastSeenAt()).isNull();
++        assertThat(v.online()).isNull();
++    }
++}
+diff --git a/src/test/java/com/exiwave/presence/PresenceRulesTest.java b/src/test/java/com/exiwave/presence/PresenceRulesTest.java
+new file mode 100644
+index 0000000..46f68b0
+--- /dev/null
++++ b/src/test/java/com/exiwave/presence/PresenceRulesTest.java
+@@ -0,0 +1,32 @@
++package com.exiwave.presence;
++
++import org.junit.jupiter.api.Test;
++
++import static com.exiwave.presence.PresencePrivacy.LastSeen.*;
++import static com.exiwave.presence.PresencePrivacy.Online;
++import static org.assertj.core.api.Assertions.assertThat;
++
++class PresenceRulesTest {
++    @Test
++    void lastSeen_matrix() {
++        // rule, self, blocked, contact, excluded
++        assertThat(PresenceRules.canSeeLastSeen(EVERYONE, false, false, false, false)).isTrue();
++        assertThat(PresenceRules.canSeeLastSeen(EVERYONE, false, true, true, false)).as("blocks always hide").isFalse();
++        assertThat(PresenceRules.canSeeLastSeen(CONTACTS, false, false, false, false)).isFalse();
++        assertThat(PresenceRules.canSeeLastSeen(CONTACTS, false, false, true, false)).isTrue();
++        assertThat(PresenceRules.canSeeLastSeen(CONTACTS_EXCEPT, false, false, true, true)).isFalse();
++        assertThat(PresenceRules.canSeeLastSeen(CONTACTS_EXCEPT, false, false, true, false)).isTrue();
++        assertThat(PresenceRules.canSeeLastSeen(CONTACTS_EXCEPT, false, false, false, false)).isFalse();
++        assertThat(PresenceRules.canSeeLastSeen(NOBODY, false, false, true, false)).isFalse();
++        assertThat(PresenceRules.canSeeLastSeen(NOBODY, true, false, false, false)).as("you always see your own").isTrue();
++    }
++
++    @Test
++    void online_followsLastSeen_unlessEveryone_andBlocksAlwaysHide() {
++        assertThat(PresenceRules.canSeeOnline(Online.SAME_AS_LAST_SEEN, false, false, false)).isFalse();
++        assertThat(PresenceRules.canSeeOnline(Online.SAME_AS_LAST_SEEN, true, false, false)).isTrue();
++        assertThat(PresenceRules.canSeeOnline(Online.EVERYONE, false, false, false)).isTrue();
++        assertThat(PresenceRules.canSeeOnline(Online.EVERYONE, true, false, true)).isFalse();
++        assertThat(PresenceRules.canSeeOnline(Online.EVERYONE, false, true, false)).isTrue();
++    }
++}
+diff --git a/src/test/java/com/exiwave/realtime/TypingServiceTest.java b/src/test/java/com/exiwave/realtime/TypingServiceTest.java
+new file mode 100644
+index 0000000..605cd53
+--- /dev/null
++++ b/src/test/java/com/exiwave/realtime/TypingServiceTest.java
+@@ -0,0 +1,122 @@
++package com.exiwave.realtime;
++
++import com.exiwave.common.events.DomainEvents;
++import com.exiwave.common.ratelimit.RateLimiter;
++import com.exiwave.common.security.AuthenticatedUser;
++import com.exiwave.contacts.RelationshipQuery;
++import com.exiwave.groups.GroupMembershipQuery;
++import com.exiwave.groups.GroupMembershipQuery.GroupPrivacy;
++import com.exiwave.identity.Device;
++import com.exiwave.identity.DeviceRepository;
++import com.exiwave.presence.PresencePrivacyService;
++import com.exiwave.privacy.CommunicationAuthorizationService;
++import com.exiwave.privacy.Decision;
++import com.exiwave.realtime.TypingService.*;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.mockito.ArgumentCaptor;
++import org.springframework.context.ApplicationEventPublisher;
++
++import java.util.List;
++import java.util.Map;
++import java.util.Set;
++import java.util.UUID;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.mockito.ArgumentMatchers.*;
++import static org.mockito.Mockito.*;
++
++class TypingServiceTest {
++    private final GroupMembershipQuery groups = mock(GroupMembershipQuery.class);
++    private final CommunicationAuthorizationService authz = mock(CommunicationAuthorizationService.class);
++    private final RelationshipQuery rel = mock(RelationshipQuery.class);
++    private final PresencePrivacyService pp = mock(PresencePrivacyService.class);
++    private final DeviceRepository devices = mock(DeviceRepository.class);
++    private final RateLimiter limiter = mock(RateLimiter.class);
++    private final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
++    private TypingService svc;
++    private final UUID me = UUID.randomUUID(), a = UUID.randomUUID(), b = UUID.randomUUID(), gid = UUID.randomUUID();
++    private final AuthenticatedUser principal = new AuthenticatedUser(me, UUID.randomUUID(), UUID.randomUUID());
++
++    private static Device dev(UUID user) { Device d = mock(Device.class); when(d.getUserId()).thenReturn(user); when(d.getId()).thenReturn(UUID.randomUUID()); return d; }
++
++    @BeforeEach
++    void setUp() {
++        svc = new TypingService(groups, authz, rel, pp, devices, limiter, events);
++        when(pp.typingEnabled(any())).thenReturn(true);
++        when(groups.canPost(gid, me)).thenReturn(true);
++        when(groups.memberIds(gid)).thenReturn(List.of(me, a, b));
++        when(groups.privacy(gid)).thenReturn(GroupPrivacy.DEFAULTS);
++        when(rel.blockedEitherDirectionAmong(eq(me), any())).thenReturn(Set.of());
++        Device da = dev(a), db = dev(b);
++        when(devices.findActiveByUserIds(any())).thenAnswer(i -> {
++            List<UUID> ids = i.getArgument(0);
++            return java.util.stream.Stream.of(da, db).filter(d -> ids.contains(d.getUserId())).toList();
++        });
++    }
++
++    private TypingRequest group(Kind k) { return new TypingRequest(Conversation.GROUP, null, gid, k); }
++
++    @Test
++    void groupTyping_relaysToOtherMembers_withTtl_neverToSender() {
++        assertThat(svc.relay(principal, group(Kind.TYPING))).isEqualTo(2);
++        ArgumentCaptor<DomainEvents.RealtimeFrame> c = ArgumentCaptor.forClass(DomainEvents.RealtimeFrame.class);
++        verify(events, times(2)).publishEvent(c.capture());
++        assertThat(c.getAllValues()).extracting(DomainEvents.RealtimeFrame::userId).containsExactlyInAnyOrder(a, b);
++        @SuppressWarnings("unchecked") Map<String, Object> p = (Map<String, Object>) c.getValue().payload();
++        assertThat(p).containsEntry("kind", "TYPING").containsEntry("userId", me.toString()).containsEntry("ttlMs", TypingService.TTL_MS);
++    }
++
++    @Test
++    void groupTypingDisabled_broadcastsNothing() {
++        when(groups.privacy(gid)).thenReturn(new GroupPrivacy(false, false, false, true, false, true));
++        assertThat(svc.relay(principal, group(Kind.TYPING))).isZero();
++        assertThat(svc.relay(principal, group(Kind.RECORDING))).as("recording is separate").isEqualTo(2);
++        verify(events, times(2)).publishEvent(any(Object.class));
++    }
++
++    @Test
++    void recordingDisabled_suppressesRecording() {
++        when(groups.privacy(gid)).thenReturn(new GroupPrivacy(false, false, false, true, true, false));
++        assertThat(svc.relay(principal, group(Kind.RECORDING))).isZero();
++    }
++
++    @Test
++    void senderPersonalOff_orNotAllowedToPost_orUnknownGroup_suppresses() {
++        when(pp.typingEnabled(me)).thenReturn(false);
++        assertThat(svc.relay(principal, group(Kind.TYPING))).isZero();
++        when(pp.typingEnabled(me)).thenReturn(true);
++        when(groups.canPost(gid, me)).thenReturn(false);
++        assertThat(svc.relay(principal, group(Kind.TYPING))).isZero();
++        verifyNoInteractions(events);
++    }
++
++    @Test
++    void recipientsWhoTurnedTypingOff_andBlockedMembers_areSkipped() {
++        when(pp.typingEnabled(a)).thenReturn(false);
++        assertThat(svc.relay(principal, group(Kind.TYPING))).isEqualTo(1);
++        when(pp.typingEnabled(a)).thenReturn(true);
++        when(rel.blockedEitherDirectionAmong(eq(me), any())).thenReturn(Set.of(b));
++        reset(events);
++        assertThat(svc.relay(principal, group(Kind.TYPING))).isEqualTo(1);
++    }
++
++    @Test
++    void direct_requiresAuthorization_andNoBlock() {
++        TypingRequest req = new TypingRequest(Conversation.DIRECT, a, null, Kind.TYPING);
++        when(authz.authorize(eq(me), eq(a), any())).thenReturn(Decision.deny(Decision.Reason.PERSON_DENIED, 1L));
++        assertThat(svc.relay(principal, req)).isZero();
++        when(authz.authorize(eq(me), eq(a), any())).thenReturn(Decision.allow(true, Decision.Reason.ALLOWED, 1L));
++        assertThat(svc.relay(principal, req)).isEqualTo(1);
++        when(rel.isBlockedEitherDirection(me, a)).thenReturn(true);
++        assertThat(svc.relay(principal, req)).isZero();
++        assertThat(svc.relay(principal, new TypingRequest(Conversation.DIRECT, me, null, Kind.TYPING))).as("self").isZero();
++    }
++
++    @Test
++    void rateLimited_silentlyDropped() {
++        doThrow(new RuntimeException("slow down")).when(limiter).check(anyString(), anyInt(), any());
++        assertThat(svc.relay(principal, group(Kind.TYPING))).isZero();
++        verifyNoInteractions(events);
++    }
++}
+-- 
+2.43.0
+

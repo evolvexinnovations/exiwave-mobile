@@ -1,0 +1,408 @@
+From c13a478cf69242170053e7a773b7c15a5c12a181 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 28 Oct 2026 11:23:09 +0000
+Subject: [PATCH] Exi: play YouTube and Spotify inside ExiWave
+
+- New play_media tool for the model (service youtube|spotify + query); the prompt now says Exi can play music/videos
+- MediaSearch: optional YouTube Data API key (exiwave.assistant.youtube-api-key) picks the top embeddable video so it plays at once; without a key the in-app player opens YouTube's search; Spotify opens its web player search
+- Rule parser accepts "play X in/on YouTube", "can you play X in spotify", "open youtube and play X", "spotify play X"
+- Tests: parser phrasings, MediaSearch, tool round-trips through orchestration
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Npmty7SzxAM4HoujHtVNyS
+---
+ .../exiwave/assistant/AssistantService.java   |  16 +--
+ .../com/exiwave/assistant/AssistantTools.java |  26 ++++
+ .../java/com/exiwave/assistant/ExiPrompt.java |   4 +-
+ .../com/exiwave/assistant/MediaSearch.java    | 112 ++++++++++++++++++
+ .../assistant/RuleBasedIntentParser.java      |  12 +-
+ .../assistant/AssistantOrchestrationTest.java |  28 +++++
+ .../exiwave/assistant/MediaSearchTest.java    |  41 +++++++
+ .../assistant/RuleBasedIntentParserTest.java  |  16 +++
+ 8 files changed, 236 insertions(+), 19 deletions(-)
+ create mode 100644 src/main/java/com/exiwave/assistant/MediaSearch.java
+ create mode 100644 src/test/java/com/exiwave/assistant/MediaSearchTest.java
+
+diff --git a/src/main/java/com/exiwave/assistant/AssistantService.java b/src/main/java/com/exiwave/assistant/AssistantService.java
+index 87b3e82..02a41fd 100644
+--- a/src/main/java/com/exiwave/assistant/AssistantService.java
++++ b/src/main/java/com/exiwave/assistant/AssistantService.java
+@@ -27,8 +27,6 @@ import jakarta.validation.constraints.Size;
+ import org.springframework.stereotype.Service;
+ import org.springframework.transaction.annotation.Transactional;
+ 
+-import java.net.URLEncoder;
+-import java.nio.charset.StandardCharsets;
+ import java.time.*;
+ import java.util.*;
+ 
+@@ -244,15 +242,8 @@ public class AssistantService implements AccountDataEraser {
+                 case CALL_CONTACT -> planCall(me, intent);
+                 case ADD_SHOPPING_ITEM -> addItem(me, intent);
+                 case CREATE_REMINDER -> createReminder(me, intent, zone);
+-                case SEARCH_YOUTUBE -> Result.of(Status.DONE, "youtube.handoff", "Here's what I found on YouTube.", Map.of(
+-                        "query", intent.slot("query"),
+-                        "url", "https://www.youtube.com/results?search_query=" + enc(intent.slot("query")),
+-                        "note", "Opens the official YouTube app or site; playback stays within YouTube."));
+-                case SEARCH_SPOTIFY -> Result.of(Status.DONE, "spotify.handoff", "Here's a Spotify search for that.", Map.of(
+-                        "query", intent.slot("query"),
+-                        "uri", "spotify:search:" + enc(intent.slot("query")),
+-                        "url", "https://open.spotify.com/search/" + enc(intent.slot("query")),
+-                        "note", "Opens the official Spotify app; playback is controlled there."));
++                case SEARCH_YOUTUBE -> tools.playMedia("youtube", intent.slot("query"));
++                case SEARCH_SPOTIFY -> tools.playMedia("spotify", intent.slot("query"));
+                 case REMEMBER -> remember(me, intent, req);
+                 case UNSUPPORTED -> Result.of(Status.UNSUPPORTED, null, answerer.enabled()
+                                 // Provider configured but unreachable (key/model/quota/network) — say so instead of pretending.
+@@ -346,9 +337,6 @@ public class AssistantService implements AccountDataEraser {
+         try { return tz == null || tz.isBlank() ? ZoneOffset.UTC : ZoneId.of(tz); } catch (DateTimeException e) { throw ApiException.badRequest("Unknown timezone."); }
+     }
+ 
+-    private static String enc(String s) {
+-        return URLEncoder.encode(s == null ? "" : s, StandardCharsets.UTF_8);
+-    }
+ 
+     private String json(Map<String, String> m) {
+         try { return mapper.writeValueAsString(m); } catch (Exception e) { throw new IllegalStateException(e); }
+diff --git a/src/main/java/com/exiwave/assistant/AssistantTools.java b/src/main/java/com/exiwave/assistant/AssistantTools.java
+index b0dc94b..25032e5 100644
+--- a/src/main/java/com/exiwave/assistant/AssistantTools.java
++++ b/src/main/java/com/exiwave/assistant/AssistantTools.java
+@@ -87,6 +87,8 @@ public class AssistantTools {
+             new ToolSpec("delete_important_date", "Delete a saved important date and its reminders.", obj(props("id", str("Date id.")), "id")),
+             new ToolSpec("resolve_contact", "Find contacts matching a name or relation. Never guess between several matches: ask the user.", obj(props("query", str("Name, alias or relation as the user said it.")), "query")),
+             new ToolSpec("start_call", "Start an in-app call with ONE resolved contact. The user will be asked to confirm.", obj(props("contactUserId", str("userId from resolve_contact."), "media", enm("Audio or video.", "audio", "video")), "contactUserId")),
++            new ToolSpec("play_media", "Play music or videos INSIDE ExiWave: YouTube (videos, songs) or Spotify (songs, artists, playlists, podcasts). Use for 'play …', 'put on …', 'I want to listen to …'. If the user names no service, use youtube. If they name nothing specific (\"play some songs\"), pick a sensible query from their words and language (e.g. 'latest Telugu hit songs') instead of asking.",
++                    obj(props("service", enm("Where to play.", "youtube", "spotify"), "query", str("What to search and play, e.g. 'Arijit Singh romantic songs', 'lo-fi study music', 'Naatu Naatu'.")), "service", "query")),
+             new ToolSpec("ask_clarification", "Ask the user ONE short question when something essential is ambiguous (AM/PM, which contact, which date).", obj(props("question", str("The question."), "options", Map.of("type", "array", "items", Map.of("type", "string"), "description", "Optional quick-reply choices.")), "question")),
+             new ToolSpec("final_answer", "Reply to the user. Use after tools have run, or directly for questions and chat.", obj(props("message", str("What to say.")), "message"))
+     );
+@@ -101,10 +103,19 @@ public class AssistantTools {
+     private final AssistantConfirmationRepository confirmations;
+     private final ObjectMapper mapper;
+     private final Clock clock;
++    private final MediaSearch media;
+ 
+     public AssistantTools(MemoryService memory, ConversationHistoryService conversations, ReminderService reminders, ImportantDateService dates,
+                           ContactRepository contacts, UserService users, CommunicationAuthorizationService authz,
+                           AssistantConfirmationRepository confirmations, ObjectMapper mapper, Clock clock) {
++        this(memory, conversations, reminders, dates, contacts, users, authz, confirmations, mapper, clock, MediaSearch.disabled());
++    }
++
++    @org.springframework.beans.factory.annotation.Autowired
++    public AssistantTools(MemoryService memory, ConversationHistoryService conversations, ReminderService reminders, ImportantDateService dates,
++                          ContactRepository contacts, UserService users, CommunicationAuthorizationService authz,
++                          AssistantConfirmationRepository confirmations, ObjectMapper mapper, Clock clock, MediaSearch media) {
++        this.media = media;
+         this.memory = memory;
+         this.conversations = conversations;
+         this.reminders = reminders;
+@@ -182,6 +193,7 @@ public class AssistantTools {
+                     yield ok(tool, c.size() + " matches", c, Map.of("candidates", c));
+                 }
+                 case "start_call" -> startCall(ctx, a);
++                case "play_media" -> new Finish(playMedia(text(a, "service", "youtube"), text(a, "query", null)));
+                 default -> failed(tool, "Unknown tool.");
+             };
+         } catch (ApiException e) {
+@@ -225,6 +237,20 @@ public class AssistantTools {
+                 Map.of("calleeId", target, "name", name, "media", media), conf.getId(), List.of(), null));
+     }
+ 
++    /**
++     * The in-app player handoff. Ends the turn: the app shows a play card and opens its player inside ExiWave.
++     * The message never claims something is already playing — the app starts it.
++     */
++    Result playMedia(String service, String query) {
++        String svc = "spotify".equalsIgnoreCase(service) ? "spotify" : "youtube";
++        String q = MediaSearch.clean(query);
++        if (q.isEmpty()) return Result.of(Status.NEEDS_CLARIFICATION, svc + ".handoff", "What would you like me to play?", Map.of());
++        Map<String, Object> data = media.data(svc, q);
++        String title = data.get("title") instanceof String t && !t.isBlank() ? t : q;
++        String msg = svc.equals("spotify") ? "Opening \"" + q + "\" in Spotify here — tap to play." : "Here's \"" + title + "\" on YouTube — tap to play.";
++        return Result.of(Status.DONE, svc + ".handoff", msg, data);
++    }
++
+     /** Contact candidates for a name/alias/relation; exact matches win when there is exactly one. */
+     public List<Map<String, Object>> resolveContacts(AuthenticatedUser me, String who) {
+         String needle = who == null ? "" : who.toLowerCase(Locale.ROOT).replaceFirst("^my\\s+", "").trim();
+diff --git a/src/main/java/com/exiwave/assistant/ExiPrompt.java b/src/main/java/com/exiwave/assistant/ExiPrompt.java
+index d8a0a87..e71a11e 100644
+--- a/src/main/java/com/exiwave/assistant/ExiPrompt.java
++++ b/src/main/java/com/exiwave/assistant/ExiPrompt.java
+@@ -28,8 +28,10 @@ final class ExiPrompt {
+             Alarms ("set an alarm for 6:30") use create_reminder with kind "alarm".
+             Calling: use resolve_contact first; with exactly one match call start_call (the user confirms in the app);
+             with several, ask which one; with none, say the name is not in their contacts.
++            Music and videos: you CAN play YouTube and Spotify inside ExiWave with play_media ("play songs on YouTube",
++            "play Arijit on Spotify", "put on some lo-fi"). Never say you can't play music or open YouTube/Spotify.
+             When the user asks what you can do, list: remind/alarm, remember facts and important dates, recall earlier
+-            conversations, call contacts, and answer questions. Answer general questions yourself with final_answer.
++            conversations, call contacts, play YouTube and Spotify, and answer questions. Answer general questions yourself with final_answer.
+             Do not give unsafe or illegal instructions.""";
+ 
+     private static final DateTimeFormatter NOW = DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm (xxx)");
+diff --git a/src/main/java/com/exiwave/assistant/MediaSearch.java b/src/main/java/com/exiwave/assistant/MediaSearch.java
+new file mode 100644
+index 0000000..0c42ba5
+--- /dev/null
++++ b/src/main/java/com/exiwave/assistant/MediaSearch.java
+@@ -0,0 +1,112 @@
++package com.exiwave.assistant;
++
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
++import org.springframework.beans.factory.annotation.Value;
++import org.springframework.stereotype.Component;
++
++import java.net.URI;
++import java.net.URLEncoder;
++import java.net.http.HttpClient;
++import java.net.http.HttpRequest;
++import java.net.http.HttpResponse;
++import java.nio.charset.StandardCharsets;
++import java.time.Duration;
++import java.util.LinkedHashMap;
++import java.util.Map;
++import java.util.Optional;
++
++/**
++ * "Play … on YouTube / Spotify" for Exi. The app plays it inside ExiWave (its in-app player), so this
++ * only has to say WHAT to play:
++ *  - YouTube: with {@code exiwave.assistant.youtube-api-key} set, the official YouTube Data API picks the
++ *    top embeddable video so playback starts straight away; without a key the player opens YouTube's
++ *    search for the query and the user taps a result (still inside ExiWave).
++ *  - Spotify: the Spotify web player inside the app, opened on the search (Spotify allows full playback only
++ *    for signed-in accounts; long-press in the app hands off to the Spotify app).
++ * Never throws: a failed lookup just means "search" instead of "play this video".
++ */
++@Component
++public class MediaSearch {
++    private static final Logger log = LoggerFactory.getLogger(MediaSearch.class);
++    static final int MAX_QUERY = 120;
++
++    public record Video(String id, String title, String channel) {}
++
++    private final String youtubeKey;
++    private final ObjectMapper mapper;
++    private final HttpClient http;
++
++    public MediaSearch(@Value("${exiwave.assistant.youtube-api-key:}") String youtubeKey, ObjectMapper mapper) {
++        this.youtubeKey = youtubeKey == null ? "" : youtubeKey.trim();
++        this.mapper = mapper;
++        this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).followRedirects(HttpClient.Redirect.NORMAL).build();
++    }
++
++    /** No lookups (tests / servers without a key). */
++    public static MediaSearch disabled() { return new MediaSearch("", new ObjectMapper()); }
++
++    public boolean youtubeLookupEnabled() { return !youtubeKey.isEmpty(); }
++
++    static String clean(String q) {
++        String s = q == null ? "" : q.replaceAll("[\\p{Cntrl}]", " ").replaceAll("\\s+", " ").trim();
++        return s.length() > MAX_QUERY ? s.substring(0, MAX_QUERY) : s;
++    }
++
++    static String enc(String s) { return URLEncoder.encode(s, StandardCharsets.UTF_8).replace("+", "%20"); }
++
++    /** Top embeddable YouTube video for the query, when a key is configured. */
++    public Optional<Video> topYoutubeVideo(String query) {
++        String q = clean(query);
++        if (q.isEmpty() || youtubeKey.isEmpty()) return Optional.empty();
++        try {
++            URI uri = URI.create("https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=1&videoEmbeddable=true&safeSearch=moderate&q="
++                    + enc(q) + "&key=" + enc(youtubeKey));
++            HttpResponse<String> r = http.send(HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(4)).GET().build(), HttpResponse.BodyHandlers.ofString());
++            if (r.statusCode() != 200) { log.warn("YouTube search returned HTTP {}", r.statusCode()); return Optional.empty(); }
++            return parseYoutube(mapper.readTree(r.body()));
++        } catch (InterruptedException e) {
++            Thread.currentThread().interrupt();
++            return Optional.empty();
++        } catch (Exception e) {
++            log.warn("YouTube search failed: {}", e.getClass().getSimpleName());
++            return Optional.empty();
++        }
++    }
++
++    static Optional<Video> parseYoutube(JsonNode root) {
++        for (JsonNode item : root.path("items")) {
++            String id = item.path("id").path("videoId").asText("");
++            if (id.matches("[A-Za-z0-9_-]{6,20}")) {
++                return Optional.of(new Video(id, item.path("snippet").path("title").asText(""), item.path("snippet").path("channelTitle").asText("")));
++            }
++        }
++        return Optional.empty();
++    }
++
++    /** Data for the app's in-Exi player (action {@code youtube.handoff} / {@code spotify.handoff}). */
++    public Map<String, Object> data(String service, String query) {
++        String q = clean(query);
++        Map<String, Object> d = new LinkedHashMap<>();
++        d.put("query", q);
++        if ("spotify".equals(service)) {
++            d.put("uri", "spotify:search:" + enc(q));
++            d.put("url", "https://open.spotify.com/search/" + enc(q));
++            d.put("note", "Plays in ExiWave's Spotify player; hold to open the Spotify app.");
++            return d;
++        }
++        Optional<Video> v = topYoutubeVideo(q);
++        if (v.isPresent()) {
++            d.put("videoId", v.get().id());
++            d.put("title", v.get().title());
++            d.put("channel", v.get().channel());
++            d.put("url", "https://m.youtube.com/watch?v=" + v.get().id());
++        } else {
++            d.put("url", "https://m.youtube.com/results?search_query=" + enc(q));
++        }
++        d.put("note", "Plays in ExiWave's YouTube player; hold to open the YouTube app.");
++        return d;
++    }
++}
+diff --git a/src/main/java/com/exiwave/assistant/RuleBasedIntentParser.java b/src/main/java/com/exiwave/assistant/RuleBasedIntentParser.java
+index 1148c8e..aae0b68 100644
+--- a/src/main/java/com/exiwave/assistant/RuleBasedIntentParser.java
++++ b/src/main/java/com/exiwave/assistant/RuleBasedIntentParser.java
+@@ -12,8 +12,12 @@ public class RuleBasedIntentParser implements IntentParser {
+     private static final Pattern VIDEO_CALL = Pattern.compile("^(?:please\\s+)?(?:video\\s*call|facetime)\\s+(?<who>.+?)[.!]?$", Pattern.CASE_INSENSITIVE);
+     private static final Pattern ADD = Pattern.compile("^(?:please\\s+)?(?:add|put)\\s+(?<item>.+?)\\s+(?:to|on)\\s+(?:my\\s+)?(?:(?<list>[\\w ]+?)\\s+)?(?:shopping\\s+)?list[.!]?$", Pattern.CASE_INSENSITIVE);
+     private static final Pattern REMIND = Pattern.compile("^(?:please\\s+)?remind\\s+me\\s+(?:to\\s+(?<task>.+?)\\s+)?(?<when>(?:at|in|on|tomorrow|today|tonight).+?)(?:\\s+to\\s+(?<task2>.+?))?[.!]?$", Pattern.CASE_INSENSITIVE);
+-    private static final Pattern YT = Pattern.compile("^(?:please\\s+)?(?:play|find|search|watch)\\s+(?<q>.+?)\\s+on\\s+youtube[.!]?$", Pattern.CASE_INSENSITIVE);
+-    private static final Pattern SP = Pattern.compile("^(?:please\\s+)?(?:play|find|search)\\s+(?<q>.+?)\\s+on\\s+spotify[.!]?$", Pattern.CASE_INSENSITIVE);
++    // "play X on/in YouTube", "play X youtube", "youtube play X", "can you play X on spotify", "open spotify and play X"
++    private static final String LEAD = "^(?:(?:please|hey exi|exi)[,\\s]+)?(?:can you\\s+|could you\\s+|pls\\s+)?";
++    private static final Pattern YT = Pattern.compile(LEAD + "(?:play|find|search(?:\\s+for)?|watch|put on)\\s+(?<q>.+?)\\s+(?:(?:on|in|from|using)\\s+)?youtube(?:\\s+please)?[.!?]*$", Pattern.CASE_INSENSITIVE);
++    private static final Pattern YT_FIRST = Pattern.compile(LEAD + "(?:open\\s+)?youtube(?:\\s+and)?\\s+(?:play|search(?:\\s+for)?)\\s+(?<q>.+?)[.!?]*$", Pattern.CASE_INSENSITIVE);
++    private static final Pattern SP = Pattern.compile(LEAD + "(?:play|find|search(?:\\s+for)?|put on)\\s+(?<q>.+?)\\s+(?:(?:on|in|from|using)\\s+)?spotify(?:\\s+please)?[.!?]*$", Pattern.CASE_INSENSITIVE);
++    private static final Pattern SP_FIRST = Pattern.compile(LEAD + "(?:open\\s+)?spotify(?:\\s+and)?\\s+(?:play|search(?:\\s+for)?)\\s+(?<q>.+?)[.!?]*$", Pattern.CASE_INSENSITIVE);
+     private static final Pattern REMEMBER = Pattern.compile("^(?:please\\s+)?remember\\s+(?:that\\s+)?(?<fact>.+?)[.!]?$", Pattern.CASE_INSENSITIVE);
+ 
+     @Override
+@@ -35,8 +39,8 @@ public class RuleBasedIntentParser implements IntentParser {
+             s.put("task", task == null ? "Reminder" : task.trim());
+             return intent(Intent.Type.CREATE_REMINDER, s);
+         }
+-        if ((m = YT.matcher(t)).matches()) return intent(Intent.Type.SEARCH_YOUTUBE, Map.of("query", m.group("q").trim()));
+-        if ((m = SP.matcher(t)).matches()) return intent(Intent.Type.SEARCH_SPOTIFY, Map.of("query", m.group("q").trim()));
++        if ((m = YT.matcher(t)).matches() || (m = YT_FIRST.matcher(t)).matches()) return intent(Intent.Type.SEARCH_YOUTUBE, Map.of("query", m.group("q").trim()));
++        if ((m = SP.matcher(t)).matches() || (m = SP_FIRST.matcher(t)).matches()) return intent(Intent.Type.SEARCH_SPOTIFY, Map.of("query", m.group("q").trim()));
+         if ((m = REMEMBER.matcher(t)).matches()) return intent(Intent.Type.REMEMBER, Map.of("fact", m.group("fact").trim()));
+         return Intent.unsupported();
+     }
+diff --git a/src/test/java/com/exiwave/assistant/AssistantOrchestrationTest.java b/src/test/java/com/exiwave/assistant/AssistantOrchestrationTest.java
+index 8178f15..9ea6a9d 100644
+--- a/src/test/java/com/exiwave/assistant/AssistantOrchestrationTest.java
++++ b/src/test/java/com/exiwave/assistant/AssistantOrchestrationTest.java
+@@ -105,6 +105,34 @@ class AssistantOrchestrationTest {
+                 reminders, memory, confirmations, rateLimiter, audit, mapper, props, clock, new SimpleMeterRegistry());
+     }
+ 
++    @Test
++    void playMediaToolHandsOffToTheInAppPlayer() {
++        model.then(tools(call("play_media", "{\"service\":\"spotify\",\"query\":\"latest telugu hits\"}")));
++        var res = service.handle(me, new AssistantService.Request("put on some telugu songs on spotify for me", "Asia/Kolkata"));
++        assertThat(res.status()).isEqualTo(AssistantService.Status.DONE);
++        assertThat(res.action()).isEqualTo("spotify.handoff");
++        assertThat(res.data()).containsEntry("query", "latest telugu hits").containsEntry("url", "https://open.spotify.com/search/latest%20telugu%20hits");
++        assertThat(res.message()).doesNotContainIgnoringCase("can't");
++    }
++
++    @Test
++    void theModelIsToldItCanPlayMusic() {
++        model.then(tools(call("play_media", "{\"service\":\"youtube\",\"query\":\"lo-fi study music\"}")));
++        var res = service.handle(me, new AssistantService.Request("i want to listen to something calm", "Asia/Kolkata"));
++        assertThat(res.action()).isEqualTo("youtube.handoff");
++        assertThat(res.data().get("url")).isEqualTo("https://m.youtube.com/results?search_query=lo-fi%20study%20music");
++        String system = String.valueOf(model.seen.get(0).get(0).get("content"));
++        assertThat(system).contains("play_media").contains("YouTube and Spotify");
++    }
++
++    @Test
++    void ruleParsedMusicSkipsTheModelAndStillPlays() {
++        var res = service.handle(me, new AssistantService.Request("play songs in YouTube", "Asia/Kolkata"));
++        assertThat(res.action()).isEqualTo("youtube.handoff");
++        assertThat(res.data()).containsEntry("query", "songs");
++        assertThat(model.seen).isEmpty();
++    }
++
+     @Test
+     void reminderToolRoundTripPersistsWithTimezoneRecurrenceAndKind() {
+         model.then(tools(call("create_reminder", "{\"title\":\"Review schedule\",\"when\":\"2026-10-26T09:00\",\"recurrence\":\"weekly\",\"kind\":\"alarm\"}")))
+diff --git a/src/test/java/com/exiwave/assistant/MediaSearchTest.java b/src/test/java/com/exiwave/assistant/MediaSearchTest.java
+new file mode 100644
+index 0000000..5f111dc
+--- /dev/null
++++ b/src/test/java/com/exiwave/assistant/MediaSearchTest.java
+@@ -0,0 +1,41 @@
++package com.exiwave.assistant;
++
++import com.fasterxml.jackson.databind.ObjectMapper;
++import org.junit.jupiter.api.Test;
++
++import java.util.Map;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++class MediaSearchTest {
++    private final ObjectMapper mapper = new ObjectMapper();
++
++    @Test
++    void withoutAKeyYoutubeOpensTheSearchInsideTheApp() {
++        Map<String, Object> d = MediaSearch.disabled().data("youtube", "arijit singh songs");
++        assertThat(d).containsEntry("query", "arijit singh songs").doesNotContainKey("videoId");
++        assertThat(d.get("url")).isEqualTo("https://m.youtube.com/results?search_query=arijit%20singh%20songs");
++    }
++
++    @Test
++    void spotifyGivesTheWebPlayerAndTheAppHandoff() {
++        Map<String, Object> d = MediaSearch.disabled().data("spotify", "telugu hits");
++        assertThat(d.get("url")).isEqualTo("https://open.spotify.com/search/telugu%20hits");
++        assertThat(d.get("uri")).isEqualTo("spotify:search:telugu%20hits");
++    }
++
++    @Test
++    void parsesTheTopVideoAndRejectsJunkIds() throws Exception {
++        var ok = MediaSearch.parseYoutube(mapper.readTree("{\"items\":[{\"id\":{\"videoId\":\"OsU0CGZoV8E\"},\"snippet\":{\"title\":\"Naatu Naatu\",\"channelTitle\":\"Lahari\"}}]}"));
++        assertThat(ok).hasValueSatisfying(v -> { assertThat(v.id()).isEqualTo("OsU0CGZoV8E"); assertThat(v.title()).isEqualTo("Naatu Naatu"); });
++        assertThat(MediaSearch.parseYoutube(mapper.readTree("{\"items\":[{\"id\":{\"videoId\":\"bad id\\\"><script>\"}}]}"))).isEmpty();
++        assertThat(MediaSearch.parseYoutube(mapper.readTree("{}"))).isEmpty();
++    }
++
++    @Test
++    void queriesAreTrimmedAndBounded() {
++        assertThat(MediaSearch.clean("  lo-fi \n beats ")).isEqualTo("lo-fi beats");
++        assertThat(MediaSearch.clean("x".repeat(500))).hasSize(MediaSearch.MAX_QUERY);
++        assertThat(MediaSearch.clean(null)).isEmpty();
++    }
++}
+diff --git a/src/test/java/com/exiwave/assistant/RuleBasedIntentParserTest.java b/src/test/java/com/exiwave/assistant/RuleBasedIntentParserTest.java
+index 9d5ff67..9f21508 100644
+--- a/src/test/java/com/exiwave/assistant/RuleBasedIntentParserTest.java
++++ b/src/test/java/com/exiwave/assistant/RuleBasedIntentParserTest.java
+@@ -26,6 +26,22 @@ class RuleBasedIntentParserTest {
+         assertThat(p.parse("remember that my car is parked on level 3", List.of()).type()).isEqualTo(Intent.Type.REMEMBER);
+     }
+ 
++    @Test
++    void musicRequestsAsPeopleActuallyTypeThem() {
++        Intent yt = p.parse("play songs in YouTube", List.of());
++        assertThat(yt.type()).isEqualTo(Intent.Type.SEARCH_YOUTUBE);
++        assertThat(yt.slot("query")).isEqualTo("songs");
++        Intent sp = p.parse("can you play songs in spotify", List.of());
++        assertThat(sp.type()).isEqualTo(Intent.Type.SEARCH_SPOTIFY);
++        assertThat(sp.slot("query")).isEqualTo("songs");
++        assertThat(p.parse("play Naatu Naatu youtube", List.of()).slot("query")).isEqualTo("Naatu Naatu");
++        assertThat(p.parse("open youtube and play arijit singh songs", List.of()).slot("query")).isEqualTo("arijit singh songs");
++        assertThat(p.parse("spotify play lo-fi", List.of()).type()).isEqualTo(Intent.Type.SEARCH_SPOTIFY);
++        assertThat(p.parse("please play telugu hits on spotify please", List.of()).slot("query")).isEqualTo("telugu hits");
++        assertThat(p.parse("watch cricket highlights on youtube!", List.of()).slot("query")).isEqualTo("cricket highlights");
++        assertThat(p.parse("what is youtube", List.of()).type()).isEqualTo(Intent.Type.UNSUPPORTED);
++    }
++
+     @Test
+     void callMediaDefaultsToAudioUnlessVideoRequested() {
+         assertThat(p.parse("call Bob", List.of()).slot("media")).isEqualTo("AUDIO");       // no media → AUDIO
+-- 
+2.43.0
+

@@ -1,0 +1,138 @@
+From 32709094583855838c412dc407edf31baab210f8 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 29 Oct 2026 07:01:52 +0000
+Subject: [PATCH] Messaging: keep a saved-but-unread message's record until it
+ is read, so read receipts still reach the sender
+
+The app now acks PERSISTED as soon as a message is saved on the phone (so it is never re-sent).
+Deleting the envelope at that point made the later READ ack a no-op: no blue ticks.
+Envelopes are now deleted once nothing is waiting on them (READ or dead; the sender's own devices
+only ever save). Expiry still removes everything. New ReadAfterSaveIT.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Npmty7SzxAM4HoujHtVNyS
+---
+ .../messaging/MessagingRepositories.java      | 10 +++-
+ .../exiwave/messaging/MessagingService.java   |  2 +-
+ .../com/exiwave/it/PrivacyMessagingIT.java    |  4 +-
+ .../java/com/exiwave/it/ReadAfterSaveIT.java  | 57 +++++++++++++++++++
+ 4 files changed, 68 insertions(+), 5 deletions(-)
+ create mode 100644 src/test/java/com/exiwave/it/ReadAfterSaveIT.java
+
+diff --git a/src/main/java/com/exiwave/messaging/MessagingRepositories.java b/src/main/java/com/exiwave/messaging/MessagingRepositories.java
+index ee58b35..ec3b016 100644
+--- a/src/main/java/com/exiwave/messaging/MessagingRepositories.java
++++ b/src/main/java/com/exiwave/messaging/MessagingRepositories.java
+@@ -23,10 +23,16 @@ public final class MessagingRepositories {
+         @Query("select e.id from MessageEnvelope e where e.expiresAt < :now")
+         List<UUID> findExpiredIds(Instant now, Pageable pageable);
+ 
+-        /** Envelopes with no non-terminal deliveries left (everything acknowledged or dead). */
+-        @Query("select e.id from MessageEnvelope e where e.id in :candidates and not exists (select d from MessageDelivery d where d.envelopeId = e.id and d.state in (com.exiwave.messaging.DeliveryState.QUEUED, com.exiwave.messaging.DeliveryState.DELIVERED))")
++        /**
++         * Envelopes nothing is waiting on any more: every delivery is READ or dead, except the sender's own
++         * other devices, which only ever save (PERSISTED). A recipient that has SAVED but not yet READ keeps
++         * the (ciphertext-free) record, so the read receipt can still reach the sender when they open the
++         * chat; expiry removes it either way.
++         */
++        @Query("select e.id from MessageEnvelope e where e.id in :candidates and not exists (select d from MessageDelivery d where d.envelopeId = e.id and (d.state in (com.exiwave.messaging.DeliveryState.QUEUED, com.exiwave.messaging.DeliveryState.DELIVERED) or (d.state = com.exiwave.messaging.DeliveryState.PERSISTED and d.recipientUserId <> e.senderId)))")
+         List<UUID> findFullyAcknowledged(Collection<UUID> candidates);
+ 
++
+         @Modifying @Query("delete from MessageEnvelope e where e.id in :ids")
+         int deleteByIds(Collection<UUID> ids);
+ 
+diff --git a/src/main/java/com/exiwave/messaging/MessagingService.java b/src/main/java/com/exiwave/messaging/MessagingService.java
+index 2f5ceb1..2a35d17 100644
+--- a/src/main/java/com/exiwave/messaging/MessagingService.java
++++ b/src/main/java/com/exiwave/messaging/MessagingService.java
+@@ -239,7 +239,7 @@ public class MessagingService implements AccountDataEraser {
+         if (!touched.isEmpty()) {
+             List<UUID> done = envelopes.findFullyAcknowledged(touched);
+             if (!done.isEmpty()) {
+-                // The server's copy is gone as soon as every device has it (or never will).
++                // The server's record is gone as soon as nothing is waiting on it (read, or will never be).
+                 envelopes.deleteByIds(done);
+                 metrics.counter("exiwave.messaging.envelopes_deleted", "reason", "acknowledged").increment(done.size());
+             }
+diff --git a/src/test/java/com/exiwave/it/PrivacyMessagingIT.java b/src/test/java/com/exiwave/it/PrivacyMessagingIT.java
+index 89dd589..f474714 100644
+--- a/src/test/java/com/exiwave/it/PrivacyMessagingIT.java
++++ b/src/test/java/com/exiwave/it/PrivacyMessagingIT.java
+@@ -87,8 +87,8 @@ class PrivacyMessagingIT extends AbstractIT {
+         assertThat(receipts.get("envelopes").get(0).get("contentType").asText()).isEqualTo("receipt");
+         String receiptJson = new String(Base64.getDecoder().decode(receipts.get("envelopes").get(0).get("ciphertext").asText()));
+         assertThat(receiptJson).contains("\"state\":\"PERSISTED\"").contains(envelopeId);
+-        // After the recipient persisted it, a replay of the same clientMessageId is still a duplicate?  The envelope was deleted
+-        // once fully acknowledged, so the server no longer knows the id and treats the retry as new: documented limitation.
++        // Saved but not yet read: the (metadata) record stays until it is read or expires, so the read
++        // receipt can still reach the sender (see ReadAfterSaveIT).
+     }
+ 
+     @Test
+diff --git a/src/test/java/com/exiwave/it/ReadAfterSaveIT.java b/src/test/java/com/exiwave/it/ReadAfterSaveIT.java
+new file mode 100644
+index 0000000..fee554c
+--- /dev/null
++++ b/src/test/java/com/exiwave/it/ReadAfterSaveIT.java
+@@ -0,0 +1,57 @@
++package com.exiwave.it;
++
++import com.fasterxml.jackson.databind.JsonNode;
++import org.junit.jupiter.api.Test;
++
++import java.util.ArrayList;
++import java.util.Base64;
++import java.util.List;
++import java.util.Map;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++/**
++ * The app acks PERSISTED as soon as a message is saved on the phone (so it is never re-sent) and READ
++ * later, when the chat is opened. The read receipt must still reach the sender after that save.
++ */
++class ReadAfterSaveIT extends AbstractIT {
++    private static final String CT = Base64.getEncoder().encodeToString("opaque-ciphertext".getBytes());
++
++    private static List<String> receiptStates(JsonNode sync, String envelopeId) {
++        List<String> out = new ArrayList<>();
++        for (JsonNode e : sync.get("envelopes")) {
++            if (!"receipt".equals(e.get("contentType").asText())) continue;
++            String json = new String(Base64.getDecoder().decode(e.get("ciphertext").asText()));
++            if (json.contains(envelopeId)) out.add(json.replaceAll(".*\"state\":\"([A-Z]+)\".*", "$1"));
++        }
++        return out;
++    }
++
++    @Test
++    void savedThenReadLater_senderGetsBothReceipts_andNothingIsResent() throws Exception {
++        Session a = signUp();
++        Session b = signUp();
++        JsonNode sent = data(postJson("/api/v1/messages/direct", a, Map.of("recipientUserId", b.userId(), "clientMessageId", "save-then-read", "contentType", "text", "ciphertext", CT)).andExpect(status(200)).andReturn());
++        String envelopeId = sent.get("envelopeId").asText();
++
++        JsonNode first = data(getAs("/api/v1/messages/sync", b).andExpect(status(200)).andReturn());
++        assertThat(first.get("envelopes")).hasSize(1);
++        postJson("/api/v1/messages/ack", b, Map.of("acks", List.of(Map.of("envelopeId", envelopeId, "state", "PERSISTED")))).andExpect(status(200));
++        assertThat(data(getAs("/api/v1/messages/sync", b).andReturn()).get("envelopes")).isEmpty();
++
++        // Saved but unread: the record stays, so a retry is still recognised as the same message.
++        JsonNode dup = data(postJson("/api/v1/messages/direct", a, Map.of("recipientUserId", b.userId(), "clientMessageId", "save-then-read", "contentType", "text", "ciphertext", CT)).andExpect(status(200)).andReturn());
++        assertThat(dup.get("duplicate").asBoolean()).isTrue();
++
++        // Later the chat is opened: READ is accepted and the sender hears about it.
++        JsonNode read = data(postJson("/api/v1/messages/ack", b, Map.of("acks", List.of(Map.of("envelopeId", envelopeId, "state", "READ")))).andExpect(status(200)).andReturn());
++        assertThat(read.get("applied").asInt()).isEqualTo(1);
++        JsonNode receipts = data(getAs("/api/v1/messages/sync", a).andReturn());
++        assertThat(receiptStates(receipts, envelopeId)).containsExactlyInAnyOrder("PERSISTED", "READ");
++        assertThat(data(getAs("/api/v1/messages/sync", b).andReturn()).get("envelopes")).isEmpty();
++
++        // Read everywhere now: the server record is gone (a retry is a new message again).
++        JsonNode after = data(postJson("/api/v1/messages/direct", a, Map.of("recipientUserId", b.userId(), "clientMessageId", "save-then-read", "contentType", "text", "ciphertext", CT)).andExpect(status(200)).andReturn());
++        assertThat(after.get("duplicate").asBoolean()).isFalse();
++    }
++}
+-- 
+2.43.0
+

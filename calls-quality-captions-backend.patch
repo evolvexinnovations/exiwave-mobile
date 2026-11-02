@@ -1,0 +1,445 @@
+From 414f7bf7724571f61be51a331b64e1f8407b7a27 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 28 Oct 2026 05:18:57 +0000
+Subject: [PATCH] Calls: remote alerting for ringback, per-speaker caption
+ consent, consent-checked caption translation, call quality metrics
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- POST /calls/{id}/ringing (callee device) → call.ringing to the caller; idempotent (V21 alerted_at)
+- PUT /calls/{id}/captions/consent, POST /calls/{id}/captions/translate (participant, connected, speaker consent)
+- POST /calls/{id}/quality: aggregate stats → Micrometer (no content)
+- translate results now say whether a translation actually happened
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Npmty7SzxAM4HoujHtVNyS
+---
+ .../exiwave/assistant/AssistantService.java   | 22 +++--
+ .../com/exiwave/calls/CallController.java     | 30 ++++++-
+ .../java/com/exiwave/calls/CallService.java   | 82 ++++++++++++++++++-
+ .../java/com/exiwave/calls/CallSession.java   | 21 +++++
+ .../java/com/exiwave/calls/dto/CallDtos.java  | 25 +++++-
+ ...V21__call_alerting_and_caption_consent.sql |  6 ++
+ .../calls/CallSessionAlertingTest.java        | 44 ++++++++++
+ .../exiwave/it/CallAlertingCaptionsIT.java    | 78 ++++++++++++++++++
+ 8 files changed, 299 insertions(+), 9 deletions(-)
+ create mode 100644 src/main/resources/db/migration/V21__call_alerting_and_caption_consent.sql
+ create mode 100644 src/test/java/com/exiwave/calls/CallSessionAlertingTest.java
+ create mode 100644 src/test/java/com/exiwave/it/CallAlertingCaptionsIT.java
+
+diff --git a/src/main/java/com/exiwave/assistant/AssistantService.java b/src/main/java/com/exiwave/assistant/AssistantService.java
+index 92978a0..87b3e82 100644
+--- a/src/main/java/com/exiwave/assistant/AssistantService.java
++++ b/src/main/java/com/exiwave/assistant/AssistantService.java
+@@ -102,20 +102,30 @@ public class AssistantService implements AccountDataEraser {
+ 
+     /** Live-caption translation during calls: short utterances, target = the listener's app language. */
+     public record TranslateRequest(@NotBlank @Size(max = 600) String text, @NotBlank @Size(max = 8) String to, @Size(max = 8) String from) {}
+-    public record TranslateResult(String text, String to) {}
++    /** {@code translated=false} means the translation service was unavailable and {@code text} is the original. */
++    public record TranslateResult(String text, String to, boolean translated) {}
+ 
+     private static final Map<String, String> LANG_NAMES = Map.of("en", "English", "te", "Telugu", "ta", "Tamil", "hi", "Hindi",
+             "kn", "Kannada", "ml", "Malayalam", "mr", "Marathi", "bn", "Bengali", "gu", "Gujarati", "pa", "Punjabi");
+ 
++    /** Language codes the translator is prompted for by name (others are passed through as given). */
++    public static java.util.Set<String> translatableLanguages() { return LANG_NAMES.keySet(); }
++
+     @Transactional(readOnly = true)
+     public TranslateResult translate(AuthenticatedUser me, TranslateRequest req) {
+         rateLimiter.check("exi:tr:" + me.userId(), 240, Duration.ofMinutes(1)); // captions fire every few seconds
+-        String to = LANG_NAMES.getOrDefault(req.to().toLowerCase(), req.to());
+-        String from = req.from() == null ? null : LANG_NAMES.getOrDefault(req.from().toLowerCase(), req.from());
++        Optional<String> out = translateText(req.text(), req.to(), req.from());
++        return new TranslateResult(out.orElse(req.text()), req.to(), out.isPresent());
++    }
++
++    /** One spoken sentence → target language. Empty when the model is unavailable. The text is never logged or stored. */
++    public Optional<String> translateText(String text, String toCode, String fromCode) {
++        String to = LANG_NAMES.getOrDefault(toCode.toLowerCase(), toCode);
++        String from = fromCode == null ? null : LANG_NAMES.getOrDefault(fromCode.toLowerCase(), fromCode);
+         String prompt = "Translate the following spoken sentence" + (from == null ? "" : " from " + from) + " into " + to
+-                + ". Output ONLY the translation, no quotes, no explanation. Keep names and numbers as they are.\n\n" + req.text();
+-        String out = answerer.answer(new AssistantAnswerer.AnswerContext(prompt, null, List.of(), List.of())).orElse(req.text());
+-        return new TranslateResult(out.trim(), req.to());
++                + ". Output ONLY the translation, no quotes, no explanation. Keep names and numbers as they are.\n\n" + text;
++        return answerer.answer(new AssistantAnswerer.AnswerContext(prompt, null, List.of(), List.of()))
++                .map(String::trim).filter(x -> !x.isEmpty());
+     }
+     /**
+      * @param actions    what really happened server-side this turn, in order (empty for plain answers)
+diff --git a/src/main/java/com/exiwave/calls/CallController.java b/src/main/java/com/exiwave/calls/CallController.java
+index 4ea5f18..4ac29cd 100644
+--- a/src/main/java/com/exiwave/calls/CallController.java
++++ b/src/main/java/com/exiwave/calls/CallController.java
+@@ -17,9 +17,11 @@ import java.util.UUID;
+ @Tag(name = "Calls", description = "WebRTC call signalling (media is peer-to-peer / TURN)")
+ public class CallController {
+     private final CallService calls;
++    private final com.exiwave.assistant.AssistantService assistant;
+ 
+-    public CallController(CallService calls) {
++    public CallController(CallService calls, com.exiwave.assistant.AssistantService assistant) {
+         this.calls = calls;
++        this.assistant = assistant;
+     }
+ 
+     @PostMapping
+@@ -71,6 +73,32 @@ public class CallController {
+         return ApiResponse.ok(calls.decline(me, callId));
+     }
+ 
++    @PostMapping("/{callId}/ringing")
++    @Operation(summary = "Callee device reports it is ringing (drives the caller's ringback)")
++    public ApiResponse<CallView> ringing(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID callId) {
++        return ApiResponse.ok(calls.ringing(me, callId));
++    }
++
++    @PutMapping("/{callId}/captions/consent")
++    @Operation(summary = "Allow or stop captioning/translation of MY speech in this call")
++    public ApiResponse<CallView> captionsConsent(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID callId, @Valid @RequestBody CaptionsConsent req) {
++        return ApiResponse.ok(calls.setCaptionsConsent(me, callId, req.share()));
++    }
++
++    @PostMapping("/{callId}/captions/translate")
++    @Operation(summary = "Translate one finalized caption of the other participant (requires their consent)")
++    public ApiResponse<CaptionTranslateResult> translateCaption(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID callId,
++                                                                @Valid @RequestBody CaptionTranslateRequest req) {
++        return ApiResponse.ok(calls.translateCaption(me, callId, req, r -> assistant.translateText(r.text(), r.to(), r.from())));
++    }
++
++    @PostMapping("/{callId}/quality")
++    @Operation(summary = "Aggregate media statistics for this call leg (metrics only; no content)")
++    public ApiResponse<Void> quality(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID callId, @Valid @RequestBody QualityReport req) {
++        calls.reportQuality(me, callId, req);
++        return ApiResponse.ok();
++    }
++
+     @PostMapping("/{callId}/connected")
+     public ApiResponse<CallView> connected(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID callId) {
+         return ApiResponse.ok(calls.connected(me, callId));
+diff --git a/src/main/java/com/exiwave/calls/CallService.java b/src/main/java/com/exiwave/calls/CallService.java
+index 32fcd8f..f0cc177 100644
+--- a/src/main/java/com/exiwave/calls/CallService.java
++++ b/src/main/java/com/exiwave/calls/CallService.java
+@@ -115,6 +115,85 @@ public class CallService implements AccountDataEraser {
+         return view(call, me.userId());
+     }
+ 
++    /**
++     * Remote alerting: a callee device reports that it is actually ringing (incoming screen shown /
++     * ringtone started). Only then does the caller's phone switch from "Calling…" to "Ringing" and
++     * play ringback, so the caller never hears ringback for a phone that was never reached.
++     * Idempotent: only the first report notifies the caller.
++     */
++    @Transactional
++    public CallView ringing(AuthenticatedUser me, UUID callId) {
++        CallSession call = live(callId);
++        if (!call.getCalleeId().equals(me.userId())) throw ApiException.forbidden("Not your call.");
++        if (call.markAlerted(clock.instant())) {
++            calls.save(call);
++            metrics.timer("exiwave.calls.alert_time").record(Duration.between(call.getCreatedAt(), call.getAlertedAt()));
++            events.publishEvent(new DomainEvents.RealtimeFrame(call.getCallerId(), call.getCallerDeviceId(), "call.ringing",
++                    Map.of("callId", callId.toString())));
++        }
++        return view(call, me.userId());
++    }
++
++    /** A participant opts in/out of having THEIR OWN speech captioned and translated for the other person. */
++    @Transactional
++    public CallView setCaptionsConsent(AuthenticatedUser me, UUID callId, boolean share) {
++        CallSession call = live(callId);
++        requireParticipantDevice(call, me);
++        call.setCaptionsConsent(me.userId(), share);
++        calls.save(call);
++        audit.record(me.userId(), me.deviceId(), "CALL_CAPTIONS_CONSENT", "call", callId.toString(), "SUCCESS", share ? "share=on" : "share=off");
++        metrics.counter("exiwave.calls.captions.consent", "share", String.valueOf(share)).increment();
++        UUID peer = call.peerOf(me.userId());
++        Map<String, String> data = Map.of("callId", callId.toString(), "userId", me.userId().toString(), "share", String.valueOf(share));
++        UUID peerDevice = peer.equals(call.getCallerId()) ? call.getCallerDeviceId() : call.getCalleeDeviceId();
++        if (peerDevice != null) events.publishEvent(new DomainEvents.RealtimeFrame(peer, peerDevice, "call.captions-consent", data));
++        return view(call, me.userId());
++    }
++
++    /**
++     * Translate a finalized caption of the OTHER participant's speech. Allowed only to a participant
++     * device of a connected call, and only while the speaker has consented to captioning — so nobody
++     * can push someone's words through the translation service without their agreement. The text is
++     * neither stored nor logged; only latency and outcome are measured.
++     */
++    @Transactional(readOnly = true)
++    public CaptionTranslateResult translateCaption(AuthenticatedUser me, UUID callId, CaptionTranslateRequest req,
++                                                   java.util.function.Function<CaptionTranslateRequest, Optional<String>> translator) {
++        rateLimiter.check("call:caption:" + me.deviceId(), 120, Duration.ofMinutes(1));
++        CallSession call = live(callId);
++        requireParticipantDevice(call, me);
++        if (call.getState() != CallState.CONNECTED && call.getState() != CallState.ACCEPTED)
++            throw ApiException.invalidState("Captions are available once the call is connected.");
++        if (!call.captionsConsentOf(call.peerOf(me.userId()))) {
++            metrics.counter("exiwave.calls.captions.translate", "outcome", "no_consent").increment();
++            throw new ApiException(ErrorCode.PERMISSION_DENIED, "The other person has not turned on captions for their speech.");
++        }
++        long t0 = System.nanoTime();
++        Optional<String> out;
++        try { out = translator.apply(req); } catch (RuntimeException e) { out = Optional.empty(); }
++        metrics.timer("exiwave.calls.captions.translate_latency").record(Duration.ofNanos(System.nanoTime() - t0));
++        metrics.counter("exiwave.calls.captions.translate", "outcome", out.isPresent() ? "ok" : "unavailable").increment();
++        return new CaptionTranslateResult(out.orElse(req.text()), req.to(), out.isPresent());
++    }
++
++    /** Aggregate media quality for one call leg (no content). Recorded as metrics only. */
++    @Transactional(readOnly = true)
++    public void reportQuality(AuthenticatedUser me, UUID callId, QualityReport r) {
++        rateLimiter.check("call:quality:" + me.deviceId(), 20, Duration.ofMinutes(10));
++        CallSession call = calls.findById(callId).orElseThrow(() -> ApiException.notFound("Call"));
++        if (!call.isParticipant(me.userId())) throw ApiException.notFound("Call");
++        String transport = r.transport() == null ? "unknown" : r.transport();
++        String cand = r.candidateType() == null ? "unknown" : r.candidateType();
++        String codec = r.codec() == null ? "unknown" : r.codec();
++        metrics.counter("exiwave.calls.quality.reports", "transport", transport, "candidate", cand, "codec", codec).increment();
++        if (r.rttMs() != null) metrics.summary("exiwave.calls.quality.rtt_ms", "transport", transport).record(r.rttMs());
++        if (r.jitterMs() != null) metrics.summary("exiwave.calls.quality.jitter_ms", "transport", transport).record(r.jitterMs());
++        if (r.packetLossPct() != null) metrics.summary("exiwave.calls.quality.loss_pct", "transport", transport).record(r.packetLossPct());
++        if (r.bitrateKbps() != null) metrics.summary("exiwave.calls.quality.bitrate_kbps", "transport", transport).record(r.bitrateKbps());
++        if (r.reconnects() != null && r.reconnects() > 0) metrics.counter("exiwave.calls.quality.reconnects", "transport", transport).increment(r.reconnects());
++        if (r.setupMs() != null) metrics.timer("exiwave.calls.quality.client_setup", "transport", transport).record(Duration.ofMillis(r.setupMs()));
++    }
++
+     @Transactional
+     public CallView connected(AuthenticatedUser me, UUID callId) {
+         CallSession call = live(callId);
+@@ -324,7 +403,8 @@ public class CallService implements AccountDataEraser {
+ 
+     private static CallView view(CallSession c, UUID viewer) {
+         return new CallView(c.getId(), c.getCallerId(), c.getCalleeId(), c.getMedia(), c.isScreenShare(), c.getState(), c.getEndReason(),
+-                c.getCreatedAt(), c.getAcceptedAt(), c.getConnectedAt(), c.getEndedAt(), c.getCallerId().equals(viewer));
++                c.getCreatedAt(), c.getAcceptedAt(), c.getConnectedAt(), c.getEndedAt(), c.getCallerId().equals(viewer),
++                c.getAlertedAt(), c.captionsConsentOf(viewer), c.isParticipant(viewer) && c.captionsConsentOf(c.peerOf(viewer)));
+     }
+ 
+     @Override
+diff --git a/src/main/java/com/exiwave/calls/CallSession.java b/src/main/java/com/exiwave/calls/CallSession.java
+index 3e3bb8b..c93afd7 100644
+--- a/src/main/java/com/exiwave/calls/CallSession.java
++++ b/src/main/java/com/exiwave/calls/CallSession.java
+@@ -35,6 +35,12 @@ public class CallSession {
+     private Instant connectedAt;
+     @Column(name = "ended_at")
+     private Instant endedAt;
++    @Column(name = "alerted_at")
++    private Instant alertedAt;
++    @Column(name = "caller_captions_consent", nullable = false)
++    private boolean callerCaptionsConsent;
++    @Column(name = "callee_captions_consent", nullable = false)
++    private boolean calleeCaptionsConsent;
+     @Version
+     private long version;
+ 
+@@ -63,6 +69,21 @@ public class CallSession {
+     public Instant getConnectedAt() { return connectedAt; }
+     public Instant getEndedAt() { return endedAt; }
+ 
++    public Instant getAlertedAt() { return alertedAt; }
++    /** Whether {@code userId} agreed to have their own speech captioned/translated in this call. */
++    public boolean captionsConsentOf(UUID userId) { return callerId.equals(userId) ? callerCaptionsConsent : calleeId.equals(userId) && calleeCaptionsConsent; }
++
++    /** Remote alerting: first callee device that reports ringing. Returns false when already alerted. */
++    public boolean markAlerted(Instant now) {
++        if (alertedAt != null || state != CallState.RINGING) return false;
++        alertedAt = now.truncatedTo(java.time.temporal.ChronoUnit.MICROS); // same precision as the DB column
++        return true;
++    }
++    public void setCaptionsConsent(UUID userId, boolean share) {
++        if (callerId.equals(userId)) callerCaptionsConsent = share;
++        else if (calleeId.equals(userId)) calleeCaptionsConsent = share;
++    }
++
+     public boolean isParticipant(UUID userId) { return callerId.equals(userId) || calleeId.equals(userId); }
+     public UUID peerOf(UUID userId) { return callerId.equals(userId) ? calleeId : callerId; }
+     public boolean isLive() { return state != CallState.ENDED; }
+diff --git a/src/main/java/com/exiwave/calls/dto/CallDtos.java b/src/main/java/com/exiwave/calls/dto/CallDtos.java
+index be8a073..aa1a859 100644
+--- a/src/main/java/com/exiwave/calls/dto/CallDtos.java
++++ b/src/main/java/com/exiwave/calls/dto/CallDtos.java
+@@ -17,7 +17,30 @@ public final class CallDtos {
+ 
+     public record CallView(UUID id, UUID callerId, UUID calleeId, String media, boolean screenShare, CallState state,
+                            String endReason, Instant createdAt, Instant acceptedAt, Instant connectedAt, Instant endedAt,
+-                           boolean outgoing) {}
++                           boolean outgoing, Instant alertedAt, boolean myCaptionsConsent, boolean peerCaptionsConsent) {}
++
++    /** A participant's own consent to have their speech captioned / translated during this call. */
++    public record CaptionsConsent(@NotNull Boolean share) {}
++
++    /** Translate one finalized caption segment of the OTHER participant's speech. Text is never stored or logged. */
++    public record CaptionTranslateRequest(@NotBlank @Size(max = 600) String text, @NotBlank @Pattern(regexp = "[a-z]{2,3}") String to,
++                                          @Pattern(regexp = "[a-z]{2,3}") String from) {}
++    /** {@code translated=false}: the translation service was unavailable and {@code text} is the original. */
++    public record CaptionTranslateResult(String text, String to, boolean translated) {}
++
++    /**
++     * Aggregate media statistics a participant measured for this call (no audio, no content).
++     * Unknown values are null. Only whitelisted enumerations are accepted so metric tags stay bounded.
++     */
++    public record QualityReport(@Pattern(regexp = "livekit|p2p") String transport,
++                                @Pattern(regexp = "opus|pcmu|pcma|g722|other") String codec,
++                                @Pattern(regexp = "host|srflx|prflx|relay|unknown") String candidateType,
++                                @jakarta.validation.constraints.PositiveOrZero @jakarta.validation.constraints.Max(60_000) Double rttMs,
++                                @jakarta.validation.constraints.PositiveOrZero @jakarta.validation.constraints.Max(10_000) Double jitterMs,
++                                @jakarta.validation.constraints.PositiveOrZero @jakarta.validation.constraints.Max(100) Double packetLossPct,
++                                @jakarta.validation.constraints.PositiveOrZero @jakarta.validation.constraints.Max(10_000) Double bitrateKbps,
++                                @jakarta.validation.constraints.PositiveOrZero @jakarta.validation.constraints.Max(1_000) Integer reconnects,
++                                @jakarta.validation.constraints.PositiveOrZero @jakarta.validation.constraints.Max(600_000) Long setupMs) {}
+ 
+     /** Opaque signalling payload (SDP offer/answer, ICE candidate, screen-share toggle); relayed, never parsed. */
+     public record Signal(@NotBlank @Pattern(regexp = "offer|answer|ice-candidate|screen-share|renegotiate|mute") String kind,
+diff --git a/src/main/resources/db/migration/V21__call_alerting_and_caption_consent.sql b/src/main/resources/db/migration/V21__call_alerting_and_caption_consent.sql
+new file mode 100644
+index 0000000..29413dc
+--- /dev/null
++++ b/src/main/resources/db/migration/V21__call_alerting_and_caption_consent.sql
+@@ -0,0 +1,6 @@
++-- Outgoing ringback: the caller hears ringback only once a callee device confirms it is ringing.
++ALTER TABLE call_session ADD COLUMN alerted_at TIMESTAMPTZ;
++-- Live captions/translation: each participant's own consent to have THEIR speech captioned and
++-- translated. Off by default; reset per call (a new call_session row).
++ALTER TABLE call_session ADD COLUMN caller_captions_consent BOOLEAN NOT NULL DEFAULT FALSE;
++ALTER TABLE call_session ADD COLUMN callee_captions_consent BOOLEAN NOT NULL DEFAULT FALSE;
+diff --git a/src/test/java/com/exiwave/calls/CallSessionAlertingTest.java b/src/test/java/com/exiwave/calls/CallSessionAlertingTest.java
+new file mode 100644
+index 0000000..c3c2713
+--- /dev/null
++++ b/src/test/java/com/exiwave/calls/CallSessionAlertingTest.java
+@@ -0,0 +1,44 @@
++package com.exiwave.calls;
++
++import org.junit.jupiter.api.Test;
++
++import java.time.Instant;
++import java.util.UUID;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++class CallSessionAlertingTest {
++    private final UUID caller = UUID.randomUUID(), callee = UUID.randomUUID();
++    private final Instant t0 = Instant.parse("2026-10-28T10:00:00Z");
++
++    @Test
++    void alertsOnceWhileRinging() {
++        CallSession c = new CallSession(caller, callee, UUID.randomUUID(), "AUDIO", t0);
++        assertThat(c.markAlerted(t0.plusSeconds(1))).isTrue();
++        assertThat(c.markAlerted(t0.plusSeconds(2))).isFalse();
++        assertThat(c.getAlertedAt()).isEqualTo(t0.plusSeconds(1));
++    }
++
++    @Test
++    void noAlertAfterAnswerOrEnd() {
++        CallSession answered = new CallSession(caller, callee, UUID.randomUUID(), "AUDIO", t0);
++        answered.accept(UUID.randomUUID(), t0);
++        assertThat(answered.markAlerted(t0)).isFalse();
++        CallSession ended = new CallSession(caller, callee, UUID.randomUUID(), "AUDIO", t0);
++        ended.end("CANCELLED", t0);
++        assertThat(ended.markAlerted(t0)).isFalse();
++    }
++
++    @Test
++    void captionConsentIsPerSpeaker_andOffByDefault() {
++        CallSession c = new CallSession(caller, callee, UUID.randomUUID(), "AUDIO", t0);
++        assertThat(c.captionsConsentOf(caller)).isFalse();
++        assertThat(c.captionsConsentOf(callee)).isFalse();
++        c.setCaptionsConsent(callee, true);
++        assertThat(c.captionsConsentOf(callee)).isTrue();
++        assertThat(c.captionsConsentOf(caller)).isFalse();
++        UUID stranger = UUID.randomUUID();
++        c.setCaptionsConsent(stranger, true);
++        assertThat(c.captionsConsentOf(stranger)).isFalse();
++    }
++}
+diff --git a/src/test/java/com/exiwave/it/CallAlertingCaptionsIT.java b/src/test/java/com/exiwave/it/CallAlertingCaptionsIT.java
+new file mode 100644
+index 0000000..0c36bd8
+--- /dev/null
++++ b/src/test/java/com/exiwave/it/CallAlertingCaptionsIT.java
+@@ -0,0 +1,78 @@
++package com.exiwave.it;
++
++import com.fasterxml.jackson.databind.JsonNode;
++import org.junit.jupiter.api.Test;
++
++import java.util.Map;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++/** Remote alerting (ringback), per-speaker caption consent, caption translation authz, quality reports. */
++class CallAlertingCaptionsIT extends AbstractIT {
++
++    @Test
++    void remoteAlerting_isCalleeOnly_andIdempotent() throws Exception {
++        Session a = signUp(), b = signUp(), eve = signUp();
++        postJson("/api/v1/contacts", b, Map.of("userId", a.userId())).andExpect(status(200));
++        String id = data(postJson("/api/v1/calls", a, Map.of("calleeId", b.userId(), "media", "AUDIO")).andExpect(status(200)).andReturn()).get("id").asText();
++        JsonNode before = data(getAs("/api/v1/calls/" + id, a).andReturn());
++        assertThat(before.path("alertedAt").isNull() || before.path("alertedAt").isMissingNode()).as("not alerted until a callee device rings").isTrue();
++        postJson("/api/v1/calls/" + id + "/ringing", a).andExpect(status(403));     // the caller can't fake it
++        postJson("/api/v1/calls/" + id + "/ringing", eve).andExpect(status(403));
++        String at = data(postJson("/api/v1/calls/" + id + "/ringing", b).andExpect(status(200)).andReturn()).get("alertedAt").asText();
++        assertThat(at).isNotBlank();
++        // duplicate ringing reports (socket + push) don't move the timestamp
++        assertThat(data(postJson("/api/v1/calls/" + id + "/ringing", b).andExpect(status(200)).andReturn()).get("alertedAt").asText()).isEqualTo(at);
++        postJson("/api/v1/calls/" + id + "/end", a).andExpect(status(200));
++        postJson("/api/v1/calls/" + id + "/ringing", b).andExpect(status(409));       // ended calls can't ring
++    }
++
++    @Test
++    void captionTranslation_requiresConnectedCall_participant_andSpeakerConsent() throws Exception {
++        Session a = signUp(), b = signUp(), eve = signUp();
++        postJson("/api/v1/contacts", b, Map.of("userId", a.userId())).andExpect(status(200));
++        String id = data(postJson("/api/v1/calls", a, Map.of("calleeId", b.userId(), "media", "AUDIO")).andReturn()).get("id").asText();
++        Map<String, Object> seg = Map.of("text", "Nenu vastunnanu", "to", "en", "from", "te");
++        // still ringing → no captions yet
++        postJson("/api/v1/calls/" + id + "/captions/translate", a, seg).andExpect(status(409));
++        postJson("/api/v1/calls/" + id + "/accept", b).andExpect(status(200));
++        postJson("/api/v1/calls/" + id + "/connected", a).andExpect(status(200));
++        // B never agreed to have their speech captioned → A cannot translate B's words
++        postJson("/api/v1/calls/" + id + "/captions/translate", a, seg).andExpect(status(403));
++        // outsiders: neither consent nor translation
++        putJson("/api/v1/calls/" + id + "/captions/consent", eve, Map.of("share", true)).andExpect(status(403));
++        postJson("/api/v1/calls/" + id + "/captions/translate", eve, seg).andExpect(status(403));
++        // B opts in
++        JsonNode bv = data(putJson("/api/v1/calls/" + id + "/captions/consent", b, Map.of("share", true)).andExpect(status(200)).andReturn());
++        assertThat(bv.get("myCaptionsConsent").asBoolean()).isTrue();
++        assertThat(bv.get("peerCaptionsConsent").asBoolean()).isFalse();
++        assertThat(data(getAs("/api/v1/calls/" + id, a).andReturn()).get("peerCaptionsConsent").asBoolean()).isTrue();
++        JsonNode tr = data(postJson("/api/v1/calls/" + id + "/captions/translate", a, seg).andExpect(status(200)).andReturn());
++        assertThat(tr.get("to").asText()).isEqualTo("en");
++        assertThat(tr.has("translated")).isTrue();
++        assertThat(tr.get("text").asText()).isNotBlank();    // original when the translator is unavailable (translated=false)
++        // B's consent does not let B translate A's words
++        postJson("/api/v1/calls/" + id + "/captions/translate", b, seg).andExpect(status(403));
++        // B withdraws: immediately enforced
++        putJson("/api/v1/calls/" + id + "/captions/consent", b, Map.of("share", false)).andExpect(status(200));
++        postJson("/api/v1/calls/" + id + "/captions/translate", a, seg).andExpect(status(403));
++        // validation: unsupported language code shape
++        postJson("/api/v1/calls/" + id + "/captions/translate", a, Map.of("text", "x", "to", "English")).andExpect(status(400));
++        postJson("/api/v1/calls/" + id + "/end", a).andExpect(status(200));
++    }
++
++    @Test
++    void qualityReports_areParticipantOnly_andValidated() throws Exception {
++        Session a = signUp(), b = signUp(), eve = signUp();
++        postJson("/api/v1/contacts", b, Map.of("userId", a.userId())).andExpect(status(200));
++        String id = data(postJson("/api/v1/calls", a, Map.of("calleeId", b.userId(), "media", "AUDIO")).andReturn()).get("id").asText();
++        Map<String, Object> ok = Map.of("transport", "livekit", "codec", "opus", "candidateType", "relay", "rttMs", 84.0, "jitterMs", 6.5,
++                "packetLossPct", 0.4, "bitrateKbps", 32.0, "reconnects", 1, "setupMs", 2100);
++        postJson("/api/v1/calls/" + id + "/quality", a, ok).andExpect(status(200));
++        postJson("/api/v1/calls/" + id + "/quality", eve, ok).andExpect(status(404));
++        postJson("/api/v1/calls/" + id + "/quality", a, Map.of("codec", "<script>")).andExpect(status(400));
++        postJson("/api/v1/calls/" + id + "/quality", a, Map.of("packetLossPct", 400.0)).andExpect(status(400));
++        postJson("/api/v1/calls/" + id + "/end", a).andExpect(status(200));
++        postJson("/api/v1/calls/" + id + "/quality", b, Map.of("transport", "p2p")).andExpect(status(200)); // after the call ends too
++    }
++}
+-- 
+2.43.0
+

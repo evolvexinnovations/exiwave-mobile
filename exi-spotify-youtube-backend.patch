@@ -1,0 +1,238 @@
+From 36aa9fc41c5d5a0b4cbbcc5d9247b50ee480c7f4 Mon Sep 17 00:00:00 2001
+From: t <t@t>
+Date: Thu, 29 Oct 2026 10:34:11 +0000
+Subject: [PATCH] Exi: play the exact Spotify song (Spotify Web API) and
+ document the YouTube key
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+With EXIWAVE_SPOTIFY_CLIENT_ID/SECRET set, "play … on Spotify" looks up the top track with an
+app-only client-credentials token (cached until shortly before expiry) and opens
+open.spotify.com/track/<id>; without them, or if the lookup fails, it opens Spotify's search as
+before. EXIWAVE_YOUTUBE_API_KEY is now listed in application.yml. Tests for parsing, the token
+cache and the fallback.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Npmty7SzxAM4HoujHtVNyS
+---
+ .../com/exiwave/assistant/MediaSearch.java    | 96 ++++++++++++++++++-
+ src/main/resources/application.yml            |  4 +
+ .../exiwave/assistant/MediaSearchTest.java    | 46 +++++++++
+ 3 files changed, 141 insertions(+), 5 deletions(-)
+
+diff --git a/src/main/java/com/exiwave/assistant/MediaSearch.java b/src/main/java/com/exiwave/assistant/MediaSearch.java
+index 0c42ba5..d036770 100644
+--- a/src/main/java/com/exiwave/assistant/MediaSearch.java
++++ b/src/main/java/com/exiwave/assistant/MediaSearch.java
+@@ -24,8 +24,10 @@ import java.util.Optional;
+  *  - YouTube: with {@code exiwave.assistant.youtube-api-key} set, the official YouTube Data API picks the
+  *    top embeddable video so playback starts straight away; without a key the player opens YouTube's
+  *    search for the query and the user taps a result (still inside ExiWave).
+- *  - Spotify: the Spotify web player inside the app, opened on the search (Spotify allows full playback only
+- *    for signed-in accounts; long-press in the app hands off to the Spotify app).
++ *  - Spotify: with {@code exiwave.assistant.spotify-client-id/-secret} set, the Spotify Web API (app-only
++ *    "client credentials" token, no user login) picks the top track, so the player opens that song; without
++ *    them it opens Spotify's search. Full playback needs the listener signed in to Spotify (Spotify's rule);
++ *    long-press in the app hands off to the Spotify app.
+  * Never throws: a failed lookup just means "search" instead of "play this video".
+  */
+ @Component
+@@ -34,21 +36,96 @@ public class MediaSearch {
+     static final int MAX_QUERY = 120;
+ 
+     public record Video(String id, String title, String channel) {}
++    public record Track(String id, String title, String artist) {}
+ 
+     private final String youtubeKey;
++    private final String spotifyId;
++    private final String spotifySecret;
+     private final ObjectMapper mapper;
+     private final HttpClient http;
++    private final URI spotifyAccounts;
++    private final URI spotifyApi;
++    private volatile String spotifyToken;
++    private volatile long spotifyTokenExpiresAt;
+ 
+-    public MediaSearch(@Value("${exiwave.assistant.youtube-api-key:}") String youtubeKey, ObjectMapper mapper) {
++    @org.springframework.beans.factory.annotation.Autowired
++    public MediaSearch(@Value("${exiwave.assistant.youtube-api-key:}") String youtubeKey,
++                       @Value("${exiwave.assistant.spotify-client-id:}") String spotifyId,
++                       @Value("${exiwave.assistant.spotify-client-secret:}") String spotifySecret,
++                       ObjectMapper mapper) {
++        this(youtubeKey, spotifyId, spotifySecret, mapper, URI.create("https://accounts.spotify.com/api/token"), URI.create("https://api.spotify.com/v1/search"));
++    }
++
++    MediaSearch(String youtubeKey, String spotifyId, String spotifySecret, ObjectMapper mapper, URI spotifyAccounts, URI spotifyApi) {
+         this.youtubeKey = youtubeKey == null ? "" : youtubeKey.trim();
++        this.spotifyId = spotifyId == null ? "" : spotifyId.trim();
++        this.spotifySecret = spotifySecret == null ? "" : spotifySecret.trim();
+         this.mapper = mapper;
++        this.spotifyAccounts = spotifyAccounts;
++        this.spotifyApi = spotifyApi;
+         this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).followRedirects(HttpClient.Redirect.NORMAL).build();
+     }
+ 
++    public MediaSearch(String youtubeKey, ObjectMapper mapper) { this(youtubeKey, "", "", mapper); }
++
+     /** No lookups (tests / servers without a key). */
+     public static MediaSearch disabled() { return new MediaSearch("", new ObjectMapper()); }
+ 
+     public boolean youtubeLookupEnabled() { return !youtubeKey.isEmpty(); }
++    public boolean spotifyLookupEnabled() { return !spotifyId.isEmpty() && !spotifySecret.isEmpty(); }
++
++    /** Top Spotify track for the query (app-only token, cached until shortly before it expires). */
++    public Optional<Track> topSpotifyTrack(String query) {
++        String q = clean(query);
++        if (q.isEmpty() || !spotifyLookupEnabled()) return Optional.empty();
++        try {
++            String token = spotifyToken();
++            if (token == null) return Optional.empty();
++            URI uri = URI.create(spotifyApi + "?type=track&limit=1&market=IN&q=" + enc(q));
++            HttpResponse<String> r = http.send(HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(4))
++                    .header("Authorization", "Bearer " + token).GET().build(), HttpResponse.BodyHandlers.ofString());
++            if (r.statusCode() == 401) { spotifyToken = null; return Optional.empty(); }
++            if (r.statusCode() != 200) { log.warn("Spotify search returned HTTP {}", r.statusCode()); return Optional.empty(); }
++            return parseSpotify(mapper.readTree(r.body()));
++        } catch (InterruptedException e) {
++            Thread.currentThread().interrupt();
++            return Optional.empty();
++        } catch (Exception e) {
++            log.warn("Spotify search failed: {}", e.getClass().getSimpleName());
++            return Optional.empty();
++        }
++    }
++
++    private String spotifyToken() throws Exception {
++        String t = spotifyToken;
++        if (t != null && System.currentTimeMillis() < spotifyTokenExpiresAt) return t;
++        synchronized (this) {
++            if (spotifyToken != null && System.currentTimeMillis() < spotifyTokenExpiresAt) return spotifyToken;
++            String basic = java.util.Base64.getEncoder().encodeToString((spotifyId + ":" + spotifySecret).getBytes(StandardCharsets.UTF_8));
++            HttpResponse<String> r = http.send(HttpRequest.newBuilder(spotifyAccounts).timeout(Duration.ofSeconds(4))
++                    .header("Authorization", "Basic " + basic).header("Content-Type", "application/x-www-form-urlencoded")
++                    .POST(HttpRequest.BodyPublishers.ofString("grant_type=client_credentials")).build(), HttpResponse.BodyHandlers.ofString());
++            if (r.statusCode() != 200) { log.warn("Spotify token request returned HTTP {}", r.statusCode()); return null; }
++            JsonNode n = mapper.readTree(r.body());
++            String token = n.path("access_token").asText("");
++            if (token.isEmpty()) return null;
++            long ttl = Math.max(60, n.path("expires_in").asLong(3600));
++            spotifyToken = token;
++            spotifyTokenExpiresAt = System.currentTimeMillis() + (ttl - 60) * 1000;
++            return token;
++        }
++    }
++
++    static Optional<Track> parseSpotify(JsonNode root) {
++        for (JsonNode item : root.path("tracks").path("items")) {
++            String id = item.path("id").asText("");
++            if (!id.matches("[A-Za-z0-9]{10,40}")) continue;
++            StringBuilder artists = new StringBuilder();
++            for (JsonNode a : item.path("artists")) { if (artists.length() > 0) artists.append(", "); artists.append(a.path("name").asText("")); }
++            return Optional.of(new Track(id, item.path("name").asText(""), artists.toString()));
++        }
++        return Optional.empty();
++    }
+ 
+     static String clean(String q) {
+         String s = q == null ? "" : q.replaceAll("[\\p{Cntrl}]", " ").replaceAll("\\s+", " ").trim();
+@@ -92,8 +169,17 @@ public class MediaSearch {
+         Map<String, Object> d = new LinkedHashMap<>();
+         d.put("query", q);
+         if ("spotify".equals(service)) {
+-            d.put("uri", "spotify:search:" + enc(q));
+-            d.put("url", "https://open.spotify.com/search/" + enc(q));
++            Optional<Track> t = topSpotifyTrack(q);
++            if (t.isPresent()) {
++                d.put("trackId", t.get().id());
++                d.put("title", t.get().title());
++                d.put("artist", t.get().artist());
++                d.put("uri", "spotify:track:" + t.get().id());
++                d.put("url", "https://open.spotify.com/track/" + t.get().id());
++            } else {
++                d.put("uri", "spotify:search:" + enc(q));
++                d.put("url", "https://open.spotify.com/search/" + enc(q));
++            }
+             d.put("note", "Plays in ExiWave's Spotify player; hold to open the Spotify app.");
+             return d;
+         }
+diff --git a/src/main/resources/application.yml b/src/main/resources/application.yml
+index 575925b..23d7f8e 100644
+--- a/src/main/resources/application.yml
++++ b/src/main/resources/application.yml
+@@ -223,6 +223,10 @@ exiwave:
+       model: ${EXIWAVE_AI_MODEL:}
+     timeout: PT8S
+     daily-quota-per-user: 500
++    # "Play … on YouTube / Spotify" for Exi. Optional: without them Exi opens the search instead of the exact video/song.
++    youtube-api-key: ${EXIWAVE_YOUTUBE_API_KEY:}             # Google Cloud API key with YouTube Data API v3 enabled
++    spotify-client-id: ${EXIWAVE_SPOTIFY_CLIENT_ID:}          # Spotify developer app (client credentials)
++    spotify-client-secret: ${EXIWAVE_SPOTIFY_CLIENT_SECRET:}
+   connect:
+     # base64 32-byte AES key for connector credentials / webhook secrets (Secrets Manager in prod)
+     secret-key: ${EXIWAVE_CONNECT_SECRET_KEY:}
+diff --git a/src/test/java/com/exiwave/assistant/MediaSearchTest.java b/src/test/java/com/exiwave/assistant/MediaSearchTest.java
+index 5f111dc..44625e2 100644
+--- a/src/test/java/com/exiwave/assistant/MediaSearchTest.java
++++ b/src/test/java/com/exiwave/assistant/MediaSearchTest.java
+@@ -4,6 +4,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
+ import org.junit.jupiter.api.Test;
+ 
+ import java.util.Map;
++import java.util.concurrent.atomic.AtomicInteger;
++import java.net.InetSocketAddress;
++import java.net.URI;
++import java.nio.charset.StandardCharsets;
++import com.sun.net.httpserver.HttpServer;
+ 
+ import static org.assertj.core.api.Assertions.assertThat;
+ 
+@@ -38,4 +43,45 @@ class MediaSearchTest {
+         assertThat(MediaSearch.clean("x".repeat(500))).hasSize(MediaSearch.MAX_QUERY);
+         assertThat(MediaSearch.clean(null)).isEmpty();
+     }
++
++    @Test
++    void parsesTheTopSpotifyTrackAndRejectsJunkIds() throws Exception {
++        var ok = MediaSearch.parseSpotify(mapper.readTree("{\"tracks\":{\"items\":[{\"id\":\"3n3Ppam7vgaVa1iaRUc9Lp\",\"name\":\"Mr. Brightside\",\"artists\":[{\"name\":\"The Killers\"}]}]}}"));
++        assertThat(ok).hasValueSatisfying(t -> { assertThat(t.id()).isEqualTo("3n3Ppam7vgaVa1iaRUc9Lp"); assertThat(t.artist()).isEqualTo("The Killers"); });
++        assertThat(MediaSearch.parseSpotify(mapper.readTree("{\"tracks\":{\"items\":[{\"id\":\"../../x\"}]}}"))).isEmpty();
++        assertThat(MediaSearch.parseSpotify(mapper.readTree("{}"))).isEmpty();
++    }
++
++    @Test
++    void withSpotifyKeysThePlayerOpensTheTrack_tokenIsCached() throws Exception {
++        AtomicInteger tokens = new AtomicInteger();
++        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
++        server.createContext("/token", ex -> {
++            tokens.incrementAndGet();
++            byte[] out = "{\"access_token\":\"tok\",\"token_type\":\"Bearer\",\"expires_in\":3600}".getBytes(StandardCharsets.UTF_8);
++            ex.sendResponseHeaders(200, out.length); ex.getResponseBody().write(out); ex.close();
++        });
++        server.createContext("/search", ex -> {
++            boolean auth = "Bearer tok".equals(ex.getRequestHeaders().getFirst("Authorization"));
++            byte[] out = (auth ? "{\"tracks\":{\"items\":[{\"id\":\"3n3Ppam7vgaVa1iaRUc9Lp\",\"name\":\"Song\",\"artists\":[{\"name\":\"Artist\"}]}]}}" : "{}").getBytes(StandardCharsets.UTF_8);
++            ex.sendResponseHeaders(auth ? 200 : 401, out.length); ex.getResponseBody().write(out); ex.close();
++        });
++        server.start();
++        try {
++            String base = "http://127.0.0.1:" + server.getAddress().getPort();
++            MediaSearch m = new MediaSearch("", "id", "secret", mapper, URI.create(base + "/token"), URI.create(base + "/search"));
++            Map<String, Object> d = m.data("spotify", "naatu naatu");
++            assertThat(d.get("url")).isEqualTo("https://open.spotify.com/track/3n3Ppam7vgaVa1iaRUc9Lp");
++            assertThat(d.get("uri")).isEqualTo("spotify:track:3n3Ppam7vgaVa1iaRUc9Lp");
++            assertThat(d).containsEntry("title", "Song").containsEntry("artist", "Artist");
++            m.data("spotify", "another song");
++            assertThat(tokens.get()).isEqualTo(1);
++        } finally { server.stop(0); }
++    }
++
++    @Test
++    void spotifyLookupFailingFallsBackToSearch() {
++        MediaSearch m = new MediaSearch("", "id", "secret", mapper, URI.create("http://127.0.0.1:1/token"), URI.create("http://127.0.0.1:1/search"));
++        assertThat(m.data("spotify", "telugu hits").get("url")).isEqualTo("https://open.spotify.com/search/telugu%20hits");
++    }
+ }
+-- 
+2.43.0
+

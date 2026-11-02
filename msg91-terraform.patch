@@ -1,0 +1,80 @@
+diff -ru a/infra/terraform/main.tf b/infra/terraform/main.tf
+--- a/infra/terraform/main.tf	2026-10-29 08:42:58.195525409 +0000
++++ b/infra/terraform/main.tf	2026-10-29 08:43:10.006660180 +0000
+@@ -16,7 +16,7 @@
+ 
+ # Values are set out-of-band (console/CLI), never in Terraform state or source.
+ resource "aws_secretsmanager_secret" "app" {
+-  for_each = toset(["jwt-secret", "hash-pepper", "internal-api-token", "db-password", "redis-auth", "turn-secret", "expo-push-token", "ai-api-key", "livekit-api-key", "livekit-api-secret", "connect-secret-key"])
++  for_each = toset(["jwt-secret", "hash-pepper", "internal-api-token", "db-password", "redis-auth", "turn-secret", "expo-push-token", "ai-api-key", "livekit-api-key", "livekit-api-secret", "connect-secret-key", "msg91-auth-key"])
+   name     = "${local.name}/${each.key}"
+ }
+ 
+@@ -286,6 +286,8 @@
+     { name = "EXIWAVE_SMS_ENTITY_ID", value = var.sms_entity_id },
+     { name = "EXIWAVE_SMS_TEMPLATE_ID", value = var.sms_template_id },
+     { name = "EXIWAVE_SMS_OTP_TEMPLATE", value = var.sms_otp_template },
++    { name = "EXIWAVE_MSG91_TEMPLATE_ID", value = var.msg91_template_id },  # MSG91 template id (sms_provider = "msg91")
++    { name = "EXIWAVE_MSG91_OTP_VAR", value = var.msg91_otp_var },
+     { name = "EXIWAVE_OTP_DEV_CODE", value = var.otp_dev_code },
+     { name = "EXIWAVE_OTP_TEST_NUMBERS", value = var.otp_test_numbers },
+     { name = "EXIWAVE_PLATFORM_ADMIN_PHONES", value = var.platform_admin_phones },  # ExiWave Connect: bootstrap Super admins
+@@ -305,7 +307,9 @@
+   ],
+   # ExiWave Connect credential-encryption key. Only referenced once its value exists in Secrets Manager
+   # (an empty secret blocks task start) — set connect_secret_enabled = true after storing it.
+-  var.connect_secret_enabled ? [{ name = "EXIWAVE_CONNECT_SECRET_KEY", valueFrom = aws_secretsmanager_secret.app["connect-secret-key"].arn }] : [])
++  var.connect_secret_enabled ? [{ name = "EXIWAVE_CONNECT_SECRET_KEY", valueFrom = aws_secretsmanager_secret.app["connect-secret-key"].arn }] : [],
++  # MSG91 auth key for OTP SMS. Same rule: store the value first, then set msg91_secret_enabled = true.
++  var.msg91_secret_enabled ? [{ name = "EXIWAVE_MSG91_AUTH_KEY", valueFrom = aws_secretsmanager_secret.app["msg91-auth-key"].arn }] : [])
+ }
+ 
+ resource "aws_ecs_task_definition" "app" {
+diff -ru a/infra/terraform/terraform.tfvars.example b/infra/terraform/terraform.tfvars.example
+--- a/infra/terraform/terraform.tfvars.example	2026-10-29 08:42:58.195605011 +0000
++++ b/infra/terraform/terraform.tfvars.example	2026-10-29 08:43:10.006914368 +0000
+@@ -34,3 +34,10 @@
+ # redis_node_type      = "cache.t4g.small"
+ # alarm_sns_topic_arn  = "arn:aws:sns:ap-south-1:0000:exiwave-alarms"
+ # monthly_budget_usd   = 500
++
++# OTP SMS through MSG91 (India). Store the auth key first:
++#   aws secretsmanager put-secret-value --secret-id <name>/msg91-auth-key --secret-string <key>
++# sms_provider         = "msg91"
++# msg91_template_id    = "<MSG91 template id>"
++# msg91_otp_var        = "otp"
++# msg91_secret_enabled = true
+diff -ru a/infra/terraform/variables.tf b/infra/terraform/variables.tf
+--- a/infra/terraform/variables.tf	2026-10-29 08:42:58.195579499 +0000
++++ b/infra/terraform/variables.tf	2026-10-29 08:43:10.006826240 +0000
+@@ -83,7 +83,7 @@
+ variable "sms_provider" {
+   type        = string
+   default     = "none"
+-  description = "OTP SMS provider: none | log-metadata | sns. Use sns in production (needs the task role sns:Publish and completed SMS/DLT registration)."
++  description = "OTP SMS provider: none | log-metadata | sns | msg91. msg91 needs msg91_template_id and the msg91-auth-key secret (msg91_secret_enabled = true)."
+ }
+ 
+ variable "sms_sender_id" {
+@@ -193,3 +193,21 @@
+   default     = false
+   description = "Set true after storing a base64 32-byte key in <name>/connect-secret-key (openssl rand -base64 32). Enables connector credentials and webhook secrets."
+ }
++
++variable "msg91_template_id" {
++  type        = string
++  default     = ""
++  description = "MSG91 template (flow) id for the OTP SMS — MSG91's own id, not the DLT template id. The DLT details are linked to it in the MSG91 panel."
++}
++
++variable "msg91_otp_var" {
++  type        = string
++  default     = "otp"
++  description = "Variable name in the MSG91 template where the code goes (##otp## -> otp)."
++}
++
++variable "msg91_secret_enabled" {
++  type        = bool
++  default     = false
++  description = "Set true after storing the MSG91 auth key in <name>/msg91-auth-key. An empty secret blocks task start."
++}

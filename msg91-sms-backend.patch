@@ -1,0 +1,277 @@
+From d569f5edac1f75e190d985b50e1870e5217809e6 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 29 Oct 2026 07:56:57 +0000
+Subject: [PATCH] SMS: add MSG91 as an OTP provider
+ (exiwave.sms.provider=msg91)
+
+Sends the code through MSG91's v5 template/flow API. DLT Sender ID, Entity ID and the approved
+content template are linked to the MSG91 template in the MSG91 panel, so the server only needs
+EXIWAVE_MSG91_AUTH_KEY (secret) and EXIWAVE_MSG91_TEMPLATE_ID (+ EXIWAVE_MSG91_OTP_VAR, default otp).
+Never logs the code, number or key; never throws. New Msg91SmsProviderTest.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Npmty7SzxAM4HoujHtVNyS
+---
+ .../identity/sms/Msg91SmsProvider.java        | 109 ++++++++++++++++++
+ .../identity/sms/SmsProviderConfig.java       |   9 +-
+ src/main/resources/application.yml            |   9 +-
+ .../identity/sms/Msg91SmsProviderTest.java    |  79 +++++++++++++
+ 4 files changed, 204 insertions(+), 2 deletions(-)
+ create mode 100644 src/main/java/com/exiwave/identity/sms/Msg91SmsProvider.java
+ create mode 100644 src/test/java/com/exiwave/identity/sms/Msg91SmsProviderTest.java
+
+diff --git a/src/main/java/com/exiwave/identity/sms/Msg91SmsProvider.java b/src/main/java/com/exiwave/identity/sms/Msg91SmsProvider.java
+new file mode 100644
+index 0000000..71864b4
+--- /dev/null
++++ b/src/main/java/com/exiwave/identity/sms/Msg91SmsProvider.java
+@@ -0,0 +1,109 @@
++package com.exiwave.identity.sms;
++
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
++
++import java.net.URI;
++import java.net.http.HttpClient;
++import java.net.http.HttpRequest;
++import java.net.http.HttpResponse;
++import java.time.Duration;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++
++/**
++ * MSG91 (India) OTP SMS through the v5 Flow/Template API.
++ *
++ * <p>DLT is handled on MSG91's side: the template you create in the MSG91 panel is linked to your
++ * DLT-approved content template, Sender ID (header) and Principal Entity ID. The server only sends
++ * the template id and the code for the template's variable (e.g. {@code ##otp##} → variable
++ * {@code otp}). The auth key comes from configuration (a secret), never from code, and neither the
++ * code nor the number is ever logged.
++ */
++public class Msg91SmsProvider implements SmsProvider {
++    private static final Logger log = LoggerFactory.getLogger(Msg91SmsProvider.class);
++    public static final String DEFAULT_URL = "https://control.msg91.com/api/v5/flow";
++
++    private final HttpClient http;
++    private final ObjectMapper json;
++    private final URI url;
++    private final String authKey;
++    private final String templateId;
++    private final String otpVar;
++
++    public Msg91SmsProvider(HttpClient http, ObjectMapper json, String url, String authKey, String templateId, String otpVar) {
++        if (authKey == null || authKey.isBlank()) throw new IllegalStateException("EXIWAVE_MSG91_AUTH_KEY is required when exiwave.sms.provider=msg91");
++        if (templateId == null || templateId.isBlank()) throw new IllegalStateException("EXIWAVE_MSG91_TEMPLATE_ID is required when exiwave.sms.provider=msg91");
++        this.http = http;
++        this.json = json;
++        this.url = URI.create(url == null || url.isBlank() ? DEFAULT_URL : url.strip());
++        this.authKey = authKey.strip();
++        this.templateId = templateId.strip();
++        this.otpVar = otpVar == null || otpVar.isBlank() ? "otp" : otpVar.strip();
++    }
++
++    /** MSG91 wants the number with country code and no "+" (e.g. 919876543210). */
++    static String msisdn(String e164) {
++        return e164 == null ? "" : e164.replaceAll("[^0-9]", "");
++    }
++
++    /** The request body (package-private for tests). */
++    Map<String, Object> body(String e164, String code) {
++        Map<String, Object> recipient = new LinkedHashMap<>();
++        recipient.put("mobiles", msisdn(e164));
++        recipient.put(otpVar, code);
++        Map<String, Object> b = new LinkedHashMap<>();
++        // MSG91 renamed "flow" to "template"; both keys are accepted, so send both for older accounts.
++        b.put("template_id", templateId);
++        b.put("flow_id", templateId);
++        b.put("short_url", "0");
++        b.put("recipients", List.of(recipient));
++        return b;
++    }
++
++    @Override
++    public boolean sendOtp(String e164, String code) {
++        try {
++            HttpRequest req = HttpRequest.newBuilder(url)
++                    .timeout(Duration.ofSeconds(10))
++                    .header("authkey", authKey)
++                    .header("Content-Type", "application/json")
++                    .header("Accept", "application/json")
++                    .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body(e164, code))))
++                    .build();
++            HttpResponse<String> res = http.send(req, HttpResponse.BodyHandlers.ofString());
++            boolean ok = res.statusCode() / 100 == 2 && isSuccess(res.body());
++            if (!ok) log.warn("msg91 otp send refused: http={} type={}", res.statusCode(), typeOf(res.body()));
++            return ok;
++        } catch (InterruptedException e) {
++            Thread.currentThread().interrupt();
++            log.warn("msg91 otp send interrupted");
++            return false;
++        } catch (Exception e) {
++            // Never leak the code, number or key; never throw (port contract).
++            log.warn("msg91 otp send failed: {}", e.getClass().getSimpleName());
++            return false;
++        }
++    }
++
++    private boolean isSuccess(String body) {
++        return "success".equalsIgnoreCase(typeOf(body));
++    }
++
++    private String typeOf(String body) {
++        try {
++            JsonNode n = json.readTree(body == null ? "" : body);
++            return n == null ? "" : n.path("type").asText("");
++        } catch (Exception e) {
++            return "unreadable";
++        }
++    }
++
++    @Override
++    public String name() {
++        return "msg91";
++    }
++}
+diff --git a/src/main/java/com/exiwave/identity/sms/SmsProviderConfig.java b/src/main/java/com/exiwave/identity/sms/SmsProviderConfig.java
+index ecd4839..5888598 100644
+--- a/src/main/java/com/exiwave/identity/sms/SmsProviderConfig.java
++++ b/src/main/java/com/exiwave/identity/sms/SmsProviderConfig.java
+@@ -12,7 +12,8 @@ public class SmsProviderConfig {
+     private static final Logger log = LoggerFactory.getLogger(SmsProviderConfig.class);
+ 
+     @Bean
+-    public SmsProvider smsProvider(ExiWaveProperties props) {
++    public SmsProvider smsProvider(ExiWaveProperties props, org.springframework.core.env.Environment env,
++                                   com.fasterxml.jackson.databind.ObjectMapper json) {
+         String p = props.sms().provider() == null ? "none" : props.sms().provider();
+         return switch (p) {
+             case "log-metadata" -> new SmsProvider() {
+@@ -28,6 +29,12 @@ public class SmsProviderConfig {
+                 SnsClient sns = SnsClient.create();
+                 yield new SnsSmsProvider(sns, props.sms().senderId(), props.sms().entityId(), props.sms().templateId(), props.sms().otpTemplate());
+             }
++            case "msg91" -> new Msg91SmsProvider(
++                    java.net.http.HttpClient.newBuilder().connectTimeout(java.time.Duration.ofSeconds(5)).build(), json,
++                    env.getProperty("exiwave.sms.msg91.url", Msg91SmsProvider.DEFAULT_URL),
++                    env.getProperty("exiwave.sms.msg91.auth-key"),
++                    env.getProperty("exiwave.sms.msg91.template-id"),
++                    env.getProperty("exiwave.sms.msg91.otp-var", "otp"));
+             case "none" -> new SmsProvider() {
+                 public boolean sendOtp(String e164, String code) { return false; }
+                 public String name() { return "none"; }
+diff --git a/src/main/resources/application.yml b/src/main/resources/application.yml
+index 914b69a..a6290cf 100644
+--- a/src/main/resources/application.yml
++++ b/src/main/resources/application.yml
+@@ -160,12 +160,19 @@ exiwave:
+       # signs out every other linked device.
+       enabled: ${EXIWAVE_SINGLE_DEVICE:true}
+   sms:
+-    provider: ${EXIWAVE_SMS_PROVIDER:none}     # none | log-metadata | sns
++    provider: ${EXIWAVE_SMS_PROVIDER:none}     # none | log-metadata | sns | msg91
+     sender-id: ${EXIWAVE_SMS_SENDER_ID:}       # DLT-registered Sender ID / Header (India), e.g. EXIWVE
+     entity-id: ${EXIWAVE_SMS_ENTITY_ID:}       # DLT Principal Entity ID (PEID) — required to deliver to India
+     template-id: ${EXIWAVE_SMS_TEMPLATE_ID:}   # DLT Content Template ID for the OTP message — required for India
+     # Exact text of the approved DLT content template, with {#var#} where the code goes. Empty = built-in default.
+     otp-template: ${EXIWAVE_SMS_OTP_TEMPLATE:}
++    # MSG91 (exiwave.sms.provider=msg91). DLT Sender ID / Entity ID / content template are linked to the
++    # MSG91 template in the MSG91 panel, so only these are needed here. The auth key is a secret.
++    msg91:
++      auth-key: ${EXIWAVE_MSG91_AUTH_KEY:}
++      template-id: ${EXIWAVE_MSG91_TEMPLATE_ID:}   # MSG91 template (flow) id, not the DLT id
++      otp-var: ${EXIWAVE_MSG91_OTP_VAR:otp}         # the template's variable name: ##otp## -> otp
++      url: ${EXIWAVE_MSG91_URL:https://control.msg91.com/api/v5/flow}
+   push:
+     provider: ${EXIWAVE_PUSH_PROVIDER:none}  # none | expo
+     expo:
+diff --git a/src/test/java/com/exiwave/identity/sms/Msg91SmsProviderTest.java b/src/test/java/com/exiwave/identity/sms/Msg91SmsProviderTest.java
+new file mode 100644
+index 0000000..2e303d1
+--- /dev/null
++++ b/src/test/java/com/exiwave/identity/sms/Msg91SmsProviderTest.java
+@@ -0,0 +1,79 @@
++package com.exiwave.identity.sms;
++
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import com.sun.net.httpserver.HttpServer;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++import java.io.OutputStream;
++import java.net.InetSocketAddress;
++import java.net.http.HttpClient;
++import java.nio.charset.StandardCharsets;
++import java.util.concurrent.atomic.AtomicReference;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++
++class Msg91SmsProviderTest {
++    private final ObjectMapper json = new ObjectMapper();
++    private HttpServer server;
++    private final AtomicReference<String> body = new AtomicReference<>();
++    private final AtomicReference<String> key = new AtomicReference<>();
++    private volatile int status = 200;
++    private volatile String reply = "{\"message\":\"abc\",\"type\":\"success\"}";
++
++    @BeforeEach
++    void start() throws Exception {
++        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
++        server.createContext("/api/v5/flow", ex -> {
++            body.set(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
++            key.set(ex.getRequestHeaders().getFirst("authkey"));
++            byte[] out = reply.getBytes(StandardCharsets.UTF_8);
++            ex.sendResponseHeaders(status, out.length);
++            try (OutputStream os = ex.getResponseBody()) { os.write(out); }
++        });
++        server.start();
++    }
++
++    @AfterEach
++    void stop() { server.stop(0); }
++
++    private Msg91SmsProvider provider(String otpVar) {
++        return new Msg91SmsProvider(HttpClient.newHttpClient(), json,
++                "http://127.0.0.1:" + server.getAddress().getPort() + "/api/v5/flow", "test-key", "tmpl-123", otpVar);
++    }
++
++    @Test
++    void sendsTemplateIdNumberWithoutPlusAndTheCode() throws Exception {
++        assertThat(provider(null).sendOtp("+919876543210", "123456")).isTrue();
++        JsonNode b = json.readTree(body.get());
++        assertThat(key.get()).isEqualTo("test-key");
++        assertThat(b.get("template_id").asText()).isEqualTo("tmpl-123");
++        assertThat(b.get("recipients").get(0).get("mobiles").asText()).isEqualTo("919876543210");
++        assertThat(b.get("recipients").get(0).get("otp").asText()).isEqualTo("123456");
++    }
++
++    @Test
++    void customVariableName() throws Exception {
++        provider("code").sendOtp("+919876543210", "654321");
++        assertThat(json.readTree(body.get()).get("recipients").get(0).get("code").asText()).isEqualTo("654321");
++    }
++
++    @Test
++    void errorTypeOrHttpErrorOrNoServerIsFalse_neverThrows() {
++        reply = "{\"message\":\"template id missing\",\"type\":\"error\"}";
++        assertThat(provider(null).sendOtp("+919876543210", "1")).isFalse();
++        status = 401; reply = "{\"type\":\"error\"}";
++        assertThat(provider(null).sendOtp("+919876543210", "1")).isFalse();
++        server.stop(0);
++        assertThat(provider(null).sendOtp("+919876543210", "1")).isFalse();
++    }
++
++    @Test
++    void refusesToStartWithoutKeyOrTemplate() {
++        assertThatThrownBy(() -> new Msg91SmsProvider(HttpClient.newHttpClient(), json, null, "", "t", null)).isInstanceOf(IllegalStateException.class);
++        assertThatThrownBy(() -> new Msg91SmsProvider(HttpClient.newHttpClient(), json, null, "k", " ", null)).isInstanceOf(IllegalStateException.class);
++    }
++}
+-- 
+2.43.0
+

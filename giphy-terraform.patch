@@ -1,0 +1,47 @@
+diff -ru a/infra/terraform/main.tf b/infra/terraform/main.tf
+--- a/infra/terraform/main.tf	2026-10-30 06:54:15.151257774 +0000
++++ b/infra/terraform/main.tf	2026-10-30 06:54:23.530317292 +0000
+@@ -16,7 +16,7 @@
+ 
+ # Values are set out-of-band (console/CLI), never in Terraform state or source.
+ resource "aws_secretsmanager_secret" "app" {
+-  for_each = toset(["jwt-secret", "hash-pepper", "internal-api-token", "db-password", "redis-auth", "turn-secret", "expo-push-token", "ai-api-key", "livekit-api-key", "livekit-api-secret", "connect-secret-key", "msg91-auth-key", "youtube-api-key", "spotify-client-secret"])
++  for_each = toset(["jwt-secret", "hash-pepper", "internal-api-token", "db-password", "redis-auth", "turn-secret", "expo-push-token", "ai-api-key", "livekit-api-key", "livekit-api-secret", "connect-secret-key", "msg91-auth-key", "youtube-api-key", "spotify-client-secret", "giphy-api-key"])
+   name     = "${local.name}/${each.key}"
+ }
+ 
+@@ -313,7 +313,9 @@
+   var.msg91_secret_enabled ? [{ name = "EXIWAVE_MSG91_AUTH_KEY", valueFrom = aws_secretsmanager_secret.app["msg91-auth-key"].arn }] : [],
+   # Exi media lookups (exact YouTube video / Spotify song). Same rule: store the value, then enable.
+   var.youtube_secret_enabled ? [{ name = "EXIWAVE_YOUTUBE_API_KEY", valueFrom = aws_secretsmanager_secret.app["youtube-api-key"].arn }] : [],
+-  var.spotify_secret_enabled ? [{ name = "EXIWAVE_SPOTIFY_CLIENT_SECRET", valueFrom = aws_secretsmanager_secret.app["spotify-client-secret"].arn }] : [])
++  var.spotify_secret_enabled ? [{ name = "EXIWAVE_SPOTIFY_CLIENT_SECRET", valueFrom = aws_secretsmanager_secret.app["spotify-client-secret"].arn }] : [],
++  # GIF and online-sticker search in chats (the key stays on the server). Same rule: store the value, then enable.
++  var.giphy_secret_enabled ? [{ name = "EXIWAVE_GIPHY_API_KEY", valueFrom = aws_secretsmanager_secret.app["giphy-api-key"].arn }] : [])
+ }
+ 
+ resource "aws_ecs_task_definition" "app" {
+diff -ru a/infra/terraform/terraform.tfvars.example b/infra/terraform/terraform.tfvars.example
+--- a/infra/terraform/terraform.tfvars.example	2026-10-30 06:54:15.151312702 +0000
++++ b/infra/terraform/terraform.tfvars.example	2026-10-30 06:54:23.530614068 +0000
+@@ -48,3 +48,7 @@
+ # youtube_secret_enabled = true
+ # spotify_client_id      = "<Spotify Client ID>"
+ # spotify_secret_enabled = true
++
++# GIF and sticker search in chats (optional). Store the key first:
++#   aws secretsmanager put-secret-value --secret-id <name>/giphy-api-key --secret-string <key>
++# giphy_secret_enabled = true
+diff -ru a/infra/terraform/variables.tf b/infra/terraform/variables.tf
+--- a/infra/terraform/variables.tf	2026-10-30 06:54:15.151223054 +0000
++++ b/infra/terraform/variables.tf	2026-10-30 06:54:23.530496589 +0000
+@@ -229,3 +229,9 @@
+   default     = false
+   description = "Set true after storing the Spotify Client Secret in <name>/spotify-client-secret. Lets Exi open the exact song."
+ }
++
++variable "giphy_secret_enabled" {
++  type        = bool
++  default     = false
++  description = "Set true after storing a GIPHY API key in <name>/giphy-api-key. Turns on GIF and sticker search in chats."
++}

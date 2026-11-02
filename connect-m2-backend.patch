@@ -1,0 +1,1604 @@
+diff --git a/src/main/java/com/exiwave/connect/catalog/CatalogService.java b/src/main/java/com/exiwave/connect/catalog/CatalogService.java
+index 9eb2ef9..43b48eb 100644
+--- a/src/main/java/com/exiwave/connect/catalog/CatalogService.java
++++ b/src/main/java/com/exiwave/connect/catalog/CatalogService.java
+@@ -143,4 +143,51 @@ public class CatalogService {
+     }
+ 
+     private static String trim(String s) { return s == null ? "" : s.trim(); }
++
++    private static final java.util.Set<String> ZERO_DECIMAL = java.util.Set.of("JPY", "KRW", "VND", "IDR", "CLP", "ISK", "UGX", "XAF", "XOF");
++
++    /** What a customer sees of an item in the business chat (no internal fields). */
++    public static Map<String, Object> customerItem(CatalogItem i) {
++        Map<String, Object> m = new LinkedHashMap<>();
++        m.put("id", i.getId().toString());
++        m.put("name", i.getName());
++        if (!i.getDescription().isBlank()) m.put("description", i.getDescription());
++        if (!i.getCategory().isBlank()) m.put("category", i.getCategory());
++        m.put("type", i.getType().name());
++        m.put("availability", i.getAvailability().name());
++        if (i.getPriceMinor() != null && i.getCurrency() != null) {
++            int digits = ZERO_DECIMAL.contains(i.getCurrency()) ? 0 : 2;
++            m.put("price", new java.math.BigDecimal(i.getPriceMinor()).movePointLeft(digits).setScale(digits, java.math.RoundingMode.UNNECESSARY).toPlainString());
++            m.put("priceMinor", i.getPriceMinor());
++            m.put("currency", i.getCurrency());
++        }
++        if (i.getImageUrl() != null) m.put("imageUrl", i.getImageUrl());
++        if (i.getUrl() != null) m.put("url", i.getUrl());
++        if (i.getExternalId() != null) m.put("externalId", i.getExternalId());
++        m.put("action", i.getActionType());
++        if (i.getWorkflowId() != null) m.put("workflowId", i.getWorkflowId().toString());
++        return m;
++    }
++
++    /** Published items for the chat: optional category (case-insensitive) and type (PRODUCT, SERVICE, … or ANY). */
++    @Transactional(readOnly = true)
++    public List<Map<String, Object>> published(UUID orgId, String category, String type, int limit) {
++        return items.findAll((r, cq, cb) -> {
++            List<jakarta.persistence.criteria.Predicate> ps = new ArrayList<>();
++            ps.add(cb.equal(r.get("orgId"), orgId));
++            ps.add(cb.equal(r.get("status"), CatalogStatus.PUBLISHED));
++            if (category != null && !category.isBlank()) ps.add(cb.equal(cb.lower(r.get("category")), category.trim().toLowerCase(Locale.ROOT)));
++            if (type != null && !type.isBlank() && !"ANY".equals(type)) {
++                try { ps.add(cb.equal(r.get("type"), CatalogItemType.valueOf(type))); } catch (IllegalArgumentException ignored) { }
++            }
++            return cb.and(ps.toArray(new jakarta.persistence.criteria.Predicate[0]));
++        }, PageRequest.of(0, Math.max(1, Math.min(limit, 10)), Sort.by("displayOrder").and(Sort.by("name")))).getContent().stream().map(CatalogService::customerItem).toList();
++    }
++
++    @Transactional(readOnly = true)
++    public Map<String, Object> publishedItem(UUID orgId, String id) {
++        UUID uid;
++        try { uid = UUID.fromString(id); } catch (IllegalArgumentException e) { return null; }
++        return items.findByIdAndOrgId(uid, orgId).filter(i -> i.getStatus() == CatalogStatus.PUBLISHED).map(CatalogService::customerItem).orElse(null);
++    }
+ }
+diff --git a/src/main/java/com/exiwave/connect/conversation/ConversationEngine.java b/src/main/java/com/exiwave/connect/conversation/ConversationEngine.java
+new file mode 100644
+index 0000000..9598ab9
+--- /dev/null
++++ b/src/main/java/com/exiwave/connect/conversation/ConversationEngine.java
+@@ -0,0 +1,495 @@
++package com.exiwave.connect.conversation;
++
++import com.exiwave.connect.engine.NodeFailure;
++import com.exiwave.connect.engine.NodeHandlers.NodeResult;
++import com.exiwave.connect.workflow.NodeType;
++import com.exiwave.connect.workflow.Templates;
++import com.exiwave.connect.workflow.WorkflowDefinition;
++import com.exiwave.connect.workflow.WorkflowDefinition.Edge;
++import com.exiwave.connect.workflow.WorkflowDefinition.Node;
++
++import java.time.LocalDate;
++import java.time.format.DateTimeFormatter;
++import java.time.format.DateTimeParseException;
++import java.util.*;
++import java.util.regex.Pattern;
++
++/**
++ * Runs a conversation workflow one customer turn at a time. Pure: all I/O goes through {@link Effects}, so the
++ * same code drives the console simulator (Milestone 2) and the live business-chat runtime (Milestone 3).
++ *
++ * <p>A turn walks the graph from the current point until a step needs the customer's answer (menu, buttons,
++ * product list, question, confirmation) or the flow ends. The returned {@link State} is what gets persisted
++ * between turns; it holds only node outputs and declared variables, never the raw transcript.</p>
++ *
++ * <p>Replies are ExiWave message bodies (see exiwave-mobile core/crypto/envelope.ts): every interactive reply also
++ * carries a numbered plain-text fallback in {@code text}, so clients that don't render the rich kind still work.</p>
++ */
++public final class ConversationEngine {
++    public static final int MAX_STEPS_PER_TURN = 60;
++    public static final int MAX_TURNS = 200;
++    public static final int MAX_TEXT = 4096;
++    public static final String MAIN_MENU = "__menu";
++    private static final int CHOICE_ATTEMPTS = 2;
++
++    /** Everything with side effects or data access. */
++    public interface Effects {
++        /** Logic and action steps (CONDITION, VALIDATE, TRANSFORM, SWITCH, CALL_API, SEND_EMAIL …). */
++        NodeResult run(Node node, NodeType type, Map<String, Object> ctx, Map<String, Object> vars);
++        /** Published catalog items (maps as served to the customer), at most {@code limit}. */
++        List<Map<String, Object>> catalog(String category, String type, int limit);
++        /** One published catalog item, or null. */
++        Map<String, Object> catalogItem(String id);
++        /** Opens a handoff task; returns its output, e.g. { taskId }. */
++        Map<String, Object> handoff(Node node, String title, String priority, Map<String, Object> ctx);
++        /** A fresh, unguessable selection token. */
++        String token();
++    }
++
++    public enum Status { WAITING, ENDED, HANDOFF, FAILED, RESTART }
++
++    /** Persisted between turns. {@code prompt} is the last interactive reply (re-shown when a menu expired). */
++    public record State(Status status, String waitingNode, String token, int attempts, Map<String, Object> input, Map<String, Object> vars,
++                        Map<String, Object> nodes, int turns, Map<String, Object> prompt, List<Map<String, Object>> items) {}
++
++    public record Inbound(String text, String choice, String token) {
++        public static Inbound text(String t) { return new Inbound(t, null, null); }
++        public static Inbound choice(String id, String token) { return new Inbound(null, id, token); }
++    }
++
++    public record Trace(String nodeId, String type, String port, Object output, String note) {}
++
++    public record Turn(List<Map<String, Object>> replies, State state, List<Trace> trace) {}
++
++    private final WorkflowDefinition def;
++    private final Effects fx;
++    private final Map<String, Object> customer;
++    private final Map<String, Object> business;
++    // per-turn mutable working set
++    private final List<Map<String, Object>> replies = new ArrayList<>();
++    private final List<Trace> trace = new ArrayList<>();
++    private Map<String, Object> input = new LinkedHashMap<>();
++    private Map<String, Object> vars = new LinkedHashMap<>();
++    private Map<String, Object> nodes = new LinkedHashMap<>();
++    private int steps;
++
++    public ConversationEngine(WorkflowDefinition def, Effects fx, Map<String, Object> customer, Map<String, Object> business) {
++        this.def = def;
++        this.fx = fx;
++        this.customer = customer == null ? Map.of() : customer;
++        this.business = business == null ? Map.of() : business;
++    }
++
++    // ------------------------------------------------------------------ entry points
++
++    /** First turn: the trigger matched; {@code triggerInput} becomes {{input.*}}. */
++    public Turn start(Map<String, Object> triggerInput) {
++        reset();
++        Node trigger = def.trigger();
++        if (trigger == null) return end(Status.FAILED, "This workflow has no trigger.");
++        input = triggerInput == null ? new LinkedHashMap<>() : new LinkedHashMap<>(triggerInput);
++        nodes.put(trigger.id(), Map.of("output", input));
++        trace.add(new Trace(trigger.id(), trigger.type(), "out", input, null));
++        return walk(next(trigger.id(), "out"), 0);
++    }
++
++    /** Next turn: the customer answered the step the conversation is waiting on. */
++    public Turn resume(State st, Inbound in) {
++        reset();
++        if (st == null || st.status() != Status.WAITING) return new Turn(List.of(), st, List.of());
++        input = new LinkedHashMap<>(st.input() == null ? Map.of() : st.input());
++        vars = new LinkedHashMap<>(st.vars() == null ? Map.of() : st.vars());
++        nodes = new LinkedHashMap<>(st.nodes() == null ? Map.of() : st.nodes());
++        int turns = st.turns() + 1;
++        if (turns > MAX_TURNS) return end(Status.ENDED, "This conversation has gone on for a long time. Say Hi to start again.");
++        if (MAIN_MENU.equals(in.choice())) return new Turn(List.of(), withStatus(st, Status.RESTART), List.of());
++        Node wait = def.node(st.waitingNode());
++        NodeType t = wait == null ? null : NodeType.parse(wait.type()).orElse(null);
++        if (t == null) return end(Status.FAILED, "This conversation was updated. Say Hi to start again.");
++
++        // A tap on an older menu: show the current one again instead of acting on stale options.
++        if (in.choice() != null && in.token() != null && !in.token().equals(st.token())) {
++            Map<String, Object> again = reissue(st.prompt());
++            replies.add(textBody("That menu has expired — here are the current options."));
++            replies.add(again);
++            trace.add(new Trace(wait.id(), wait.type(), null, null, "stale selection"));
++            return new Turn(replies, new State(Status.WAITING, wait.id(), tokenOf(again, st.token()), st.attempts(),
++                    input, vars, nodes, turns, again, st.items()), trace);
++        }
++
++        Answer a = answer(wait, t, st, in);
++        if (a.port == null) { // not understood: ask again, or give up after the allowed attempts
++            int attempts = st.attempts() + 1;
++            int allowed = t == NodeType.USER_INPUT ? clamp(intOf(wait.cfg().get("attempts"), 2), 1, 3) : CHOICE_ATTEMPTS;
++            if (attempts < allowed) {
++                Map<String, Object> again = reissue(st.prompt());
++                replies.add(textBody(a.hint));
++                replies.add(again);
++                trace.add(new Trace(wait.id(), wait.type(), null, null, "not understood (" + attempts + "/" + allowed + ")"));
++                return new Turn(replies, new State(Status.WAITING, wait.id(), tokenOf(again, st.token()),
++                        attempts, input, vars, nodes, turns, again, st.items()), trace);
++            }
++            String giveUp = t == NodeType.USER_INPUT ? "invalid" : "other";
++            nodes.put(wait.id(), Map.of("output", Map.of("understood", false)));
++            trace.add(new Trace(wait.id(), wait.type(), giveUp, null, "gave up after " + allowed + " attempts"));
++            List<Edge> e = next(wait.id(), giveUp);
++            if (e.isEmpty()) { replies.add(textBody(a.hint)); return endWith(turns, Status.ENDED, true); }
++            return walk(e, turns);
++        }
++        nodes.put(wait.id(), Map.of("output", a.output));
++        trace.add(new Trace(wait.id(), wait.type(), a.port, a.output, null));
++        return walk(next(wait.id(), a.port), turns);
++    }
++
++    // ------------------------------------------------------------------ graph walk
++
++    private Turn walk(List<Edge> start, int turns) {
++        Deque<String> queue = new ArrayDeque<>();
++        start.forEach(e -> queue.add(e.target()));
++        while (!queue.isEmpty()) {
++            if (++steps > MAX_STEPS_PER_TURN) return end(Status.FAILED, "Sorry, something went wrong. Please try again later.");
++            Node n = def.node(queue.poll());
++            NodeType t = n == null ? null : NodeType.parse(n.type()).orElse(null);
++            if (t == null) continue;
++            Map<String, Object> ctx = ctx();
++            switch (t) {
++                case SEND_TEXT -> {
++                    String text = cut(Templates.interpolate(str(n.cfg().get("text")), ctx));
++                    if (!text.isBlank()) replies.add(textBody(text));
++                    out(n, "out", Map.of("text", text), queue);
++                }
++                case SERVICE_MENU, BUTTON_MENU, CONFIRMATION -> {
++                    Map<String, Object> prompt = choicePrompt(n, t, ctx);
++                    return waitOn(n, prompt, null, turns);
++                }
++                case PRODUCT_LIST -> {
++                    Map<String, Object> c = n.cfg();
++                    String type = c.get("itemType") == null ? "PRODUCT" : str(c.get("itemType"));
++                    List<Map<String, Object>> items = fx.catalog(blankToNull(Templates.str(c.get("category"), ctx)), type, clamp(intOf(c.get("limit"), 10), 1, 10));
++                    if (items.isEmpty()) {
++                        replies.add(textBody("Sorry, there is nothing to show here right now."));
++                        out(n, "other", Map.of("items", List.of()), queue);
++                        continue;
++                    }
++                    return waitOn(n, productsPrompt(n, items, ctx), items, turns);
++                }
++                case PRODUCT_DETAILS -> {
++                    Object idT = n.cfg().get("itemId");
++                    String id = Templates.str(idT == null || str(idT).isBlank() ? "{{vars.selectedItem.id}}" : idT, ctx);
++                    Map<String, Object> item = id == null || id.isBlank() ? null : fx.catalogItem(id);
++                    if (item == null) { replies.add(textBody("Sorry, this item is no longer available.")); out(n, "out", Map.of("item", Map.of()), queue); continue; }
++                    replies.add(cardBody(item, Boolean.TRUE.equals(bool(n.cfg().get("showLink")))));
++                    out(n, "out", Map.of("item", item), queue);
++                }
++                case USER_INPUT -> {
++                    String q = cut(Templates.interpolate(str(n.cfg().get("prompt")), ctx));
++                    return waitOn(n, textBody(q.isBlank() ? "Please type your answer." : q), null, turns);
++                }
++                case HANDOFF -> {
++                    String msg = Templates.interpolate(str(n.cfg().get("message")), ctx);
++                    replies.add(textBody(msg.isBlank() ? "Thanks — a member of our team will reply here soon." : cut(msg)));
++                    String title = Templates.interpolate(str(n.cfg().get("title")), ctx);
++                    Map<String, Object> res = fx.handoff(n, title.isBlank() ? "Chat handoff" : title, n.cfg().get("priority") == null ? "NORMAL" : str(n.cfg().get("priority")), ctx);
++                    trace.add(new Trace(n.id(), n.type(), "out", res, null));
++                    nodes.put(n.id(), Map.of("output", res));
++                    List<Edge> rest = next(n.id(), "out");
++                    if (!rest.isEmpty()) { rest.forEach(e -> queue.add(e.target())); continue; }
++                    return endWith(turns, Status.HANDOFF, false);
++                }
++                case END_CONVERSATION -> {
++                    String text = cut(Templates.interpolate(str(n.cfg().get("text")), ctx));
++                    trace.add(new Trace(n.id(), n.type(), null, null, null));
++                    if (Boolean.TRUE.equals(bool(n.cfg().get("offerMenu")))) replies.add(menuButton(text.isBlank() ? "Anything else?" : text));
++                    else if (!text.isBlank()) replies.add(textBody(text));
++                    return endWith(turns, Status.ENDED, false);
++                }
++                case FALLBACK -> {
++                    String text = cut(Templates.interpolate(str(n.cfg().get("text")), ctx));
++                    trace.add(new Trace(n.id(), n.type(), null, null, null));
++                    replies.add(menuButton(text.isBlank() ? "Sorry, I didn't understand that." : text));
++                    return endWith(turns, Status.ENDED, false);
++                }
++                default -> {
++                    if (t.isTrigger()) continue;
++                    NodeResult r;
++                    try {
++                        r = fx.run(n, t, ctx, vars);
++                    } catch (NodeFailure f) {
++                        trace.add(new Trace(n.id(), n.type(), "error", Map.of("code", f.code(), "message", f.getMessage()), "failed"));
++                        nodes.put(n.id(), Map.of("output", Map.of("error", f.getMessage())));
++                        List<Edge> err = next(n.id(), "error");
++                        if (!err.isEmpty()) { err.forEach(e -> queue.add(e.target())); continue; }
++                        return end(Status.FAILED, "Sorry, something went wrong. Please try again later.");
++                    }
++                    out(n, r.port(), r.output(), queue);
++                }
++            }
++        }
++        return endWith(turns, Status.ENDED, false);
++    }
++
++    private void out(Node n, String port, Object output, Deque<String> queue) {
++        nodes.put(n.id(), Map.of("output", output == null ? Map.of() : output));
++        trace.add(new Trace(n.id(), n.type(), port, output, null));
++        next(n.id(), port).forEach(e -> queue.add(e.target()));
++    }
++
++    private Turn waitOn(Node n, Map<String, Object> prompt, List<Map<String, Object>> items, int turns) {
++        replies.add(prompt);
++        String token = tokenOf(prompt, null);
++        trace.add(new Trace(n.id(), n.type(), null, null, "waiting for the customer"));
++        return new Turn(replies, new State(Status.WAITING, n.id(), token, 0, input, vars, nodes, turns, prompt, items), trace);
++    }
++
++    private Turn endWith(int turns, Status status, boolean quiet) {
++        return new Turn(replies, new State(status, null, null, 0, input, vars, nodes, turns, null, null), trace);
++    }
++
++    private Turn end(Status status, String message) {
++        replies.add(textBody(message));
++        return new Turn(replies, new State(status, null, null, 0, input, vars, nodes, 0, null, null), trace);
++    }
++
++    private List<Edge> next(String nodeId, String port) {
++        List<Edge> out = new ArrayList<>();
++        for (Edge e : def.edges()) if (e.source().equals(nodeId) && e.port().equals(port)) { out.add(e); break; } // one path per port in chats
++        return out;
++    }
++
++    // ------------------------------------------------------------------ answers
++
++    private record Answer(String port, Object output, String hint) {}
++
++    private Answer answer(Node wait, NodeType t, State st, Inbound in) {
++        String typed = in.text() == null ? null : in.text().trim();
++        switch (t) {
++            case SERVICE_MENU, BUTTON_MENU -> {
++                List<Map<String, Object>> opts = options(wait.cfg().get(t == NodeType.SERVICE_MENU ? "options" : "buttons"));
++                Map<String, Object> hit = pick(opts, in.choice(), typed);
++                return hit == null ? new Answer(null, null, "Please choose one of the options below.")
++                        : new Answer(String.valueOf(hit.get("id")), Map.of("choice", Map.of("id", hit.get("id"), "label", hit.get("label"))), null);
++            }
++            case CONFIRMATION -> {
++                String c = in.choice() != null ? in.choice() : yesNo(typed);
++                if ("yes".equals(c) || "no".equals(c)) return new Answer(c, Map.of("confirmed", "yes".equals(c)), null);
++                return new Answer(null, null, "Please reply Yes or No.");
++            }
++            case PRODUCT_LIST -> {
++                List<Map<String, Object>> items = st.items() == null ? List.of() : st.items();
++                Map<String, Object> hit = null;
++                if (in.choice() != null) hit = items.stream().filter(i -> in.choice().equals(String.valueOf(i.get("id")))).findFirst().orElse(null);
++                else if (typed != null) {
++                    Integer num = intOf(typed, -1);
++                    if (num != null && num >= 1 && num <= items.size()) hit = items.get(num - 1);
++                    else hit = items.stream().filter(i -> TriggerMatcher.normalize(String.valueOf(i.get("name"))).equals(TriggerMatcher.normalize(typed))).findFirst().orElse(null);
++                }
++                if (hit == null) return new Answer(null, null, "Please pick one of the items below.");
++                vars.put("selectedItem", hit);
++                return new Answer("selected", Map.of("selected", hit), null);
++            }
++            case USER_INPUT -> {
++                String v = typed != null ? typed : in.choice();
++                String type = wait.cfg().get("inputType") == null ? "TEXT" : str(wait.cfg().get("inputType"));
++                String err = checkInput(v, type, wait.cfg().get("pattern"));
++                if (err != null) return new Answer(null, null, err);
++                Object value = normalizeInput(v, type);
++                String var = str(wait.cfg().get("variable"));
++                if (!var.isBlank()) vars.put(var, value);
++                return new Answer("out", Map.of("value", value), null);
++            }
++            default -> { return new Answer(null, null, "Please try again."); }
++        }
++    }
++
++    private static Map<String, Object> pick(List<Map<String, Object>> opts, String choice, String typed) {
++        if (choice != null) return opts.stream().filter(o -> choice.equals(String.valueOf(o.get("id")))).findFirst().orElse(null);
++        if (typed == null || typed.isBlank()) return null;
++        Integer num = intOf(typed.replaceAll("[.)\\s]+$", ""), -1);
++        if (num != null && num >= 1 && num <= opts.size()) return opts.get(num - 1);
++        String t = TriggerMatcher.normalize(typed);
++        for (Map<String, Object> o : opts) if (TriggerMatcher.normalize(String.valueOf(o.get("label"))).equals(t) || String.valueOf(o.get("id")).equals(t)) return o;
++        return null;
++    }
++
++    private static String yesNo(String typed) {
++        String t = TriggerMatcher.normalize(typed);
++        if (Set.of("yes", "y", "yeah", "yep", "ok", "okay", "sure", "confirm", "haan", "ha", "avunu", "aam", "1").contains(t)) return "yes";
++        if (Set.of("no", "n", "nope", "cancel", "nahi", "ledu", "illai", "2").contains(t)) return "no";
++        return null;
++    }
++
++    private static final Pattern EMAIL = Pattern.compile("[^@\\s]{1,64}@[^@\\s]{1,255}\\.[A-Za-z]{2,}");
++    private static final Pattern PHONE = Pattern.compile("\\+?[0-9][0-9 -]{6,18}[0-9]");
++
++    static String checkInput(String v, String type, Object pattern) {
++        if (v == null || v.isBlank()) return "Please type your answer.";
++        if (v.length() > 500) return "That answer is too long (500 characters max).";
++        switch (type) {
++            case "NUMBER" -> { if (!v.trim().matches("-?[0-9]{1,15}([.,][0-9]{1,6})?")) return "Please send a number."; }
++            case "EMAIL" -> { if (!EMAIL.matcher(v.trim()).matches()) return "Please send a valid email address."; }
++            case "PHONE" -> { if (!PHONE.matcher(v.trim()).matches()) return "Please send a valid phone number."; }
++            case "DATE" -> { if (parseDate(v.trim()) == null) return "Please send a date like 25/12/2026."; }
++            default -> { }
++        }
++        if (pattern != null && !String.valueOf(pattern).isBlank()) {
++            try {
++                if (!Pattern.compile(String.valueOf(pattern)).matcher(new BoundedChars(v.trim(), 50_000)).matches()) return "That doesn't look right. Please check and try again.";
++            } catch (RuntimeException e) { return "That doesn't look right. Please check and try again."; }
++        }
++        return null;
++    }
++
++    private static Object normalizeInput(String v, String type) {
++        String t = v.trim();
++        return switch (type) {
++            case "NUMBER" -> t.replace(',', '.');
++            case "PHONE" -> t.replaceAll("[ -]", "");
++            case "DATE" -> parseDate(t).toString();
++            default -> t;
++        };
++    }
++
++    private static LocalDate parseDate(String s) {
++        for (String f : List.of("d/M/uuuu", "d-M-uuuu", "d.M.uuuu", "uuuu-MM-dd", "d MMM uuuu", "d MMMM uuuu")) {
++            try { return LocalDate.parse(s, DateTimeFormatter.ofPattern(f, Locale.ENGLISH)); } catch (DateTimeParseException ignored) { }
++        }
++        return null;
++    }
++
++    // ------------------------------------------------------------------ message bodies
++
++    private Map<String, Object> choicePrompt(Node n, NodeType t, Map<String, Object> ctx) {
++        String token = fx.token();
++        if (t == NodeType.SERVICE_MENU) {
++            String title = cut(Templates.interpolate(str(n.cfg().get("title")), ctx));
++            List<Map<String, Object>> items = new ArrayList<>();
++            StringBuilder fallback = new StringBuilder(title).append("\n");
++            int i = 1;
++            for (Map<String, Object> o : options(n.cfg().get("options"))) {
++                Map<String, Object> item = new LinkedHashMap<>();
++                item.put("id", o.get("id"));
++                item.put("label", Templates.interpolate(str(o.get("label")), ctx));
++                if (o.get("description") != null && !str(o.get("description")).isBlank()) item.put("description", Templates.interpolate(str(o.get("description")), ctx));
++                items.add(item);
++                fallback.append("\n").append(i++).append(". ").append(item.get("label"));
++            }
++            fallback.append("\n\nReply with a number.");
++            return body("bmenu", fallback.toString(), Map.of("title", title, "items", items, "token", token));
++        }
++        String text = cut(Templates.interpolate(str(n.cfg().get(t == NodeType.CONFIRMATION ? "text" : "text")), ctx));
++        List<Map<String, Object>> buttons = new ArrayList<>();
++        if (t == NodeType.CONFIRMATION) { buttons.add(Map.of("id", "yes", "label", "Yes")); buttons.add(Map.of("id", "no", "label", "No")); }
++        else for (Map<String, Object> o : options(n.cfg().get("buttons"))) buttons.add(Map.of("id", o.get("id"), "label", Templates.interpolate(str(o.get("label")), ctx)));
++        StringBuilder fallback = new StringBuilder(text).append("\n");
++        for (int i = 0; i < buttons.size(); i++) fallback.append("\n").append(i + 1).append(". ").append(buttons.get(i).get("label"));
++        return body("bbuttons", fallback.toString(), Map.of("text", text, "buttons", buttons, "token", token));
++    }
++
++    private Map<String, Object> productsPrompt(Node n, List<Map<String, Object>> items, Map<String, Object> ctx) {
++        String title = cut(Templates.interpolate(str(n.cfg().get("title")), ctx));
++        if (title.isBlank()) title = "Here's what we have:";
++        StringBuilder fallback = new StringBuilder(title).append("\n");
++        for (int i = 0; i < items.size(); i++) fallback.append("\n").append(i + 1).append(". ").append(items.get(i).get("name")).append(priceSuffix(items.get(i)));
++        fallback.append("\n\nReply with a number to see details.");
++        return body("bproducts", fallback.toString(), Map.of("title", title, "items", items, "token", fx.token()));
++    }
++
++    private Map<String, Object> cardBody(Map<String, Object> item, boolean link) {
++        Map<String, Object> card = new LinkedHashMap<>(item);
++        if (!link) card.remove("url");
++        StringBuilder text = new StringBuilder(String.valueOf(item.get("name"))).append(priceSuffix(item));
++        if (item.get("description") != null && !str(item.get("description")).isBlank()) text.append("\n").append(item.get("description"));
++        if ("OUT_OF_STOCK".equals(item.get("availability"))) text.append("\nCurrently out of stock.");
++        if (link && card.get("url") != null) text.append("\n").append(card.get("url"));
++        return body("bcard", text.toString(), card);
++    }
++
++    private Map<String, Object> menuButton(String text) {
++        return body("bbuttons", text, Map.of("text", text, "buttons", List.of(Map.of("id", MAIN_MENU, "label", "Main menu")), "token", fx.token()));
++    }
++
++    /** Same prompt with a fresh token (the previous one is no longer accepted). */
++    private Map<String, Object> reissue(Map<String, Object> prompt) {
++        if (prompt == null) return textBody("Please reply to continue.");
++        String k = kindKey(prompt);
++        if (!(prompt.get(k) instanceof Map<?, ?> inner) || inner.get("token") == null) return prompt;
++        Map<String, Object> copy = new LinkedHashMap<>();
++        inner.forEach((a, b) -> copy.put(String.valueOf(a), b));
++        copy.put("token", fx.token());
++        return body(k, String.valueOf(prompt.get("text")), copy);
++    }
++
++    static Map<String, Object> textBody(String text) {
++        Map<String, Object> b = new LinkedHashMap<>();
++        b.put("text", text);
++        return b;
++    }
++
++    private static Map<String, Object> body(String kind, String text, Map<String, Object> payload) {
++        Map<String, Object> b = new LinkedHashMap<>();
++        b.put("kind", kind);
++        b.put("text", cut(text));
++        b.put(kind, payload);
++        return b;
++    }
++
++    static String tokenOf(Map<String, Object> body, String dflt) {
++        Object k = body == null ? null : body.get(kindKey(body));
++        return k instanceof Map<?, ?> m && m.get("token") != null ? String.valueOf(m.get("token")) : dflt;
++    }
++
++    private static String kindKey(Map<String, Object> body) { return body == null || body.get("kind") == null ? "text" : String.valueOf(body.get("kind")); }
++
++    private static String priceSuffix(Map<String, Object> item) {
++        Object p = item.get("price");
++        return p == null ? "" : " — " + item.getOrDefault("currency", "") + " " + p;
++    }
++
++    // ------------------------------------------------------------------ helpers
++
++    private Map<String, Object> ctx() {
++        Map<String, Object> c = new LinkedHashMap<>();
++        c.put("input", input);
++        c.put("vars", vars);
++        c.put("nodes", nodes);
++        c.put("customer", customer);
++        c.put("business", business);
++        return c;
++    }
++
++    private void reset() { replies.clear(); trace.clear(); steps = 0; }
++
++    private static State withStatus(State s, Status status) {
++        return new State(status, s.waitingNode(), s.token(), s.attempts(), s.input(), s.vars(), s.nodes(), s.turns(), s.prompt(), s.items());
++    }
++
++    @SuppressWarnings("unchecked")
++    static List<Map<String, Object>> options(Object o) {
++        List<Map<String, Object>> out = new ArrayList<>();
++        if (o instanceof List<?> l) for (Object x : l) if (x instanceof Map<?, ?> m) out.add((Map<String, Object>) m);
++        return out;
++    }
++
++    static String str(Object o) { return o == null ? "" : String.valueOf(o); }
++    static String blankToNull(String s) { return s == null || s.isBlank() ? null : s.trim(); }
++    static Boolean bool(Object o) { return o instanceof Boolean b ? b : o != null && "true".equalsIgnoreCase(String.valueOf(o)); }
++    static String cut(String s) { return s == null ? "" : s.length() <= MAX_TEXT ? s : s.substring(0, MAX_TEXT); }
++    static int clamp(Integer v, int lo, int hi) { return v == null ? hi : Math.max(lo, Math.min(hi, v)); }
++
++    static Integer intOf(Object v, Integer dflt) {
++        if (v instanceof Number n) return n.intValue();
++        if (v != null && String.valueOf(v).trim().matches("-?\\d{1,6}")) return Integer.valueOf(String.valueOf(v).trim());
++        return dflt;
++    }
++
++    /** CharSequence with a read budget: stops catastrophic-backtracking regexes from authors (ReDoS). */
++    private static final class BoundedChars implements CharSequence {
++        private final String s; private final int[] budget;
++        BoundedChars(String s, int budget) { this(s, new int[]{budget}); }
++        private BoundedChars(String s, int[] budget) { this.s = s; this.budget = budget; }
++        @Override public int length() { return s.length(); }
++        @Override public char charAt(int i) { if (--budget[0] < 0) throw new IllegalStateException("pattern too expensive"); return s.charAt(i); }
++        @Override public CharSequence subSequence(int a, int b) { return new BoundedChars(s.substring(a, b), budget); }
++        @Override public String toString() { return s; }
++    }
++}
+diff --git a/src/main/java/com/exiwave/connect/conversation/ConversationSimulator.java b/src/main/java/com/exiwave/connect/conversation/ConversationSimulator.java
+new file mode 100644
+index 0000000..7890559
+--- /dev/null
++++ b/src/main/java/com/exiwave/connect/conversation/ConversationSimulator.java
+@@ -0,0 +1,206 @@
++package com.exiwave.connect.conversation;
++
++import com.exiwave.common.error.ApiException;
++import com.exiwave.common.security.AuthenticatedUser;
++import com.exiwave.connect.access.ConnectAccess;
++import com.exiwave.connect.access.OrgContext;
++import com.exiwave.connect.access.Permission;
++import com.exiwave.connect.catalog.CatalogService;
++import com.exiwave.connect.domain.BusinessAccount;
++import com.exiwave.connect.domain.ConnectRepositories;
++import com.exiwave.connect.domain.Workflow;
++import com.exiwave.connect.engine.NodeHandlers;
++import com.exiwave.connect.engine.NodeHandlers.NodeResult;
++import com.exiwave.connect.workflow.*;
++import com.exiwave.connect.workflow.WorkflowDefinition.Node;
++import jakarta.validation.Valid;
++import jakarta.validation.constraints.NotNull;
++import jakarta.validation.constraints.Size;
++import org.springframework.stereotype.Service;
++import org.springframework.transaction.annotation.Transactional;
++
++import java.security.SecureRandom;
++import java.util.*;
++
++/**
++ * Console chat simulator: replays a scripted conversation against a workflow's DRAFT with the real
++ * {@link ConversationEngine}. Read-only — nothing is sent, no connector is called, no task is created; the org's
++ * published catalog is read so product lists look real.
++ */
++@Service
++public class ConversationSimulator {
++    /** {@code label} is display-only (what the tapped option said); the engine acts on {@code choice}. */
++    public record SimMessage(@Size(max = 1000) String text, @Size(max = 64) String choice, @Size(max = 64) String token, @Size(max = 120) String label) {}
++    public record SimulateRequest(@NotNull @Size(min = 1, max = 40) List<@Valid SimMessage> messages) {}
++    public record Line(String from, Map<String, Object> body, String note) {}
++    public record SimulateResult(List<Line> transcript, List<ConversationEngine.Trace> trace, String status, String waitingNode,
++                                 Map<String, Object> vars, WorkflowValidator.Result validation) {}
++
++    private static final SecureRandom RANDOM = new SecureRandom();
++
++    private final ConnectAccess access;
++    private final WorkflowService workflows;
++    private final CatalogService catalog;
++    private final ConnectRepositories.BusinessAccounts businesses;
++
++    public ConversationSimulator(ConnectAccess access, WorkflowService workflows, CatalogService catalog, ConnectRepositories.BusinessAccounts businesses) {
++        this.access = access;
++        this.workflows = workflows;
++        this.catalog = catalog;
++        this.businesses = businesses;
++    }
++
++    @Transactional(readOnly = true)
++    public SimulateResult simulate(AuthenticatedUser me, UUID orgId, UUID workflowId, SimulateRequest req) {
++        OrgContext ctx = access.require(me, orgId, Permission.WORKFLOW_VIEW);
++        Workflow w = workflows.load(ctx, workflowId);
++        WorkflowDefinition def = WorkflowService.definition(w.getDraftDefinition());
++        WorkflowValidator.Result validation = workflows.validate(ctx.orgId(), def);
++        Node trigger = def.trigger();
++        NodeType tt = trigger == null ? null : NodeType.parse(trigger.type()).orElse(null);
++        if (tt == null || !tt.isConversationTrigger()) throw ApiException.badRequest("Only conversation workflows (Greeting, Keyword, Any Message or Catalog Selection trigger) can be simulated as a chat.");
++
++        Map<String, Object> business = new LinkedHashMap<>();
++        Object bid = trigger.cfg().get("businessAccountId");
++        BusinessAccount b = null;
++        try { b = bid == null ? null : businesses.findByIdAndOrgId(UUID.fromString(String.valueOf(bid)), ctx.orgId()).orElse(null); } catch (IllegalArgumentException ignored) { }
++        business.put("name", b == null ? ctx.org().getName() : b.getDisplayName());
++        if (b != null) business.put("handle", b.getHandle());
++        Map<String, Object> customer = Map.of("userId", "simulated-customer", "name", "Test customer");
++
++        ConversationEngine engine = new ConversationEngine(def, effects(ctx.orgId()), customer, business);
++        List<Line> transcript = new ArrayList<>();
++        List<ConversationEngine.Trace> trace = new ArrayList<>();
++        ConversationEngine.State state = null;
++
++        for (SimMessage m : req.messages()) {
++            Map<String, Object> said = new LinkedHashMap<>();
++            if (m.text() != null) said.put("text", m.text());
++            if (m.choice() != null) { said.put("choice", m.choice()); if (m.label() != null) said.put("label", m.label()); }
++            transcript.add(new Line("customer", said, null));
++            ConversationEngine.Turn turn;
++            if (state == null || state.status() != ConversationEngine.Status.WAITING) {
++                if (state != null && state.status() == ConversationEngine.Status.RESTART) {
++                    transcript.add(new Line("system", null, "Main menu: in the live chat this opens the business's main-menu workflow. The simulator restarts this workflow."));
++                }
++                Map<String, Object> input = triggerInput(tt, trigger, m, ctx.orgId(), customer);
++                if (input == null) {
++                    transcript.add(new Line("system", null, describeMiss(tt, m)));
++                    continue;
++                }
++                turn = engine.start(input);
++            } else {
++                // The simulator UI taps the latest options, so a choice without a token means "the current menu".
++                ConversationEngine.Inbound in = m.choice() != null
++                        ? ConversationEngine.Inbound.choice(m.choice(), m.token() == null ? state.token() : m.token())
++                        : ConversationEngine.Inbound.text(m.text());
++                turn = engine.resume(state, in);
++                if (turn.state() != null && turn.state().status() == ConversationEngine.Status.RESTART) {
++                    state = turn.state();
++                    transcript.add(new Line("system", null, "Main menu tapped."));
++                    turn = engine.start(Map.of("text", "menu", "customer", customer));
++                }
++            }
++            for (Map<String, Object> r : turn.replies()) transcript.add(new Line("business", r, null));
++            trace.addAll(turn.trace());
++            state = turn.state();
++            if (state != null && state.status() != ConversationEngine.Status.WAITING)
++                transcript.add(new Line("system", null, switch (state.status()) {
++                    case HANDOFF -> "Handed to your team (in the live chat a support task is opened).";
++                    case FAILED -> "The flow stopped with an error.";
++                    default -> "Conversation ended. The next message starts again.";
++                }));
++        }
++        return new SimulateResult(transcript, trace, state == null ? "NOT_STARTED" : state.status().name(), state == null ? null : state.waitingNode(),
++                state == null ? Map.of() : state.vars(), validation);
++    }
++
++    private Map<String, Object> triggerInput(NodeType tt, Node trigger, SimMessage m, UUID orgId, Map<String, Object> customer) {
++        Map<String, Object> c = trigger.cfg();
++        Map<String, Object> in = new LinkedHashMap<>();
++        in.put("customer", customer);
++        switch (tt) {
++            case TRIGGER_GREETING -> {
++                if (m.text() == null) return null;
++                boolean entry = Boolean.TRUE.equals(c.get("entry")) || "true".equals(String.valueOf(c.get("entry")));
++                if (!TriggerMatcher.isGreeting(m.text(), strings(c.get("greetings"))) && !(entry && TriggerMatcher.isMenuCommand(m.text()))) return null;
++                in.put("text", m.text());
++            }
++            case TRIGGER_KEYWORD -> {
++                String k = m.text() == null ? null : TriggerMatcher.keyword(m.text(), strings(c.get("keywords")), c.get("match") == null ? null : String.valueOf(c.get("match")));
++                if (k == null) return null;
++                in.put("text", m.text());
++                in.put("keyword", k);
++            }
++            case TRIGGER_MESSAGE -> {
++                if (m.text() == null) return null;
++                in.put("text", m.text());
++            }
++            case TRIGGER_MENU_SELECTION -> {
++                Map<String, Object> item = m.choice() == null ? null : catalog.publishedItem(orgId, m.choice());
++                if (item == null) {
++                    List<Map<String, Object>> any = catalog.published(orgId, null, "ANY", 1);
++                    item = any.isEmpty() ? Map.of("id", "sample", "name", "Sample item") : any.get(0);
++                }
++                in.put("item", item);
++            }
++            default -> { return null; }
++        }
++        return in;
++    }
++
++    private static String describeMiss(NodeType tt, SimMessage m) {
++        String said = m.text() == null ? "That tap" : "“" + m.text() + "”";
++        return switch (tt) {
++            case TRIGGER_GREETING -> said + " would not start this workflow: the whole message must be a greeting (e.g. Hi, Hello).";
++            case TRIGGER_KEYWORD -> said + " would not start this workflow: it contains none of the keywords.";
++            default -> said + " would not start this workflow.";
++        };
++    }
++
++    private ConversationEngine.Effects effects(UUID orgId) {
++        return new ConversationEngine.Effects() {
++            @Override public NodeResult run(Node node, NodeType type, Map<String, Object> ctx, Map<String, Object> vars) {
++                Map<String, Object> c = node.cfg();
++                return switch (type) {
++                    case CONDITION -> {
++                        boolean r = Conditions.evaluate(list(c.get("conditions")), String.valueOf(c.getOrDefault("match", "ALL")), ctx);
++                        yield new NodeResult(r ? "true" : "false", Map.of("result", r));
++                    }
++                    case VALIDATE -> {
++                        List<String> errors = Conditions.validate(list(c.get("rules")), ctx);
++                        yield new NodeResult(errors.isEmpty() ? "valid" : "invalid", Map.of("valid", errors.isEmpty(), "errors", errors));
++                    }
++                    case TRANSFORM -> {
++                        Map<String, Object> set = new LinkedHashMap<>();
++                        if (c.get("set") instanceof Map<?, ?> m) m.forEach((k, v) -> { Object val = Templates.resolve(v, ctx); set.put(String.valueOf(k), val); vars.put(String.valueOf(k), val); });
++                        yield new NodeResult("out", set);
++                    }
++                    case SWITCH -> NodeHandlers.switchCase(c, ctx);
++                    default -> new NodeResult("out", Map.of("simulated", true, "note", type.label() + " is not run in the simulator."));
++                };
++            }
++            @Override public List<Map<String, Object>> catalog(String category, String type, int limit) { return catalog.published(orgId, category, type, limit); }
++            @Override public Map<String, Object> catalogItem(String id) { return catalog.publishedItem(orgId, id); }
++            @Override public Map<String, Object> handoff(Node node, String title, String priority, Map<String, Object> ctx) { return Map.of("taskId", "simulated", "title", title, "priority", priority); }
++            @Override public String token() { byte[] b = new byte[9]; RANDOM.nextBytes(b); return "t_" + HexFormat.of().formatHex(b); }
++        };
++    }
++
++    @SuppressWarnings("unchecked")
++    private static List<Map<String, Object>> list(Object o) {
++        List<Map<String, Object>> out = new ArrayList<>();
++        if (o instanceof List<?> l) for (Object x : l) if (x instanceof Map<?, ?> m) out.add((Map<String, Object>) m);
++        return out;
++    }
++
++    private static List<String> strings(Object o) {
++        List<String> out = new ArrayList<>();
++        if (o instanceof List<?> l) {
++            for (Object x : l) if (x != null) out.add(String.valueOf(x));
++        } else if (o instanceof String s) {
++            for (String p : s.split(",")) if (!p.isBlank()) out.add(p.trim());
++        }
++        return out;
++    }
++}
+diff --git a/src/main/java/com/exiwave/connect/conversation/TriggerMatcher.java b/src/main/java/com/exiwave/connect/conversation/TriggerMatcher.java
+new file mode 100644
+index 0000000..936497f
+--- /dev/null
++++ b/src/main/java/com/exiwave/connect/conversation/TriggerMatcher.java
+@@ -0,0 +1,72 @@
++package com.exiwave.connect.conversation;
++
++import java.text.Normalizer;
++import java.util.*;
++
++/**
++ * Decides whether a customer's chat message starts a conversation workflow. Pure and deterministic.
++ * <ul>
++ *   <li>Greeting: the WHOLE message is a greeting phrase, optionally followed by one filler word ("hi there",
++ *       "hello team"). "Hi, where is my order 123?" is not a greeting — it is a request.</li>
++ *   <li>Keyword: EXACT (whole message), WHOLE_WORD (keyword appears as whole words) or STARTS_WITH.</li>
++ * </ul>
++ * Matching ignores case, accents, punctuation, emoji and repeated spaces.
++ */
++public final class TriggerMatcher {
++    public static final List<String> DEFAULT_GREETINGS = List.of("hi", "hello", "hey", "hii", "hai", "hlo", "helo", "namaste", "namaskar", "vanakkam", "start",
++            "good morning", "good afternoon", "good evening");
++    /** Reserved commands that always reopen the business's main menu. */
++    public static final Set<String> MENU_COMMANDS = Set.of("menu", "main menu", "0", "home");
++    private static final Set<String> FILLERS = Set.of("there", "team", "sir", "madam", "mam", "maam", "ji", "everyone", "all", "friend", "friends", "again", "bro");
++
++    private TriggerMatcher() {}
++
++    /** lower-case, accents removed, anything but letters/digits → space, spaces collapsed. Keeps Indic scripts. */
++    public static String normalize(String s) {
++        if (s == null) return "";
++        String n = Normalizer.normalize(s, Normalizer.Form.NFKD).replaceAll("(?<=\\p{IsLatin})\\p{M}+", "");
++        StringBuilder sb = new StringBuilder(n.length());
++        n.toLowerCase(Locale.ROOT).codePoints().forEach(cp -> sb.appendCodePoint(Character.isLetterOrDigit(cp) || Character.getType(cp) == Character.NON_SPACING_MARK
++                || Character.getType(cp) == Character.COMBINING_SPACING_MARK ? cp : ' '));
++        return sb.toString().trim().replaceAll("\\s+", " ");
++    }
++
++    public static boolean isMenuCommand(String text) { return MENU_COMMANDS.contains(normalize(text)); }
++
++    public static boolean isGreeting(String text, List<String> configured) {
++        String msg = normalize(text);
++        if (msg.isEmpty() || msg.length() > 60) return false;
++        List<String> phrases = configured == null || configured.isEmpty() ? DEFAULT_GREETINGS : configured;
++        for (String p : phrases) {
++            String g = normalize(p);
++            if (g.isEmpty()) continue;
++            if (msg.equals(g) || squash(msg).equals(g)) return true;
++            if (msg.startsWith(g + " ")) {
++                String rest = msg.substring(g.length() + 1);
++                if (!rest.contains(" ") && FILLERS.contains(rest)) return true;
++            }
++        }
++        return false;
++    }
++
++    /** The configured keyword that matched, or null. */
++    public static String keyword(String text, List<String> keywords, String mode) {
++        String msg = normalize(text);
++        if (msg.isEmpty() || keywords == null) return null;
++        String m = mode == null ? "WHOLE_WORD" : mode;
++        for (String k : keywords) {
++            String kw = normalize(k);
++            if (kw.isEmpty()) continue;
++            boolean hit = switch (m) {
++                case "EXACT" -> msg.equals(kw);
++                case "STARTS_WITH" -> msg.equals(kw) || msg.startsWith(kw + " ");
++                default -> (" " + msg + " ").contains(" " + kw + " ");
++            };
++            if (hit) return k;
++        }
++        return null;
++    }
++
++    /** "hiiii" → "hii", "helloooo" → "hello": repeated trailing letters are a common greeting style. */
++    private static String squash(String s) { return s.replaceAll("(.)\\1{2,}$", "$1$1").replaceAll("(o)\\1+$", "$1"); }
++}
+diff --git a/src/main/java/com/exiwave/connect/engine/ExecutionService.java b/src/main/java/com/exiwave/connect/engine/ExecutionService.java
+index 721564f..fb78e2a 100644
+--- a/src/main/java/com/exiwave/connect/engine/ExecutionService.java
++++ b/src/main/java/com/exiwave/connect/engine/ExecutionService.java
+@@ -74,6 +74,7 @@ public class ExecutionService {
+     public ExecutionView run(AuthenticatedUser me, UUID orgId, UUID workflowId, RunRequest req) {
+         OrgContext ctx = access.require(me, orgId, Permission.WORKFLOW_RUN);
+         Workflow w = workflowService.load(ctx, workflowId);
++        requireBatch(WorkflowService.definition(w.getDraftDefinition()));
+         WorkflowExecution e = startInternal(w, "TRIGGER_MANUAL", req == null || req.input() == null ? Map.of() : req.input(),
+                 req == null ? null : req.idempotencyKey(), me.userId());
+         audit.recordOrg(orgId, me.userId(), me.deviceId(), "WORKFLOW_RUN", "execution", e.getId().toString(), "SUCCESS", null);
+@@ -86,6 +87,7 @@ public class ExecutionService {
+         OrgContext ctx = access.require(me, orgId, Permission.WORKFLOW_EDIT);
+         Workflow w = workflowService.load(ctx, workflowId);
+         WorkflowDefinition def = WorkflowService.definition(w.getDraftDefinition());
++        requireBatch(def);
+         WorkflowValidator.Result v = workflowService.validate(ctx.orgId(), def);
+         if (!v.valid()) throw new ApiException(ErrorCode.VALIDATION_FAILED, "Fix the workflow's errors before testing it.");
+         Map<String, Object> input = req != null && req.input() != null ? req.input() : sampleInput(def);
+@@ -98,6 +100,13 @@ public class ExecutionService {
+         return view(e, w.getName(), directory.ref(me.userId()));
+     }
+ 
++    /** Chat workflows run turn by turn in a business conversation; Run/Test would start them without a chat. */
++    private static void requireBatch(WorkflowDefinition def) {
++        var t = def.trigger() == null ? null : com.exiwave.connect.workflow.NodeType.parse(def.trigger().type()).orElse(null);
++        if (t != null && t.isConversationTrigger())
++            throw ApiException.badRequest("This is a chat workflow: try it with Simulate chat, or message the business account in ExiWave.");
++    }
++
+     /**
+      * Core start used by every trigger. The workflow must be runnable (a published version, not disabled or archived)
+      * and the organization ACTIVE. Duplicate idempotency keys return the existing execution.
+diff --git a/src/main/java/com/exiwave/connect/engine/NodeHandlers.java b/src/main/java/com/exiwave/connect/engine/NodeHandlers.java
+index ff3a6f6..4f4c542 100644
+--- a/src/main/java/com/exiwave/connect/engine/NodeHandlers.java
++++ b/src/main/java/com/exiwave/connect/engine/NodeHandlers.java
+@@ -83,6 +83,11 @@ public class NodeHandlers {
+             case UPDATE_RECORD -> updateRecord(node, ctx, vars);
+             case CREATE_REVIEW_TASK -> task(node, ctx, vars, TaskKind.REVIEW);
+             case CREATE_SUPPORT_TICKET -> task(node, ctx, vars, TaskKind.SUPPORT_TICKET);
++            case TRIGGER_GREETING, TRIGGER_KEYWORD, TRIGGER_MESSAGE, TRIGGER_MENU_SELECTION -> new NodeResult("out", vars.get("input"));
++            case SWITCH -> switchCase(c, vars);
++            // Chat steps only run inside a business conversation (ConversationEngine), never in the batch engine.
++            case SEND_TEXT, SERVICE_MENU, BUTTON_MENU, PRODUCT_LIST, PRODUCT_DETAILS, USER_INPUT, CONFIRMATION, HANDOFF, END_CONVERSATION, FALLBACK ->
++                    throw new NodeFailure("CONVERSATION_ONLY", "\"" + type.label() + "\" runs only in a business chat (use a conversation trigger).", false);
+         };
+     }
+ 
+@@ -165,6 +170,18 @@ public class NodeHandlers {
+         return sent(n);
+     }
+ 
++    /** SWITCH: first case whose value equals (case-insensitive, trimmed) the resolved value; otherwise 'default'. */
++    public static NodeResult switchCase(Map<String, Object> c, Map<String, Object> vars) {
++        String value = Templates.str(c.get("value"), vars);
++        String v = value == null ? "" : value.trim();
++        for (Map<String, Object> opt : list(c.get("cases"))) {
++            Object match = opt.get("label");
++            String m = match == null ? "" : String.valueOf(Templates.resolve(match, vars)).trim();
++            if (!m.isEmpty() && m.equalsIgnoreCase(v)) return new NodeResult(String.valueOf(opt.get("id")), Map.of("value", v, "matched", String.valueOf(opt.get("id"))));
++        }
++        return new NodeResult("default", Map.of("value", v, "matched", "default"));
++    }
++
+     private static NodeResult sent(ConnectNotification n) {
+         Map<String, Object> out = new LinkedHashMap<>();
+         out.put("notificationId", n.getId().toString());
+diff --git a/src/main/java/com/exiwave/connect/web/BusinessController.java b/src/main/java/com/exiwave/connect/web/BusinessController.java
+index 0bdc72a..dbf4874 100644
+--- a/src/main/java/com/exiwave/connect/web/BusinessController.java
++++ b/src/main/java/com/exiwave/connect/web/BusinessController.java
+@@ -5,6 +5,7 @@ import com.exiwave.common.api.PageResponse;
+ import com.exiwave.common.security.AuthenticatedUser;
+ import com.exiwave.connect.business.BusinessAccountService;
+ import com.exiwave.connect.catalog.CatalogService;
++import com.exiwave.connect.conversation.ConversationSimulator;
+ import com.exiwave.connect.domain.ConnectEnums.CatalogItemType;
+ import com.exiwave.connect.domain.ConnectEnums.CatalogStatus;
+ import com.exiwave.connect.web.ConnectDtos.*;
+@@ -25,10 +26,19 @@ import java.util.UUID;
+ public class BusinessController {
+     private final BusinessAccountService businesses;
+     private final CatalogService catalog;
++    private final ConversationSimulator simulator;
+ 
+-    public BusinessController(BusinessAccountService businesses, CatalogService catalog) {
++    public BusinessController(BusinessAccountService businesses, CatalogService catalog, ConversationSimulator simulator) {
+         this.businesses = businesses;
+         this.catalog = catalog;
++        this.simulator = simulator;
++    }
++
++    // ---- conversation simulator (Milestone 2): replays a scripted chat against the workflow draft; read-only
++    @PostMapping("/api/v1/connect/orgs/{orgId}/workflows/{id}/simulate")
++    public ApiResponse<ConversationSimulator.SimulateResult> simulate(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID id,
++                                                                      @Valid @RequestBody ConversationSimulator.SimulateRequest req) {
++        return ApiResponse.ok(simulator.simulate(me, orgId, id, req));
+     }
+ 
+     // ---- organization: business accounts
+diff --git a/src/main/java/com/exiwave/connect/web/ConnectController.java b/src/main/java/com/exiwave/connect/web/ConnectController.java
+index a79766e..9f2ad50 100644
+--- a/src/main/java/com/exiwave/connect/web/ConnectController.java
++++ b/src/main/java/com/exiwave/connect/web/ConnectController.java
+@@ -73,7 +73,7 @@ public class ConnectController {
+         for (NodeType t : NodeType.values()) {
+             Map<String, Object> m = new LinkedHashMap<>();
+             m.put("type", t.name()); m.put("kind", t.kind()); m.put("label", t.label()); m.put("description", t.description());
+-            m.put("ports", t.ports()); m.put("fields", t.fields()); m.put("output", t.output()); m.put("failure", t.failure()); m.put("sideEffect", t.sideEffect());
++            m.put("ports", t.ports()); m.put("portField", t.portField()); m.put("waitsForInput", t.waitsForInput()); m.put("fields", t.fields()); m.put("output", t.output()); m.put("failure", t.failure()); m.put("sideEffect", t.sideEffect());
+             out.add(m);
+         }
+         return ApiResponse.ok(out);
+diff --git a/src/main/java/com/exiwave/connect/workflow/NodeType.java b/src/main/java/com/exiwave/connect/workflow/NodeType.java
+index ed18337..cc783a6 100644
+--- a/src/main/java/com/exiwave/connect/workflow/NodeType.java
++++ b/src/main/java/com/exiwave/connect/workflow/NodeType.java
+@@ -21,6 +21,54 @@ public enum NodeType {
+     TRIGGER_FORM(Kind.TRIGGER, "Form Submission", "Runs when a citizen submits the linked service's form.", List.of(),
+             List.of(F.service("serviceId", "Service", true)), "The submitted form fields; {{request.*}} holds the application record.", "Never fails."),
+ 
++    // ---- conversation triggers: a customer messages one of the organization's business accounts in ExiWave
++    TRIGGER_GREETING(Kind.TRIGGER, "Greeting Received", "Starts when a customer greets your business account (the whole message is a greeting, e.g. \"Hi\" or \"Hello there\").", List.of(),
++            List.of(F.business("businessAccountId", "Business account", true),
++                    F.list("greetings", "Greeting words", false, "Default: hi, hello, hey, hii, hai, namaste, vanakkam, start. Case and spacing are ignored."),
++                    F.bool("entry", "Main menu of this business", false, "Also runs for 'menu' / '0' and when a customer taps Main menu.")),
++            "{ text, customer: { userId, name } }.", "Never fails."),
++    TRIGGER_KEYWORD(Kind.TRIGGER, "Keyword Match", "Starts when a customer's message matches one of your keywords (e.g. \"track\", \"offers\").", List.of(),
++            List.of(F.business("businessAccountId", "Business account", true), F.list("keywords", "Keywords", true, "Up to 20 words or phrases."),
++                    F.select("match", "Match", false, List.of("WHOLE_WORD", "EXACT", "STARTS_WITH"))),
++            "{ text, keyword, customer }.", "Never fails."),
++    TRIGGER_MESSAGE(Kind.TRIGGER, "Any Message", "Catch-all: runs for customer messages no other conversation trigger matched — your fallback flow.", List.of(),
++            List.of(F.business("businessAccountId", "Business account", true)), "{ text, customer }.", "Never fails."),
++    TRIGGER_MENU_SELECTION(Kind.TRIGGER, "Catalog Selection", "Starts when a customer picks a catalog item whose action is \"Start a workflow\" pointing to this workflow.", List.of(),
++            List.of(F.business("businessAccountId", "Business account", true)), "{ item: { id, name, externalId, … }, customer }.", "Never fails."),
++
++    // ---- conversation steps: messages in the business chat (they need a conversation trigger)
++    SEND_TEXT(Kind.CONVERSATION, "Text Message", "Sends a message to the customer: a welcome, information or a summary. Supports {{placeholders}}.", List.of("out"),
++            List.of(F.area("text", "Message", true)), "{ text }.", "Never fails; an empty message after placeholders is skipped."),
++    SERVICE_MENU(Kind.CONVERSATION, "Service Menu", "Shows a list of up to 10 options and waits for the customer's choice. Each option is a branch; 'Other' is taken after 2 unrecognised replies.", List.of("other"),
++            List.of(F.area("title", "Menu text", true), F.options("options", "Options", true, 10, "Each option becomes a branch. The customer can tap it, type its number or its name.")),
++            "{ choice: { id, label } }.", "Waits for the customer; an expired menu is shown again."),
++    BUTTON_MENU(Kind.CONVERSATION, "Buttons", "A message with up to 3 quick-reply buttons; waits for a tap. Each button is a branch.", List.of("other"),
++            List.of(F.area("text", "Message", true), F.options("buttons", "Buttons", true, 3, "Short labels (max 24 characters).")),
++            "{ choice: { id, label } }.", "Waits for the customer."),
++    PRODUCT_LIST(Kind.CONVERSATION, "Product List", "Shows up to 10 published catalog items as cards and waits for the customer to pick one; the pick is {{vars.selectedItem}}.", List.of("selected", "other"),
++            List.of(F.text("title", "Heading", false), F.text("category", "Catalog category", false, "Only items in this category (leave empty for all)."),
++                    F.select("itemType", "Item type", false, List.of("PRODUCT", "SERVICE", "ANY")), F.number("limit", "Show at most", false, "1 – 10, default 10")),
++            "{ items, selected }.", "Shows a short note and takes 'other' when no published items match."),
++    PRODUCT_DETAILS(Kind.CONVERSATION, "Product Details", "Shows one catalog item as a card with price, availability and its link button (e.g. checkout).", List.of("out"),
++            List.of(F.text("itemId", "Item", false, "Default {{vars.selectedItem.id}}"), F.bool("showLink", "Show the item's link button", false, null)),
++            "{ item }.", "Shows 'This item is no longer available' when the item is missing or hidden."),
++    USER_INPUT(Kind.CONVERSATION, "Ask a Question", "Asks for one value (name, order number, date…), waits, checks it and stores it in {{vars.<variable>}}.", List.of("out", "invalid"),
++            List.of(F.area("prompt", "Question", true), F.text("variable", "Save answer as", true, "Variable name, e.g. orderNumber"),
++                    F.select("inputType", "Answer type", false, List.of("TEXT", "NUMBER", "EMAIL", "PHONE", "DATE")),
++                    F.text("pattern", "Must match (regex, optional)", false), F.number("attempts", "Attempts", false, "1 – 3, default 2")),
++            "{ value }.", "Takes 'invalid' after the allowed attempts."),
++    CONFIRMATION(Kind.CONVERSATION, "Confirmation", "Asks a yes/no question with buttons and waits. A chat reply is never treated as authorization for payments or account changes.", List.of("yes", "no", "other"),
++            List.of(F.area("text", "Question", true)), "{ confirmed }.", "Takes 'other' after 2 unrecognised replies."),
++    HANDOFF(Kind.CONVERSATION, "Human Handoff", "Tells the customer a person will reply and opens a support task for your team; the bot stops answering this chat until the task is resolved.", List.of("out"),
++            List.of(F.area("message", "Message to the customer", false), F.text("title", "Task title", false),
++                    F.select("priority", "Priority", false, List.of("LOW", "NORMAL", "HIGH"))),
++            "{ taskId }.", "Idempotent per conversation step."),
++    END_CONVERSATION(Kind.CONVERSATION, "End Conversation", "Sends an optional goodbye and closes the conversation. Saying Hi (or tapping Main menu) starts again.", List.of(),
++            List.of(F.area("text", "Goodbye message", false), F.bool("offerMenu", "Offer a Main menu button", false, null)),
++            "—", "Never fails."),
++    FALLBACK(Kind.CONVERSATION, "Fallback Reply", "Says the request was not understood and offers the main menu (and a person, if a handoff flow exists). Ends this flow.", List.of(),
++            List.of(F.area("text", "Message", false)), "—", "Never fails."),
++
+     // ---- actions
+     SEND_EMAIL(Kind.ACTION, "Send Email", "Sends an email through an SMTP / email connector.", List.of("out", "error"),
+             List.of(F.connector("connectorId", "Email connector", false, "SMTP_EMAIL,SANDBOX"), F.text("to", "To", true), F.text("subject", "Subject", true), F.area("body", "Body", true)),
+@@ -52,9 +100,12 @@ public enum NodeType {
+     VALIDATE(Kind.LOGIC, "Validate Data", "Checks required fields and patterns; routes to valid / invalid.", List.of("valid", "invalid"),
+             List.of(F.rules("rules", "Rules")), "{ valid, errors[] }.", "Never throws; invalid data takes the invalid branch."),
+     TRANSFORM(Kind.LOGIC, "Transform / Enrich", "Sets variables ({{vars.name}}) from templates.", List.of("out"),
+-            List.of(F.keyValue("set", "Set variables")), "The variables that were set.", "Never throws; unresolved placeholders become empty.");
++            List.of(F.keyValue("set", "Set variables")), "The variables that were set.", "Never throws; unresolved placeholders become empty."),
++    SWITCH(Kind.LOGIC, "Switch", "Routes on a value: the first case whose text equals the value (case-insensitive) is taken, otherwise 'default'.", List.of("default"),
++            List.of(F.text("value", "Value", true, "e.g. {{vars.selectedItem.category}}"), F.options("cases", "Cases", true, 10, "Branch id + the value it matches.")),
++            "{ value, matched }.", "Never throws.");
+ 
+-    public enum Kind { TRIGGER, ACTION, LOGIC }
++    public enum Kind { TRIGGER, ACTION, LOGIC, CONVERSATION }
+ 
+     private final Kind kind;
+     private final String label;
+@@ -63,12 +114,15 @@ public enum NodeType {
+     private final List<F> fields;
+     private final String output;
+     private final String failure;
++    /** OPTIONS field whose option ids are additional output ports (menus, buttons, switch cases); null = static ports only. */
++    private final String portField;
+ 
+     NodeType(Kind kind, String label, String description, List<String> ports, List<F> fields, String output, String failure) {
+         this.kind = kind;
+         this.label = label;
+         this.description = description;
+         this.ports = kind == Kind.TRIGGER ? List.of("out") : ports;
++        this.portField = fields.stream().filter(f -> "OPTIONS".equals(f.kind())).map(F::name).findFirst().orElse(null);
+         this.fields = fields;
+         this.output = output;
+         this.failure = failure;
+@@ -82,10 +136,25 @@ public enum NodeType {
+     public String output() { return output; }
+     public String failure() { return failure; }
+     public boolean isTrigger() { return kind == Kind.TRIGGER; }
++    public String portField() { return portField; }
++    /** A conversation trigger: the workflow runs inside a business chat. */
++    public boolean isConversationTrigger() { return this == TRIGGER_GREETING || this == TRIGGER_KEYWORD || this == TRIGGER_MESSAGE || this == TRIGGER_MENU_SELECTION; }
++    /** Steps that wait for the customer's reply. */
++    public boolean waitsForInput() { return this == SERVICE_MENU || this == BUTTON_MENU || this == PRODUCT_LIST || this == USER_INPUT || this == CONFIRMATION; }
++
++    /** Output ports of a concrete node: option ids (menus, buttons, switch cases) followed by the static ports. */
++    public List<String> portsFor(java.util.Map<String, Object> config) {
++        if (portField == null) return ports;
++        List<String> out = new java.util.ArrayList<>();
++        Object opts = config == null ? null : config.get(portField);
++        if (opts instanceof List<?> l) for (Object o : l) if (o instanceof java.util.Map<?, ?> m && m.get("id") != null) out.add(String.valueOf(m.get("id")));
++        out.addAll(ports);
++        return out;
++    }
+     /** Nodes with external side effects: simulated in test runs, never re-sent on node retry. */
+     public boolean sideEffect() {
+         return this == SEND_EMAIL || this == SEND_SMS || this == SEND_NOTIFICATION || this == CALL_API || this == UPDATE_RECORD
+-                || this == CREATE_REVIEW_TASK || this == CREATE_SUPPORT_TICKET;
++                || this == CREATE_REVIEW_TASK || this == CREATE_SUPPORT_TICKET || this == HANDOFF;
+     }
+ 
+     public static Optional<NodeType> parse(String s) {
+@@ -110,5 +179,10 @@ public enum NodeType {
+         static F keyValue(String n, String l) { return new F(n, l, "KEYVALUE", false, null, null); }
+         static F conditions(String n, String l) { return new F(n, l, "CONDITIONS", true, List.of("EQ", "NEQ", "GT", "GTE", "LT", "LTE", "CONTAINS", "EXISTS", "NOT_EXISTS"), null); }
+         static F rules(String n, String l) { return new F(n, l, "RULES", true, null, null); }
++        static F business(String n, String l, boolean r) { return new F(n, l, "BUSINESS", r, null, null); }
++        static F list(String n, String l, boolean r, String help) { return new F(n, l, "LIST", r, null, help); }
++        static F bool(String n, String l, boolean r, String help) { return new F(n, l, "BOOL", r, null, help); }
++        /** Options with ids (become ports); options list carries the maximum count. */
++        static F options(String n, String l, boolean r, int max, String help) { return new F(n, l, "OPTIONS", r, List.of(String.valueOf(max)), help); }
+     }
+ }
+diff --git a/src/main/java/com/exiwave/connect/workflow/WorkflowService.java b/src/main/java/com/exiwave/connect/workflow/WorkflowService.java
+index df96980..ceb7780 100644
+--- a/src/main/java/com/exiwave/connect/workflow/WorkflowService.java
++++ b/src/main/java/com/exiwave/connect/workflow/WorkflowService.java
+@@ -43,6 +43,7 @@ public class WorkflowService {
+     private final ConnectRepositories.Connectors connectors;
+     private final ConnectRepositories.Services services;
+     private final ConnectRepositories.Organizations orgs;
++    private final ConnectRepositories.BusinessAccounts businessAccounts;
+     private final ConnectAccess access;
+     private final UserDirectory directory;
+     private final SecretCipher cipher;
+@@ -52,7 +53,9 @@ public class WorkflowService {
+ 
+     public WorkflowService(ConnectRepositories.Workflows workflows, ConnectRepositories.Versions versions, ConnectRepositories.Executions executions,
+                            ConnectRepositories.Connectors connectors, ConnectRepositories.Services services, ConnectRepositories.Organizations orgs,
++                           ConnectRepositories.BusinessAccounts businessAccounts,
+                            ConnectAccess access, UserDirectory directory, SecretCipher cipher, ConnectProperties props, AuditService audit, Clock clock) {
++        this.businessAccounts = businessAccounts;
+         this.workflows = workflows;
+         this.versions = versions;
+         this.executions = executions;
+@@ -264,7 +267,8 @@ public class WorkflowService {
+     public WorkflowValidator.Result validate(UUID orgId, WorkflowDefinition def) {
+         return WorkflowValidator.validate(def, WorkflowValidator.lookups(
+                 cid -> connectors.findByIdAndOrgId(cid, orgId).map(c -> c.getType().name()),
+-                sid -> services.findByIdAndOrgId(sid, orgId).isPresent()),
++                sid -> services.findByIdAndOrgId(sid, orgId).isPresent(),
++                bid -> businessAccounts.findByIdAndOrgId(bid, orgId).isPresent()),
+                 props.engine().maxRetryAttempts(), props.engine().maxRetryBackoff().toMillis());
+     }
+ 
+diff --git a/src/main/java/com/exiwave/connect/workflow/WorkflowValidator.java b/src/main/java/com/exiwave/connect/workflow/WorkflowValidator.java
+index 6e63770..34bf5c1 100644
+--- a/src/main/java/com/exiwave/connect/workflow/WorkflowValidator.java
++++ b/src/main/java/com/exiwave/connect/workflow/WorkflowValidator.java
+@@ -31,8 +31,17 @@ public final class WorkflowValidator {
+     public interface Lookups {
+         Optional<String> connectorType(UUID id);
+         boolean serviceExists(UUID id);
++        /** Business account id → belongs to the org. */
++        default boolean businessAccountExists(UUID id) { return false; }
+     }
+ 
++    public static final int MAX_WAITS = 25;
++    private static final java.util.regex.Pattern OPTION_ID = java.util.regex.Pattern.compile("[a-z0-9][a-z0-9_-]{0,31}");
++    private static final java.util.regex.Pattern VARIABLE = java.util.regex.Pattern.compile("[A-Za-z][A-Za-z0-9_]{0,31}");
++    /** Chat answers must never be stored under names that suggest credentials or payment data. */
++    private static final java.util.regex.Pattern SECRET_LIKE = java.util.regex.Pattern.compile("(?i)(?!pincode)(.*(password|passcode|passwd|cvv|cvc|cardnumber|cardno|creditcard|debitcard|secret|token|iban|aadhaar|upipin|mpin).*|(otp|pin|pan|ssn|pwd|card)([0-9_].*|number|no|code)?)");
++    private static final java.util.Set<String> STATIC_PORT_NAMES = java.util.Set.of("out", "error", "other", "selected", "invalid", "yes", "no", "default", "true", "false", "valid");
++
+     private WorkflowValidator() {}
+ 
+     public static Result validate(WorkflowDefinition def, Lookups lookups, int maxRetryAttempts, long maxBackoffMs) {
+@@ -61,7 +70,7 @@ public final class WorkflowValidator {
+             if (e.source().equals(e.target())) { out.add(Issue.error(e.source(), "A node cannot connect to itself.")); continue; }
+             NodeType st = NodeType.parse(s.type()).orElse(null), tt = NodeType.parse(t.type()).orElse(null);
+             if (tt != null && tt.isTrigger()) out.add(Issue.error(t.id(), "A trigger cannot have incoming connections."));
+-            if (st != null && !st.ports().contains(e.port())) out.add(Issue.error(s.id(), "\"" + st.label() + "\" has no '" + e.port() + "' output."));
++            if (st != null && !st.portsFor(s.cfg()).contains(e.port())) out.add(Issue.error(s.id(), "\"" + label(s) + "\" has no '" + e.port() + "' output."));
+             if (!seen.add(e.source() + ">" + e.port() + ">" + e.target())) out.add(Issue.warning(s.id(), "Duplicate connection."));
+             outgoing.computeIfAbsent(e.source(), k -> new ArrayList<>()).add(e);
+         }
+@@ -100,6 +109,29 @@ public final class WorkflowValidator {
+         }
+ 
+         for (Node n : nodes) NodeType.parse(n.type()).ifPresent(t -> config(n, t, outgoing.getOrDefault(n.id(), List.of()), lookups, maxRetryAttempts, maxBackoffMs, out));
++
++        // conversation rules: chat steps need a conversation trigger, and bounded waiting
++        boolean chat = triggers.size() == 1 && NodeType.parse(triggers.get(0).type()).map(NodeType::isConversationTrigger).orElse(false);
++        long waits = 0;
++        for (Node n : nodes) {
++            NodeType t = NodeType.parse(n.type()).orElse(null);
++            if (t == null) continue;
++            if (t.kind() == NodeType.Kind.CONVERSATION && !chat)
++                out.add(Issue.error(n.id(), "\"" + label(n) + "\" is a chat step: use a conversation trigger (Greeting, Keyword, Any Message or Catalog Selection)."));
++            if (t.waitsForInput()) waits++;
++            if (t.waitsForInput() || t == NodeType.SWITCH) {
++                Set<String> connected = new HashSet<>();
++                for (Edge e : outgoing.getOrDefault(n.id(), List.of())) connected.add(e.port());
++                for (String port : t.portsFor(n.cfg())) if (!connected.contains(port) && !port.equals("other") && !port.equals("default") && !port.equals("invalid"))
++                    out.add(Issue.warning(n.id(), "\"" + label(n) + "\": '" + port + "' is not connected — choosing it ends the conversation."));
++            }
++        }
++        if (waits > MAX_WAITS) out.add(Issue.error(null, "A conversation can ask at most " + MAX_WAITS + " questions."));
++        if (chat) {
++            Map<String, Integer> perPort = new HashMap<>();
++            for (Edge e : def.edges()) if (perPort.merge(e.source() + "\u0000" + e.port(), 1, Integer::sum) == 2)
++                out.add(Issue.error(e.source(), "\"" + label(byId.getOrDefault(e.source(), new Node(e.source(), null, null, null, null, null, null))) + "\": in a chat flow each output connects to one step (the conversation follows a single path)."));
++        }
+         return new Result(out);
+     }
+ 
+@@ -132,6 +164,31 @@ public final class WorkflowValidator {
+         }
+         if (t == NodeType.VALIDATE && (!(c.get("rules") instanceof List<?> l) || l.isEmpty()))
+             out.add(Issue.error(n.id(), "\"" + label(n) + "\": add at least one rule."));
++        if (!blank(c.get("businessAccountId")) && t.isConversationTrigger()) {
++            UUID id = uuid(c.get("businessAccountId"));
++            if (id == null || !lookups.businessAccountExists(id)) out.add(Issue.error(n.id(), "\"" + label(n) + "\": the selected business account does not exist."));
++        }
++        for (NodeType.F f : t.fields()) {
++            Object v = c.get(f.name());
++            if (f.kind().equals("OPTIONS") && !blank(v)) options(n, f, v, t == NodeType.BUTTON_MENU ? 24 : t == NodeType.SWITCH ? 100 : 40, out);
++            if (f.kind().equals("LIST") && !blank(v)) {
++                if (!(v instanceof List<?> l) || l.size() > 20 || l.stream().anyMatch(x -> !(x instanceof String str) || str.isBlank() || str.length() > 40))
++                    out.add(Issue.error(n.id(), "\"" + label(n) + "\": " + f.label() + " must be up to 20 entries of at most 40 characters."));
++            }
++        }
++        if (t == NodeType.USER_INPUT) {
++            String var = c.get("variable") == null ? "" : String.valueOf(c.get("variable"));
++            if (!var.isBlank() && !VARIABLE.matcher(var).matches()) out.add(Issue.error(n.id(), "\"" + label(n) + "\": variable name must start with a letter and use letters, digits or _ (max 32)."));
++            else if (SECRET_LIKE.matcher(var).matches()) out.add(Issue.error(n.id(), "\"" + label(n) + "\": never collect passwords, OTPs, PINs or card details in a chat."));
++            Object p = c.get("pattern");
++            if (!blank(p)) { try { java.util.regex.Pattern.compile(String.valueOf(p)); } catch (Exception ex) { out.add(Issue.error(n.id(), "\"" + label(n) + "\": the pattern is not a valid regular expression.")); } }
++            Integer att = intOf(c.get("attempts"));
++            if (c.get("attempts") != null && (att == null || att < 1 || att > 3)) out.add(Issue.error(n.id(), "\"" + label(n) + "\": attempts must be 1 – 3."));
++        }
++        if (t == NodeType.PRODUCT_LIST && c.get("limit") != null) {
++            Integer lim = intOf(c.get("limit"));
++            if (lim == null || lim < 1 || lim > 10) out.add(Issue.error(n.id(), "\"" + label(n) + "\": show between 1 and 10 items."));
++        }
+         if (n.retry() != null) {
+             if (n.retry().maxAttempts() < 1 || n.retry().maxAttempts() > maxAttempts) out.add(Issue.error(n.id(), "Retry attempts must be between 1 and " + maxAttempts + "."));
+             if (n.retry().backoffMs() < 0 || n.retry().backoffMs() > maxBackoff) out.add(Issue.error(n.id(), "Retry backoff must be at most " + maxBackoff + " ms."));
+@@ -139,6 +196,29 @@ public final class WorkflowValidator {
+         if (n.timeoutMs() != null && (n.timeoutMs() < 1000 || n.timeoutMs() > 60000)) out.add(Issue.error(n.id(), "Node timeout must be between 1000 and 60000 ms."));
+     }
+ 
++    private static void options(Node n, NodeType.F f, Object v, int maxLabel, List<Issue> out) {
++        int max = f.options() == null || f.options().isEmpty() ? 10 : Integer.parseInt(f.options().get(0));
++        if (!(v instanceof List<?> l)) { out.add(Issue.error(n.id(), "\"" + label(n) + "\": " + f.label() + " must be a list.")); return; }
++        if (l.size() > max) out.add(Issue.error(n.id(), "\"" + label(n) + "\": at most " + max + " " + f.label().toLowerCase() + "."));
++        Set<String> ids = new HashSet<>();
++        for (Object o : l) {
++            if (!(o instanceof Map<?, ?> m)) { out.add(Issue.error(n.id(), "\"" + label(n) + "\": every option needs an id and a label.")); continue; }
++            String id = m.get("id") == null ? "" : String.valueOf(m.get("id"));
++            String lab = m.get("label") == null ? "" : String.valueOf(m.get("label"));
++            if (!OPTION_ID.matcher(id).matches()) out.add(Issue.error(n.id(), "\"" + label(n) + "\": option id '" + id + "' must be lower-case letters, digits, - or _ (max 32)."));
++            else if (STATIC_PORT_NAMES.contains(id)) out.add(Issue.error(n.id(), "\"" + label(n) + "\": '" + id + "' is reserved; choose another option id."));
++            else if (!ids.add(id)) out.add(Issue.error(n.id(), "\"" + label(n) + "\": option id '" + id + "' is used twice."));
++            if (lab.isBlank()) out.add(Issue.error(n.id(), "\"" + label(n) + "\": option '" + id + "' needs a label."));
++            else if (lab.length() > maxLabel) out.add(Issue.error(n.id(), "\"" + label(n) + "\": '" + lab + "' is longer than " + maxLabel + " characters."));
++        }
++    }
++
++    static Integer intOf(Object v) {
++        if (v instanceof Number num) return num.intValue();
++        if (v instanceof String s && s.matches("-?\\d{1,6}")) return Integer.valueOf(s);
++        return null;
++    }
++
+     static String label(Node n) {
+         return n.label() == null || n.label().isBlank() ? NodeType.parse(n.type()).map(NodeType::label).orElse(n.id()) : n.label();
+     }
+@@ -157,9 +237,14 @@ public final class WorkflowValidator {
+ 
+     /** Convenience for tests. */
+     public static Lookups lookups(Function<UUID, Optional<String>> connectors, Predicate<UUID> services) {
++        return lookups(connectors, services, id -> false);
++    }
++
++    public static Lookups lookups(Function<UUID, Optional<String>> connectors, Predicate<UUID> services, Predicate<UUID> businesses) {
+         return new Lookups() {
+             public Optional<String> connectorType(UUID id) { return connectors.apply(id); }
+             public boolean serviceExists(UUID id) { return services.test(id); }
++            public boolean businessAccountExists(UUID id) { return businesses.test(id); }
+         };
+     }
+ }
+diff --git a/src/test/java/com/exiwave/connect/conversation/ConversationEngineTest.java b/src/test/java/com/exiwave/connect/conversation/ConversationEngineTest.java
+new file mode 100644
+index 0000000..4061e01
+--- /dev/null
++++ b/src/test/java/com/exiwave/connect/conversation/ConversationEngineTest.java
+@@ -0,0 +1,230 @@
++package com.exiwave.connect.conversation;
++
++import com.exiwave.connect.conversation.ConversationEngine.*;
++import com.exiwave.connect.engine.NodeFailure;
++import com.exiwave.connect.engine.NodeHandlers.NodeResult;
++import com.exiwave.connect.workflow.NodeType;
++import com.exiwave.connect.workflow.WorkflowDefinition;
++import com.exiwave.connect.workflow.WorkflowDefinition.Edge;
++import com.exiwave.connect.workflow.WorkflowDefinition.Node;
++import com.exiwave.connect.workflow.WorkflowValidator;
++import org.junit.jupiter.api.Test;
++
++import java.util.*;
++import java.util.concurrent.atomic.AtomicInteger;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++class ConversationEngineTest {
++    static final String BIZ = UUID.randomUUID().toString();
++
++    static Node n(String id, String type, Map<String, Object> cfg) { return new Node(id, type, id, null, cfg, null, null); }
++    static Edge e(String from, String to, String port) { return new Edge(from + "-" + to, from, to, port); }
++    static Map<String, Object> opt(String id, String label) { return Map.of("id", id, "label", label); }
++
++    /** The retail welcome flow from the brief: Hi → welcome → menu → shop / track / support. */
++    static WorkflowDefinition retail() {
++        return new WorkflowDefinition(List.of(
++                n("greet", "TRIGGER_GREETING", Map.of("businessAccountId", BIZ, "entry", true)),
++                n("welcome", "SEND_TEXT", Map.of("text", "Welcome to {{business.name}}!")),
++                n("menu", "SERVICE_MENU", Map.of("title", "What would you like to do?", "options", List.of(opt("shop", "Shop Products"), opt("track", "Track My Order"), opt("support", "Contact Support")))),
++                n("plist", "PRODUCT_LIST", Map.of("title", "Our bestsellers", "category", "Men")),
++                n("details", "PRODUCT_DETAILS", Map.of("showLink", true)),
++                n("bye", "END_CONVERSATION", Map.of("text", "Anything else?", "offerMenu", true)),
++                n("ask", "USER_INPUT", Map.of("prompt", "Please send your order number.", "variable", "orderNumber", "inputType", "NUMBER")),
++                n("lookup", "SEND_TEXT", Map.of("text", "Checking order {{vars.orderNumber}}…")),
++                n("end2", "END_CONVERSATION", Map.of()),
++                n("confirm", "CONFIRMATION", Map.of("text", "Talk to a person?")),
++                n("handoff", "HANDOFF", Map.of("title", "Chat with {{customer.name}}")),
++                n("fb", "FALLBACK", Map.of())),
++                List.of(e("greet", "welcome", "out"), e("welcome", "menu", "out"), e("menu", "plist", "shop"), e("plist", "details", "selected"),
++                        e("details", "bye", "out"), e("menu", "ask", "track"), e("ask", "lookup", "out"), e("lookup", "end2", "out"), e("ask", "fb", "invalid"),
++                        e("menu", "confirm", "support"), e("confirm", "handoff", "yes"), e("confirm", "end2", "no"), e("menu", "fb", "other")));
++    }
++
++    static class Fx implements Effects {
++        final AtomicInteger tokens = new AtomicInteger();
++        final List<String> handoffs = new ArrayList<>();
++        List<Map<String, Object>> items = List.of(
++                Map.of("id", "i1", "name", "Linen Shirt", "price", "1499.00", "currency", "INR", "url", "https://shop.example/p/1", "availability", "AVAILABLE"),
++                Map.of("id", "i2", "name", "Denim Jacket", "price", "3299.00", "currency", "INR", "availability", "OUT_OF_STOCK"));
++        public NodeResult run(Node node, NodeType type, Map<String, Object> ctx, Map<String, Object> vars) {
++            if (type == NodeType.CALL_API) throw new NodeFailure("API_ERROR", "down", true);
++            return new NodeResult("out", Map.of());
++        }
++        public List<Map<String, Object>> catalog(String category, String type, int limit) { return items.subList(0, Math.min(limit, items.size())); }
++        public Map<String, Object> catalogItem(String id) { return items.stream().filter(i -> i.get("id").equals(id)).findFirst().orElse(null); }
++        public Map<String, Object> handoff(Node node, String title, String priority, Map<String, Object> ctx) { handoffs.add(title); return Map.of("taskId", "task-1"); }
++        public String token() { return "t" + tokens.incrementAndGet(); }
++    }
++
++    static ConversationEngine engine(WorkflowDefinition d, Fx fx) { return new ConversationEngine(d, fx, Map.of("userId", "c1", "name", "Asha"), Map.of("name", "Fashion Hub")); }
++
++    @SuppressWarnings("unchecked")
++    static Map<String, Object> payload(Map<String, Object> body) { return (Map<String, Object>) body.get(String.valueOf(body.get("kind"))); }
++
++    @Test
++    void retailFlowValidatesWithoutErrors() {
++        var r = WorkflowValidator.validate(retail(), WorkflowValidator.lookups(id -> Optional.empty(), id -> false, id -> id.toString().equals(BIZ)), 3, 10000);
++        assertThat(r.issues().stream().filter(i -> i.severity().equals("ERROR")).toList()).isEmpty();
++    }
++
++    @Test
++    void hiShowsTheWelcomeAndMenu_thenAProductPickShowsItsCard() {
++        Fx fx = new Fx();
++        ConversationEngine eng = engine(retail(), fx);
++        Turn t1 = eng.start(Map.of("text", "Hi"));
++        assertThat(t1.replies()).hasSize(2);
++        assertThat(t1.replies().get(0).get("text")).isEqualTo("Welcome to Fashion Hub!");
++        Map<String, Object> menu = t1.replies().get(1);
++        assertThat(menu.get("kind")).isEqualTo("bmenu");
++        assertThat((String) menu.get("text")).contains("1. Shop Products").contains("3. Contact Support");
++        assertThat(t1.state().status()).isEqualTo(Status.WAITING);
++        assertThat(t1.state().waitingNode()).isEqualTo("menu");
++        String token = t1.state().token();
++        assertThat(payload(menu).get("token")).isEqualTo(token);
++
++        Turn t2 = eng.resume(t1.state(), Inbound.choice("shop", token));
++        assertThat(t2.replies()).hasSize(1);
++        assertThat(t2.replies().get(0).get("kind")).isEqualTo("bproducts");
++        assertThat((String) t2.replies().get(0).get("text")).contains("1. Linen Shirt — INR 1499.00");
++
++        Turn t3 = eng.resume(t2.state(), Inbound.text("1"));   // typing the number works too
++        assertThat(t3.replies().get(0).get("kind")).isEqualTo("bcard");
++        assertThat(payload(t3.replies().get(0)).get("url")).isEqualTo("https://shop.example/p/1");
++        assertThat(t3.state().vars().get("selectedItem")).isEqualTo(fx.items.get(0));
++        Map<String, Object> end = t3.replies().get(1);
++        assertThat(end.get("kind")).isEqualTo("bbuttons");
++        assertThat(t3.state().status()).isEqualTo(Status.ENDED);
++        // Main menu on the closing buttons is a restart, not an answer
++        assertThat(eng.resume(new State(Status.WAITING, "menu", "x", 0, Map.of(), Map.of(), Map.of(), 0, null, null), Inbound.choice(ConversationEngine.MAIN_MENU, null)).state().status())
++                .isEqualTo(Status.RESTART);
++    }
++
++    @Test
++    void typedLabelsNumbersAndInvalidRepliesAreHandled_thenOtherAfterTwoMisses() {
++        Fx fx = new Fx();
++        ConversationEngine eng = engine(retail(), fx);
++        State s = eng.start(Map.of("text", "hi")).state();
++        Turn miss = eng.resume(s, Inbound.text("what?"));
++        assertThat(miss.replies().get(0).get("text")).isEqualTo("Please choose one of the options below.");
++        assertThat(miss.state().waitingNode()).isEqualTo("menu");
++        assertThat(miss.state().token()).isNotEqualTo(s.token());       // re-issued with a fresh token
++        Turn second = eng.resume(miss.state(), Inbound.text("still no idea"));
++        assertThat(second.state().status()).isEqualTo(Status.ENDED);    // took 'other' → fallback
++        assertThat((String) second.replies().get(0).get("text")).contains("didn't understand");
++        // label match, case-insensitive
++        Turn byLabel = eng.resume(eng.start(Map.of("text", "hi")).state(), Inbound.text("  track my ORDER "));
++        assertThat(byLabel.state().waitingNode()).isEqualTo("ask");
++    }
++
++    @Test
++    void staleSelectionsReShowTheCurrentMenuInsteadOfActing() {
++        Fx fx = new Fx();
++        ConversationEngine eng = engine(retail(), fx);
++        State s = eng.start(Map.of("text", "hi")).state();
++        Turn stale = eng.resume(s, Inbound.choice("shop", "old-token"));
++        assertThat(stale.replies().get(0).get("text")).isEqualTo("That menu has expired — here are the current options.");
++        assertThat(stale.state().waitingNode()).isEqualTo("menu");
++        assertThat(stale.state().attempts()).isZero();
++        assertThat(eng.resume(stale.state(), Inbound.choice("shop", stale.state().token())).replies().get(0).get("kind")).isEqualTo("bproducts");
++    }
++
++    @Test
++    void questionsValidateTheAnswerAndStoreIt() {
++        Fx fx = new Fx();
++        ConversationEngine eng = engine(retail(), fx);
++        State s = eng.resume(eng.start(Map.of("text", "hi")).state(), Inbound.choice("track", null)).state();
++        // a null token on a choice is the client not sending one: accepted (only a DIFFERENT token is stale)
++        assertThat(s.waitingNode()).isEqualTo("ask");
++        Turn bad = eng.resume(s, Inbound.text("abc"));
++        assertThat(bad.replies().get(0).get("text")).isEqualTo("Please send a number.");
++        Turn ok = eng.resume(bad.state(), Inbound.text("12345"));
++        assertThat(ok.state().vars().get("orderNumber")).isEqualTo("12345");
++        assertThat(ok.replies().get(0).get("text")).isEqualTo("Checking order 12345…");
++        assertThat(ok.state().status()).isEqualTo(Status.ENDED);
++        // two bad answers → 'invalid' branch (fallback)
++        State s2 = eng.resume(eng.start(Map.of("text", "hi")).state(), Inbound.text("2")).state();
++        Turn fb = eng.resume(eng.resume(s2, Inbound.text("x")).state(), Inbound.text("y"));
++        assertThat(fb.state().status()).isEqualTo(Status.ENDED);
++        assertThat(fb.trace().stream().anyMatch(t -> "invalid".equals(t.port()))).isTrue();
++    }
++
++    @Test
++    void confirmationAcceptsLocalYesWords_andHandoffOpensATask() {
++        Fx fx = new Fx();
++        ConversationEngine eng = engine(retail(), fx);
++        State s = eng.resume(eng.start(Map.of("text", "hi")).state(), Inbound.text("3")).state();
++        assertThat(s.waitingNode()).isEqualTo("confirm");
++        Turn yes = eng.resume(s, Inbound.text("haan"));
++        assertThat(yes.state().status()).isEqualTo(Status.HANDOFF);
++        assertThat(fx.handoffs).containsExactly("Chat with Asha");
++        assertThat((String) yes.replies().get(0).get("text")).contains("member of our team");
++    }
++
++    @Test
++    void anEmptyCatalogTakesOther_andFailingActionsUseTheErrorBranchOrEndSafely() {
++        Fx fx = new Fx();
++        fx.items = List.of();
++        ConversationEngine eng = engine(retail(), fx);
++        Turn t = eng.resume(eng.start(Map.of("text", "hi")).state(), Inbound.text("1"));
++        assertThat(t.replies().get(0).get("text")).isEqualTo("Sorry, there is nothing to show here right now.");
++        assertThat(t.state().status()).isEqualTo(Status.ENDED);
++
++        WorkflowDefinition api = new WorkflowDefinition(List.of(n("g", "TRIGGER_GREETING", Map.of("businessAccountId", BIZ)), n("api", "CALL_API", Map.of()),
++                n("ok", "SEND_TEXT", Map.of("text", "done"))), List.of(e("g", "api", "out"), e("api", "ok", "out")));
++        Turn failed = engine(api, fx).start(Map.of());
++        assertThat(failed.state().status()).isEqualTo(Status.FAILED);
++        assertThat(failed.replies().get(0).get("text")).isEqualTo("Sorry, something went wrong. Please try again later.");
++    }
++
++    @Test
++    void triggerMatchingIsStrictAboutGreetings() {
++        for (String yes : List.of("Hi", "hello!!", "  HEY  ", "hi there", "Hiiii", "Good morning", "namaste 🙏", "hello team"))
++            assertThat(TriggerMatcher.isGreeting(yes, null)).as(yes).isTrue();
++        for (String no : List.of("hi, where is my order 123?", "hello I want a refund", "history", "high", "", "hi hi hi hi"))
++            assertThat(TriggerMatcher.isGreeting(no, null)).as(no).isFalse();
++        assertThat(TriggerMatcher.isGreeting("vanakkam", List.of("Vanakkam"))).isTrue();
++        assertThat(TriggerMatcher.isGreeting("hello", List.of("namaste"))).isFalse();   // configured list replaces the defaults
++        assertThat(TriggerMatcher.keyword("Where is my ORDER?", List.of("order"), "WHOLE_WORD")).isEqualTo("order");
++        assertThat(TriggerMatcher.keyword("disorder", List.of("order"), "WHOLE_WORD")).isNull();
++        assertThat(TriggerMatcher.keyword("track 123", List.of("track"), "STARTS_WITH")).isEqualTo("track");
++        assertThat(TriggerMatcher.keyword("please track", List.of("track"), "STARTS_WITH")).isNull();
++        assertThat(TriggerMatcher.keyword("offers", List.of("offers"), "EXACT")).isEqualTo("offers");
++        assertThat(TriggerMatcher.keyword("new offers", List.of("offers"), "EXACT")).isNull();
++        assertThat(TriggerMatcher.isMenuCommand(" Menu ")).isTrue();
++        assertThat(TriggerMatcher.normalize("నమస్కారం!")).isEqualTo("నమస్కారం");
++    }
++
++    @Test
++    void validatorRulesForChatFlows() {
++        var lookups = WorkflowValidator.lookups(id -> Optional.empty(), id -> false, id -> id.toString().equals(BIZ));
++        // chat step under a non-chat trigger
++        var r1 = WorkflowValidator.validate(new WorkflowDefinition(List.of(n("m", "TRIGGER_MANUAL", Map.of()), n("t", "SEND_TEXT", Map.of("text", "x"))),
++                List.of(e("m", "t", "out"))), lookups, 3, 10000);
++        assertThat(r1.issues()).anyMatch(i -> i.message().contains("chat step"));
++        // bad options, reserved ids, secret-like variable, unknown business, port that does not exist, two paths from one port
++        var r2 = WorkflowValidator.validate(new WorkflowDefinition(List.of(
++                n("g", "TRIGGER_GREETING", Map.of("businessAccountId", UUID.randomUUID().toString())),
++                n("menu", "SERVICE_MENU", Map.of("title", "x", "options", List.of(opt("A B", "x"), opt("other", "y"), opt("a", ""), opt("a", "z")))),
++                n("btn", "BUTTON_MENU", Map.of("text", "x", "buttons", List.of(opt("a", "1"), opt("b", "2"), opt("c", "3"), opt("d", "4")))),
++                n("ask", "USER_INPUT", Map.of("prompt", "PIN?", "variable", "upiPin")),
++                n("t1", "SEND_TEXT", Map.of("text", "x")), n("t2", "SEND_TEXT", Map.of("text", "y"))),
++                List.of(e("g", "menu", "out"), e("menu", "btn", "a"), e("btn", "ask", "a"), e("ask", "t1", "out"), e("ask", "t2", "out"), e("t1", "t2", "nope"))), lookups, 3, 10000);
++        List<String> msgs = r2.issues().stream().filter(i -> i.severity().equals("ERROR")).map(WorkflowValidator.Issue::message).toList();
++        assertThat(msgs).anyMatch(m -> m.contains("business account does not exist"));
++        assertThat(msgs).anyMatch(m -> m.contains("option id 'A B'"));
++        assertThat(msgs).anyMatch(m -> m.contains("'other' is reserved"));
++        assertThat(msgs).anyMatch(m -> m.contains("used twice"));
++        assertThat(msgs).anyMatch(m -> m.contains("needs a label"));
++        assertThat(msgs).anyMatch(m -> m.contains("at most 3"));
++        assertThat(msgs).anyMatch(m -> m.contains("never collect passwords"));
++        assertThat(msgs).anyMatch(m -> m.contains("has no 'nope' output"));
++        assertThat(msgs).anyMatch(m -> m.contains("each output connects to one step"));
++        // legitimate names are not mistaken for secrets
++        var r3 = WorkflowValidator.validate(new WorkflowDefinition(List.of(n("g", "TRIGGER_GREETING", Map.of("businessAccountId", BIZ)),
++                n("ask", "USER_INPUT", Map.of("prompt", "Pincode?", "variable", "pincode")), n("ask2", "USER_INPUT", Map.of("prompt", "Company?", "variable", "companyName"))),
++                List.of(e("g", "ask", "out"), e("ask", "ask2", "out"))), lookups, 3, 10000);
++        assertThat(r3.issues()).noneMatch(i -> i.message().contains("never collect"));
++    }
++}
+diff --git a/src/test/java/com/exiwave/it/ConversationSimulatorIT.java b/src/test/java/com/exiwave/it/ConversationSimulatorIT.java
+new file mode 100644
+index 0000000..d8a16a4
+--- /dev/null
++++ b/src/test/java/com/exiwave/it/ConversationSimulatorIT.java
+@@ -0,0 +1,102 @@
++package com.exiwave.it;
++
++import com.exiwave.connect.domain.ConnectEnums.PlatformRole;
++import com.exiwave.connect.domain.ConnectRepositories;
++import com.exiwave.connect.domain.PlatformAdmin;
++import com.fasterxml.jackson.databind.JsonNode;
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.annotation.Autowired;
++
++import java.time.Instant;
++import java.util.*;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++/** Milestone 2: conversation workflows validate, publish, refuse batch runs, and simulate a real chat against the org catalog. */
++class ConversationSimulatorIT extends AbstractIT {
++    @Autowired ConnectRepositories.PlatformAdmins platformAdmins;
++
++    JsonNode ok(org.springframework.test.web.servlet.ResultActions r) throws Exception {
++        var res = r.andReturn();
++        assertThat(res.getResponse().getStatus()).as(res.getResponse().getContentAsString()).isEqualTo(200);
++        return data(res);
++    }
++    int code(org.springframework.test.web.servlet.ResultActions r) throws Exception { return r.andReturn().getResponse().getStatus(); }
++
++    static Map<String, Object> node(String id, String type, Map<String, Object> cfg) {
++        Map<String, Object> n = new LinkedHashMap<>();
++        n.put("id", id); n.put("type", type); n.put("label", id); n.put("position", Map.of("x", 0, "y", 0)); n.put("config", cfg);
++        return n;
++    }
++    static Map<String, Object> edge(String from, String to, String port) { return Map.of("id", from + "-" + to, "source", from, "target", to, "sourceHandle", port); }
++
++    @Test
++    void retailWelcomeFlow_simulatesAgainstTheCatalog_andCannotBeRunAsABatchJob() throws Exception {
++        Session platform = signUp();
++        platformAdmins.save(new PlatformAdmin(platform.userId(), PlatformRole.SUPER_ADMIN, null, Instant.now()));
++        Session admin = signUp();
++        String orgId = ok(postJson("/api/v1/admin/organizations", platform, Map.of("name", "Sim Shop " + UUID.randomUUID().toString().substring(0, 5), "category", "BUSINESS", "adminPhoneNumber", admin.phone()))).get("id").asText();
++        ok(postJson("/api/v1/connect/invitations/" + ok(getAs("/api/v1/connect/invitations", admin)).get(0).get("id").asText() + "/accept", admin));
++        String o = "/api/v1/connect/orgs/" + orgId;
++        ok(patchJson(o, admin, Map.of("profile", Map.of("allowedLinkDomains", List.of("shop.example")))));
++        String biz = ok(postJson(o + "/business-accounts", admin, Map.of("handle", "sim" + UUID.randomUUID().toString().substring(0, 6), "displayName", "Sim Shop"))).get("id").asText();
++        ok(postJson(o + "/catalog/items", admin, Map.of("type", "PRODUCT", "name", "Linen Shirt", "category", "Men", "priceMinor", 149900, "currency", "INR", "url", "https://shop.example/p/1", "status", "PUBLISHED", "actionType", "OPEN_URL")));
++        ok(postJson(o + "/catalog/items", admin, Map.of("type", "PRODUCT", "name", "Hidden Draft", "category", "Men", "status", "DRAFT")));
++
++        Map<String, Object> def = Map.of("nodes", List.of(
++                node("greet", "TRIGGER_GREETING", Map.of("businessAccountId", biz, "entry", true)),
++                node("welcome", "SEND_TEXT", Map.of("text", "Welcome to {{business.name}}!")),
++                node("menu", "SERVICE_MENU", Map.of("title", "What would you like to do?", "options", List.of(Map.of("id", "shop", "label", "Shop Products"), Map.of("id", "help", "label", "Contact Support")))),
++                node("plist", "PRODUCT_LIST", Map.of("category", "men")),
++                node("details", "PRODUCT_DETAILS", Map.of("showLink", true)),
++                node("bye", "END_CONVERSATION", Map.of("offerMenu", true)),
++                node("hand", "HANDOFF", Map.of())),
++                "edges", List.of(edge("greet", "welcome", "out"), edge("welcome", "menu", "out"), edge("menu", "plist", "shop"), edge("plist", "details", "selected"),
++                        edge("details", "bye", "out"), edge("menu", "hand", "help")));
++        JsonNode created = ok(postJson(o + "/workflows", admin, Map.of("name", "Welcome", "definition", def)));
++        String wf = created.get("workflow").get("id").asText();
++        assertThat(created.get("validation").get("valid").asBoolean()).as(created.get("validation").toString()).isTrue();
++
++        // node catalogue advertises dynamic ports for menus
++        JsonNode types = ok(getAs("/api/v1/connect/node-types", admin));
++        JsonNode menuSpec = null;
++        for (JsonNode t : types) if (t.get("type").asText().equals("SERVICE_MENU")) menuSpec = t;
++        assertThat(menuSpec.get("kind").asText()).isEqualTo("CONVERSATION");
++        assertThat(menuSpec.get("portField").asText()).isEqualTo("options");
++
++        // a non-greeting does not start it; "Hi" does
++        JsonNode miss = ok(postJson(o + "/workflows/" + wf + "/simulate", admin, Map.of("messages", List.of(Map.of("text", "where is my order 42?")))));
++        assertThat(miss.get("status").asText()).isEqualTo("NOT_STARTED");
++        assertThat(miss.get("transcript").get(1).get("note").asText()).contains("must be a greeting");
++
++        JsonNode sim = ok(postJson(o + "/workflows/" + wf + "/simulate", admin, Map.of("messages", List.of(Map.of("text", "Hi"), Map.of("choice", "shop"), Map.of("text", "1")))));
++        List<String> kinds = new ArrayList<>();
++        sim.get("transcript").forEach(l -> { if (l.get("from").asText().equals("business")) kinds.add(l.get("body").path("kind").asText("text")); });
++        assertThat(kinds).containsExactly("text", "bmenu", "bproducts", "bcard", "bbuttons");
++        JsonNode products = null;
++        for (JsonNode l : sim.get("transcript")) if ("bproducts".equals(l.path("body").path("kind").asText())) products = l.get("body").get("bproducts").get("items");
++        assertThat(products).hasSize(1);                                  // the DRAFT item is never shown
++        assertThat(products.get(0).get("price").asText()).isEqualTo("1499.00");
++        assertThat(sim.get("status").asText()).isEqualTo("ENDED");
++        assertThat(sim.get("transcript").get(1).get("body").get("text").asText()).isEqualTo("Welcome to Sim Shop!");
++
++        // handoff is simulated, nothing is created
++        JsonNode hand = ok(postJson(o + "/workflows/" + wf + "/simulate", admin, Map.of("messages", List.of(Map.of("text", "hello"), Map.of("text", "contact support")))));
++        assertThat(hand.get("status").asText()).isEqualTo("HANDOFF");
++        assertThat(ok(getAs(o + "/tasks", admin)).get("totalItems").asLong()).isZero();
++
++        // chat workflows can't be started as batch runs; they still publish
++        assertThat(code(postJson(o + "/workflows/" + wf + "/test", admin, Map.of()))).isEqualTo(400);
++        ok(postJson(o + "/workflows/" + wf + "/publish", admin, Map.of()));
++        assertThat(code(postJson(o + "/workflows/" + wf + "/runs", admin, Map.of("input", Map.of())))).isEqualTo(400);
++
++        // another organization cannot simulate it
++        Session other = signUp();
++        assertThat(code(postJson(o + "/workflows/" + wf + "/simulate", other, Map.of("messages", List.of(Map.of("text", "Hi")))))).isEqualTo(404);
++
++        // a chat step under a manual trigger is a validation error
++        JsonNode bad = ok(postJson(o + "/workflows", admin, Map.of("name", "Bad", "definition", Map.of("nodes", List.of(node("m", "TRIGGER_MANUAL", Map.of()),
++                node("t", "SEND_TEXT", Map.of("text", "x"))), "edges", List.of(edge("m", "t", "out"))))));
++        assertThat(bad.get("validation").get("valid").asBoolean()).isFalse();
++    }
++}

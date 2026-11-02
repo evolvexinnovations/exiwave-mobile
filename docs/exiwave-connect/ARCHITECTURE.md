@@ -81,6 +81,17 @@ business side must hold that device's keys.
   execution, max bounded-loop iterations (100), payload ≤ 64 KiB, per-org concurrent executions and inbound
   rate (quota table, defaults in `exiwave.connect.quotas.*`).
 
+## 5a. Conversation steps (built in M2)
+Triggers: Greeting Received (whole message is a greeting; optional "main menu of this business"), Keyword Match (WHOLE_WORD / EXACT /
+STARTS_WITH), Any Message (fallback flow), Catalog Selection. Chat steps: Text Message, Service Menu (≤ 10 options → branches + other),
+Buttons (≤ 3), Product List (published catalog, ≤ 10, pick → `{{vars.selectedItem}}`), Product Details (card + link), Ask a Question
+(TEXT/NUMBER/EMAIL/PHONE/DATE + optional regex, 1–3 attempts → out / invalid), Confirmation (yes / no / other), Human Handoff,
+End Conversation (optional Main menu button), Fallback Reply; logic: Switch (cases → branches + default).
+Rules enforced by the validator: chat steps need a conversation trigger; graphs stay acyclic ("back to menu" is the Main-menu restart,
+not a loop); in chat flows each output connects to one step; option ids are lower-case and not reserved port names; ≤ 25 questions per
+flow; variables named like credentials (password, OTP, PIN, card, CVV, token, UPI PIN, Aadhaar…) are rejected.
+One engine (`connect/conversation/ConversationEngine`) runs both the simulator and (M3) the live chat; all I/O is behind `Effects`.
+
 ## 6. Outbound (business → customer)
 * Reply composer turns node output into a `MessageBody`. New client kinds (additive, older clients show `text`):
   `bmenu` (title, items[{id,label,description?}] ≤ 10), `bbuttons` (≤ 3), `bproducts` (≤ 10 cards: title,

@@ -47,3 +47,20 @@ per-instance fallback); constrained `{{…}}` templating with no code execution;
 ## 5. Not claimed
 No regulatory compliance (RBI, PCI-DSS, HIPAA, DPDP) is claimed. Banking/health workflows need a separate review before
 production use. End-to-end encryption is not claimed for business chats under Option A.
+
+
+## 6. As built in Milestones 3–7 (2026-10-30)
+* **Hosted agent (D-2):** business-chat messages are decrypted by ExiWave to be answered. The apps say so (first message of every
+  business chat + a notice in place of the end-to-end banner); business chats are never labelled end-to-end encrypted.
+* **What is stored:** conversation working state (answers to questions) AES-GCM encrypted, deleted when the chat closes; run history
+  with step and branch names only; messages only for chats handed to a person (encrypted; 30 days after close). Alert bodies encrypted.
+* **Reaching customers:** a business can message a person only (a) within 24 h after that person wrote to it, or (b) while the person
+  has linked their account for alerts. Both are evaluated as "contact" by the normal policy engine — blocks, per-person denials,
+  NOBODY / selected-people, schedules and quiet hours still apply.
+* **Webhooks:** HMAC over timestamp + body, 5-minute window, mandatory event id with de-duplication → no replay.
+* **Alerts:** never ask for secrets (validator), every alert carries "will never ask for your OTP, PIN or password", "No" escalates
+  to a HIGH task, 10 alerts / hour / customer, link codes single-use and hashed, 5 redemption attempts / 15 min per user.
+* **Links shown to customers:** https on the organization's allow-listed domains only (catalog import, product cards, checkout links;
+  placeholder values URL-encoded, host fixed at build time). Product photos are not loaded by the apps from business servers.
+* **Catalog import:** read-only GET through the connector's SSRF guard; sandbox data never imported; manual items never overwritten.
+* **Abuse limits:** 20 inbound messages / minute per customer per business; directory/by-user lookups rate limited.
