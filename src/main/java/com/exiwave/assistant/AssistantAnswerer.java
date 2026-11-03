@@ -49,6 +49,14 @@ public interface AssistantAnswerer {
      */
     default Optional<Reply> complete(List<java.util.Map<String, Object>> messages, List<ToolSpec> tools) { return Optional.empty(); }
 
+    /**
+     * One longer, tool-less completion for drafting structured output (e.g. a workflow blueprint): more tokens and a longer
+     * read timeout than chat answers. Empty = provider unavailable or failed.
+     */
+    default Optional<String> draft(List<java.util.Map<String, Object>> messages, int maxTokens) {
+        return complete(messages, List.of()).map(Reply::content);
+    }
+
     /** Whether a real AI provider is wired (so the UI/telemetry can tell Q&A from the rules fallback). */
     default boolean enabled() { return true; }
 

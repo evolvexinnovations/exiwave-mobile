@@ -9,6 +9,7 @@ import com.exiwave.connect.access.OrgContext;
 import com.exiwave.connect.access.Permission;
 import com.exiwave.connect.domain.ConnectEnums.*;
 import com.exiwave.connect.domain.ConnectRepositories;
+import com.exiwave.connect.domain.OrgMember;
 import com.exiwave.connect.domain.Organization;
 import com.exiwave.connect.support.Json;
 import com.exiwave.connect.web.ConnectDtos.*;
@@ -39,11 +40,19 @@ public class OrganizationService {
     private final MemberService memberService;
     private final AuditService audit;
     private final Clock clock;
+    private final com.exiwave.connect.industry.IndustryCatalogService industries;
+    private final com.exiwave.connect.trust.TrustProperties trust;
+    private final com.exiwave.common.ratelimit.RateLimiter rateLimiter;
 
     public OrganizationService(ConnectRepositories.Organizations orgs, ConnectRepositories.Members members, ConnectRepositories.Workflows workflows,
                                ConnectRepositories.Connectors connectors, ConnectRepositories.Services services,
                                ConnectRepositories.BusinessAccounts businessAccounts, ConnectRepositories.CatalogItems catalogItems, ConnectAccess access,
-                               MemberService memberService, AuditService audit, Clock clock) {
+                               MemberService memberService, AuditService audit, Clock clock,
+                               com.exiwave.connect.industry.IndustryCatalogService industries, com.exiwave.connect.trust.TrustProperties trust,
+                               com.exiwave.common.ratelimit.RateLimiter rateLimiter) {
+        this.industries = industries;
+        this.trust = trust;
+        this.rateLimiter = rateLimiter;
         this.businessAccounts = businessAccounts;
         this.catalogItems = catalogItems;
         this.orgs = orgs;
@@ -67,6 +76,40 @@ public class OrganizationService {
         audit.recordOrg(o.getId(), me.userId(), me.deviceId(), "ORG_CREATED", "organization", o.getId().toString(), "SUCCESS", o.getName());
         if (req.adminPhoneNumber() != null && !req.adminPhoneNumber().isBlank())
             memberService.inviteAsPlatform(me, o, req.adminPhoneNumber(), OrgRole.ORG_ADMIN);
+        return view(o);
+    }
+
+    /**
+     * "Register your business": any signed-in ExiWave user creates an organization for their business and becomes its
+     * ORG_OWNER. They can build and simulate workflows at once; nothing answers customers until ExiWave verified the
+     * business (category tick, fraud checks) and a plan is paid (see TrustGate). Limited per person and rate limited.
+     */
+    @Transactional
+    public OrgView register(AuthenticatedUser me, RegisterBusiness req) {
+        if (!trust.selfRegistration()) throw ApiException.forbidden("Business registration is closed. Contact ExiWave to get your organization set up.");
+        rateLimiter.check("connect:register:" + me.userId(), 5, java.time.Duration.ofDays(1));
+        if (orgs.countByCreatedByAndSelfRegisteredTrue(me.userId()) >= trust.maxSelfRegistered())
+            throw new ApiException(com.exiwave.common.error.ErrorCode.QUOTA_EXCEEDED, "You can register up to " + trust.maxSelfRegistered() + " businesses. Contact ExiWave for more.");
+        var choice = industries.resolve(req.industryCode(), req.subIndustryCode());
+        String name = req.name().trim().replaceAll("\\s+", " ");
+        String website = blankToNull(req.website());
+        if (website != null && !website.matches("(?i)^https://[^\\s/]+\\.[^\\s]+$")) throw ApiException.badRequest("Website must start with https://");
+        Instant now = clock.instant();
+        OrgCategory category = switch (choice.family()) { case GOVERNMENT -> OrgCategory.GOVERNMENT; case EDUCATION -> OrgCategory.INSTITUTION; default -> OrgCategory.BUSINESS; };
+        Organization o = new Organization(name, uniqueSlug(name), category, req.description() == null ? "" : req.description().trim(), me.userId(), now);
+        o.markSelfRegistered();
+        o.setIndustryCodes(choice.sector().getCode(), choice.sub() == null ? null : choice.sub().getCode(), choice.family(), now);
+        if (website != null) {
+            String host = website.replaceFirst("(?i)^https://", "").replaceFirst("[/:?#].*$", "").toLowerCase(Locale.ROOT).replaceFirst("^www\\.", "");
+            o.setAllowedLinkDomains(List.of(host), now);
+            o.setProfile(choice.family(), null, website, null, null, now);
+        }
+        orgs.saveAndFlush(o);
+        members.save(new OrgMember(o.getId(), me.userId(), OrgRole.ORG_OWNER, me.userId(), now));
+        // Names that imitate banks or authorities are recorded now and shown to reviewers when the business asks for its tick.
+        var flags = com.exiwave.connect.trust.FraudChecks.nameChecks(name, "", "");
+        audit.recordOrg(o.getId(), me.userId(), me.deviceId(), "ORG_SELF_REGISTERED", "organization", o.getId().toString(), "SUCCESS",
+                choice.sector().getCode() + (flags.isEmpty() ? "" : " flags:" + String.join(",", flags.stream().map(com.exiwave.connect.trust.FraudChecks.Finding::code).toList())));
         return view(o);
     }
 
@@ -105,7 +148,8 @@ public class OrganizationService {
         return view(o);
     }
 
-    private static void applyProfile(Organization o, OrgProfileUpdate p, Instant now) {
+    private void applyProfile(Organization o, OrgProfileUpdate p, Instant now) {
+        var industriesRef = this.industries;
         String logo = p.logoUrl() == null ? o.getLogoUrl() : blankToNull(p.logoUrl());
         String website = p.website() == null ? o.getWebsite() : blankToNull(p.website());
         List<String> domains = p.allowedLinkDomains() == null ? o.getAllowedLinkDomains() : com.exiwave.connect.support.LinkPolicy.normalizeDomains(p.allowedLinkDomains());
@@ -114,7 +158,13 @@ public class OrganizationService {
         com.exiwave.connect.support.LinkPolicy.requireAllowed(website, domains, "Website");
         String phone = p.contactPhone() == null ? o.getContactPhone() : blankToNull(p.contactPhone());
         if (phone != null && !phone.matches("^\\+[1-9][0-9]{6,14}$")) throw ApiException.badRequest("Contact phone must be in international format, e.g. +919876543210.");
-        o.setProfile(p.industry() == null ? o.getIndustry() : p.industry(), logo, website,
+        Industry family = p.industry() == null ? o.getIndustry() : p.industry();
+        if (p.industryCode() != null) {
+            var choice = industriesRef.resolve(p.industryCode(), p.subIndustryCode());
+            o.setIndustryCodes(choice.sector().getCode(), choice.sub() == null ? null : choice.sub().getCode(), choice.family(), now);
+            family = choice.family();
+        }
+        o.setProfile(family, logo, website,
                 p.contactEmail() == null ? o.getContactEmail() : blankToNull(p.contactEmail()), phone, now);
         o.setAllowedLinkDomains(domains, now);
     }
@@ -160,7 +210,10 @@ public class OrganizationService {
                 connectors.count((r, q, cb) -> cb.equal(r.get("orgId"), id)),
                 services.count((r, q, cb) -> cb.equal(r.get("orgId"), id)),
                 o.getCreatedAt(), o.getUpdatedAt(), o.getVersion(),
-                new OrgProfile(o.getIndustry(), o.getLogoUrl(), o.getWebsite(), o.getContactEmail(), o.getContactPhone(), o.getAllowedLinkDomains()),
+                new OrgProfile(o.getIndustry(), o.getLogoUrl(), o.getWebsite(), o.getContactEmail(), o.getContactPhone(), o.getAllowedLinkDomains(),
+                        o.getIndustryCode(), industries.find(o.getIndustryCode()).map(com.exiwave.connect.industry.IndustryEntry::getName).orElse(null),
+                        o.getSubIndustryCode(), industries.find(o.getSubIndustryCode()).map(com.exiwave.connect.industry.IndustryEntry::getName).orElse(null),
+                        o.isSelfRegistered()),
                 businessAccounts.countByOrgId(id), catalogItems.countByOrgId(id));
     }
 

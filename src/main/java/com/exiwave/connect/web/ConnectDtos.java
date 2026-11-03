@@ -26,8 +26,20 @@ public final class ConnectDtos {
     /** Every field is optional; null = unchanged, "" = cleared. */
     public record OrgProfileUpdate(Industry industry, @Size(max = 500) String logoUrl, @Size(max = 300) String website,
                                    @Size(max = 255) @Email String contactEmail, @Size(max = 24) String contactPhone,
-                                   @Size(max = 20) List<@Size(max = 253) String> allowedLinkDomains) {}
-    public record OrgProfile(Industry industry, String logoUrl, String website, String contactEmail, String contactPhone, List<String> allowedLinkDomains) {}
+                                   @Size(max = 20) List<@Size(max = 253) String> allowedLinkDomains,
+                                   /** Catalogue sector / sub-industry codes ("" clears the sub-industry). */ @Size(max = 48) String industryCode,
+                                   @Size(max = 48) String subIndustryCode) {
+        public OrgProfileUpdate(Industry industry, String logoUrl, String website, String contactEmail, String contactPhone, List<String> allowedLinkDomains) {
+            this(industry, logoUrl, website, contactEmail, contactPhone, allowedLinkDomains, null, null);
+        }
+    }
+    /** {@code industry}: verification family; {@code industryCode}/{@code subIndustryCode}: the catalogue choice with display names. */
+    public record OrgProfile(Industry industry, String logoUrl, String website, String contactEmail, String contactPhone, List<String> allowedLinkDomains,
+                             String industryCode, String industryName, String subIndustryCode, String subIndustryName, boolean selfRegistered) {}
+    /** "Register your business": the signed-in person creates an organization and becomes its owner. */
+    public record RegisterBusiness(@NotBlank @Size(min = 2, max = 120) String name, @NotBlank @Size(max = 48) String industryCode,
+                                   @Size(max = 48) String subIndustryCode, @Size(max = 500) String description, @Size(max = 300) String website,
+                                   @AssertTrue(message = "Accept the ExiWave Connect business terms.") boolean acceptTerms) {}
     public record OrgStatusChange(@NotNull OrgStatus status, @Size(max = 300) String reason) {}
     public record OrgView(UUID id, String name, String slug, OrgCategory category, OrgStatus status, String description, Map<String, Object> settings,
                           long members, long workflows, long activeWorkflows, long connectors, long services, Instant createdAt, Instant updatedAt, long version,

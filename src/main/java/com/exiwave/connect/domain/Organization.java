@@ -24,6 +24,11 @@ public class Organization {
     @Column(name = "contact_email", length = 255) private String contactEmail;
     @Column(name = "contact_phone", length = 24) private String contactPhone;
     @Column(name = "allowed_link_domains", nullable = false, length = 1000) private String allowedLinkDomains = "";
+    /** Catalogue codes (table industry): sector and optional sub-industry. */
+    @Column(name = "industry_code", length = 48) private String industryCode;
+    @Column(name = "sub_industry_code", length = 48) private String subIndustryCode;
+    /** Created by its owner through "Register your business" (not by a platform admin). */
+    @Column(name = "self_registered", nullable = false) private boolean selfRegistered;
     @Column(name = "created_by") private UUID createdBy;
     @Column(name = "created_at", nullable = false) private Instant createdAt;
     @Column(name = "updated_at", nullable = false) private Instant updatedAt;
@@ -50,6 +55,13 @@ public class Organization {
     public OrgStatus getStatus() { return status; }
     public String getDescription() { return description; }
     public String getSettings() { return settings; }
+    public String getIndustryCode() { return industryCode; }
+    public String getSubIndustryCode() { return subIndustryCode; }
+    public boolean isSelfRegistered() { return selfRegistered; }
+    public void setIndustryCodes(String sector, String sub, ConnectEnums.Industry family, Instant now) {
+        this.industryCode = sector; this.subIndustryCode = sub; if (family != null) this.industry = family; this.updatedAt = now;
+    }
+    public void markSelfRegistered() { this.selfRegistered = true; }
     public UUID getCreatedBy() { return createdBy; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }

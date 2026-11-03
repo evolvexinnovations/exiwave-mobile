@@ -102,6 +102,29 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
                 .defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + props.assistant().openai().apiKey()).build();
         this.model = props.assistant().openai().model();
         this.mapper = mapper;
+        var slow = new org.springframework.http.client.SimpleClientHttpRequestFactory();
+        slow.setConnectTimeout(Duration.ofSeconds(3));
+        slow.setReadTimeout(Duration.ofSeconds(60));
+        this.draftClient = RestClient.builder().baseUrl(props.assistant().openai().baseUrl()).requestFactory(slow)
+                .defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + props.assistant().openai().apiKey()).build();
+    }
+
+    private final RestClient draftClient;
+
+    @Override
+    public Optional<String> draft(List<Map<String, Object>> messages, int maxTokens) {
+        if (messages == null || messages.isEmpty()) return Optional.empty();
+        try {
+            Map<String, Object> body = Map.of("model", model, "messages", messages, "max_tokens", Math.max(256, Math.min(maxTokens, 4000)));
+            JsonNode res = draftClient.post().uri("/chat/completions").contentType(MediaType.APPLICATION_JSON).body(body).retrieve().body(JsonNode.class);
+            String content = res == null ? null : res.path("choices").path(0).path("message").path("content").asText(null);
+            if (content == null || content.isBlank()) { note("empty reply from provider"); return Optional.empty(); }
+            lastOkAt = java.time.Instant.now();
+            return Optional.of(content.trim());
+        } catch (Exception e) {
+            fail(e);
+            return Optional.empty();
+        }
     }
 
     @Override

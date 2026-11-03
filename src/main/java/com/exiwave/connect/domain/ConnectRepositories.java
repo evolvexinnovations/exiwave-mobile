@@ -30,6 +30,7 @@ public final class ConnectRepositories {
         @Query("select o.category, count(o) from Organization o where o.status <> com.exiwave.connect.domain.ConnectEnums.OrgStatus.ARCHIVED group by o.category")
         List<Object[]> countByCategory();
         List<Organization> findByIdIn(Collection<UUID> ids);
+        long countByCreatedByAndSelfRegisteredTrue(UUID createdBy);
     }
 
     public interface Members extends JpaRepository<OrgMember, OrgMember.Key> {

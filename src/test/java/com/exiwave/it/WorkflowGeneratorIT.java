@@ -1,0 +1,98 @@
+package com.exiwave.it;
+
+import com.exiwave.assistant.AssistantAnswerer;
+import com.fasterxml.jackson.databind.JsonNode;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+
+import java.util.*;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.when;
+
+/**
+ * "Describe it, Exi drafts it": the generator returns an editable draft (nothing saved), the draft becomes an ordinary
+ * workflow, and simulating "Hi" shows the generated menu. Exi's AI path is exercised with a stubbed provider reply; when the
+ * provider answers nonsense, the rules draft is used and the owner is told.
+ */
+class WorkflowGeneratorIT extends AbstractIT {
+    @MockitoBean AssistantAnswerer exi;
+
+    static final String HOSPITAL = "I operate a hospital. When a customer sends Hi, display appointment booking, doctor availability, lab reports and emergency assistance. "
+            + "If the customer selects appointment booking, collect the department, doctor, date and preferred time. Connect to our hospital management software.";
+
+    JsonNode ok(org.springframework.test.web.servlet.ResultActions r) throws Exception {
+        var res = r.andReturn();
+        assertThat(res.getResponse().getStatus()).as(res.getResponse().getContentAsString()).isEqualTo(200);
+        return data(res);
+    }
+    int status(org.springframework.test.web.servlet.ResultActions r) throws Exception { return r.andReturn().getResponse().getStatus(); }
+
+    String setUp(Session owner) throws Exception {
+        String orgId = ok(postJson("/api/v1/connect/register", owner, Map.of("name", "City Care Hospital", "industryCode", "HEALTHCARE",
+                "subIndustryCode", "HOSPITALS", "acceptTerms", true))).get("id").asText();
+        ok(postJson("/api/v1/connect/orgs/" + orgId + "/business-accounts", owner,
+                Map.of("handle", "gen" + UUID.randomUUID().toString().substring(0, 6), "displayName", "City Care Hospital")));
+        return orgId;
+    }
+
+    @Test
+    void rulesDraft_becomesAWorkflow_andHiShowsTheGeneratedMenu() throws Exception {
+        when(exi.enabled()).thenReturn(false);
+        Session owner = signUp(), stranger = signUp();
+        String orgId = setUp(owner), o = "/api/v1/connect/orgs/" + orgId;
+
+        assertThat(ok(getAs("/api/v1/connect/workflow-generator", owner)).get("ai").asBoolean()).isFalse();
+        assertThat(status(postJson(o + "/workflows/generate", stranger, Map.of("description", HOSPITAL)))).isEqualTo(404);
+        assertThat(status(postJson(o + "/workflows/generate", owner, Map.of("description", "hi")))).isEqualTo(400);
+
+        JsonNode draft = ok(postJson(o + "/workflows/generate", owner, Map.of("description", HOSPITAL)));
+        assertThat(draft.get("source").asText()).isEqualTo("RULES");
+        assertThat(draft.get("industry").asText()).contains("Healthcare").contains("Hospitals");
+        assertThat(draft.get("businessAccountId").isNull()).isFalse();
+        assertThat(draft.get("menu").toString()).contains("Appointment booking").contains("Emergency assistance\",\"action\":\"HANDOFF");
+        assertThat(draft.get("toSetUp").toString()).contains("hospital management software");
+        assertThat(draft.get("sampleConversation").get(0).asText()).isEqualTo("Customer: Hi");
+        assertThat(ok(getAs(o + "/workflows", owner)).toString()).doesNotContain(draft.get("name").asText());   // nothing saved
+
+        String wf = ok(postJson(o + "/workflows", owner, Map.of("name", draft.get("name").asText(), "definition", draft.get("definition"))))
+                .get("workflow").get("id").asText();
+        String sim = ok(postJson(o + "/workflows/" + wf + "/simulate", owner, Map.of("messages", List.of(Map.of("text", "Hi"))))).toString();
+        assertThat(sim).contains("Welcome to City Care Hospital").contains("Appointment booking").contains("Lab reports");
+        String form = ok(postJson(o + "/workflows/" + wf + "/simulate", owner, Map.of("messages", List.of(Map.of("text", "Hi"), Map.of("text", "1"))))).toString();
+        assertThat(form).contains("Which department would you like?");
+    }
+
+    @Test
+    void exiDraftsFromTheDescription_andNonsenseFallsBackToRules() throws Exception {
+        when(exi.enabled()).thenReturn(true);
+        when(exi.draft(anyList(), anyInt())).thenReturn(Optional.of("""
+                ```json
+                {"name":"City Care help desk","welcome":"Namaste! Welcome to {{business.name}}.","menuTitle":"Pick a service",
+                 "options":[{"label":"Book appointment","action":"FORM","text":"Thanks, our desk will confirm.",
+                             "fields":[{"variable":"department","question":"Which department?","type":"TEXT"},{"variable":"date","question":"Which date?","type":"DATE"}]},
+                            {"label":"Visiting hours","action":"INFO","text":"Visiting hours are 4–7 pm."},
+                            {"label":"Emergency","action":"HANDOFF","text":"Connecting you to our emergency desk."}],
+                 "missing":["Add the real visiting hours"]}
+                ```"""));
+        Session owner = signUp();
+        String orgId = setUp(owner), o = "/api/v1/connect/orgs/" + orgId;
+        assertThat(ok(getAs("/api/v1/connect/workflow-generator", owner)).get("ai").asBoolean()).isTrue();
+
+        JsonNode draft = ok(postJson(o + "/workflows/generate", owner, Map.of("description", HOSPITAL)));
+        assertThat(draft.get("source").asText()).isEqualTo("EXI_AI");
+        assertThat(draft.get("name").asText()).isEqualTo("City Care help desk");
+        assertThat(draft.get("toSetUp").toString()).contains("Add the real visiting hours");
+        assertThat(draft.get("validation").get("valid").asBoolean()).as(draft.get("validation").toString()).isTrue();
+        String wf = ok(postJson(o + "/workflows", owner, Map.of("name", "Exi draft", "definition", draft.get("definition")))).get("workflow").get("id").asText();
+        String sim = ok(postJson(o + "/workflows/" + wf + "/simulate", owner, Map.of("messages", List.of(Map.of("text", "Hi"), Map.of("text", "2"))))).toString();
+        assertThat(sim).contains("Namaste! Welcome to City Care Hospital.").contains("Visiting hours are 4–7 pm.");
+
+        when(exi.draft(anyList(), anyInt())).thenReturn(Optional.of("Sorry, I can't help with that."));
+        JsonNode fallback = ok(postJson(o + "/workflows/generate", owner, Map.of("description", HOSPITAL)));
+        assertThat(fallback.get("source").asText()).isEqualTo("RULES");
+        assertThat(fallback.get("toSetUp").get(0).asText()).contains("didn't answer");
+    }
+}

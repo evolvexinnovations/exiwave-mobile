@@ -1,0 +1,259 @@
+package com.exiwave.connect.ai;
+
+import com.exiwave.connect.ai.Blueprint.Action;
+import com.exiwave.connect.ai.Blueprint.Field;
+import com.exiwave.connect.ai.Blueprint.Option;
+import com.exiwave.connect.workflow.WorkflowDefinition;
+import com.exiwave.connect.workflow.WorkflowDefinition.Edge;
+import com.exiwave.connect.workflow.WorkflowDefinition.Node;
+import com.exiwave.connect.workflow.WorkflowDefinition.Position;
+
+import java.util.*;
+import java.util.regex.Pattern;
+
+/**
+ * Turns a {@link Blueprint} into a regular, editable workflow definition using only existing step types. Pure function:
+ * everything it produces goes through the normal validator, and nothing is saved or published here.
+ */
+public final class BlueprintCompiler {
+    private BlueprintCompiler() {}
+
+    static final int MAX_OPTIONS = 10;
+    static final int MAX_FIELDS = 8;
+    private static final Pattern SECRET = Pattern.compile("(?i).*(otp|pin|password|passcode|cvv|cvc|card ?number|aadhaar|upi ?pin|mpin).*");
+    private static final Pattern VARIABLE = Pattern.compile("[A-Za-z][A-Za-z0-9_]{0,31}");
+
+    public record Compiled(WorkflowDefinition definition, List<String> notes, List<String> sampleConversation) {}
+
+    public static Compiled compile(Blueprint bp, UUID businessAccountId) {
+        Ctx c = new Ctx();
+        Map<String, Object> trig = new LinkedHashMap<>();
+        if (businessAccountId != null) trig.put("businessAccountId", businessAccountId.toString());
+        trig.put("entry", true);
+        c.node("greet", "TRIGGER_GREETING", "Customer says Hi", 0, 0, trig);
+        String welcome = clip(nonBlank(bp.welcome(), "Welcome to {{business.name}}!"), 1000);
+        c.node("welcome", "SEND_TEXT", "Welcome", 0, 140, Map.of("text", welcome));
+        c.edge("greet", "welcome", "out");
+        List<Option> opts = sanitize(bp.options(), true, c.notes);
+        if (opts.isEmpty()) opts = List.of(new Option("Talk to us", null, Action.HANDOFF, null, List.of(), null, null, List.of()));
+        String menuTitle = clip(nonBlank(bp.menuTitle(), "How can we help you today?"), 500);
+        menu(c, "menu", "Main menu", menuTitle, opts, 0, 280, "welcome", "out", true);
+        c.sample.add(0, "Customer: Hi");
+        c.sample.add(1, "Business: " + welcome.replace("{{business.name}}", "<your business>"));
+        List<String> notes = new ArrayList<>(c.notes);
+        if (bp.missing() != null) for (String m : bp.missing()) if (m != null && !m.isBlank() && notes.size() < 20) notes.add(clip(m.trim(), 300));
+        return new Compiled(new WorkflowDefinition(c.nodes, c.edges), dedupe(notes), c.sample);
+    }
+
+    private static void menu(Ctx c, String id, String label, String title, List<Option> opts, double x, double y, String from, String port, boolean top) {
+        List<Map<String, Object>> o = new ArrayList<>();
+        Set<String> ids = new HashSet<>();
+        for (Option op : opts) o.add(Map.of("id", c.optionId(op.label(), ids), "label", clip(op.label(), 60)));
+        c.node(id, "SERVICE_MENU", label, x, y, Map.of("title", title, "options", o));
+        c.edge(from, id, port);
+        if (top) {
+            c.sample.add("Business: " + title);
+            for (int i = 0; i < opts.size(); i++) c.sample.add("   " + (i + 1) + ". " + opts.get(i).label());
+        }
+        double span = 300;
+        for (int i = 0; i < opts.size(); i++) {
+            Option op = opts.get(i);
+            double bx = x + (i - (opts.size() - 1) / 2.0) * span * (top ? 1 : 0.8);
+            branch(c, id + "_" + i, op, bx, y + 170, id, String.valueOf(o.get(i).get("id")), top && i == 0);
+        }
+    }
+
+    private static void branch(Ctx c, String id, Option op, double x, double y, String from, String port, boolean narrate) {
+        String label = op.label();
+        if (narrate) c.sample.add("Customer: (taps) " + label);
+        switch (op.action()) {
+            case INFO -> {
+                String text = nonBlank(op.text(), null);
+                if (text == null) { text = label + " — tell customers about this here."; c.notes.add("Write the text customers see for \"" + label + "\"."); }
+                c.node(id, "SEND_TEXT", label, x, y, Map.of("text", clip(text, 1000)));
+                c.edge(from, id, port);
+                c.node(id + "_end", "END_CONVERSATION", "Anything else?", x, y + 140, Map.of("text", "Anything else I can help with?", "offerMenu", true));
+                c.edge(id, id + "_end", "out");
+                if (narrate) c.sample.add("Business: " + clip(text, 120));
+            }
+            case FORM -> {
+                List<Field> fields = fields(op.fields(), c.notes, label);
+                if (fields.isEmpty()) fields = List.of(new Field("details", "Please tell us what you need.", "TEXT"));
+                String prev = from, prevPort = port;
+                double yy = y;
+                for (int i = 0; i < fields.size(); i++) {
+                    Field f = fields.get(i);
+                    String nid = id + "_q" + i;
+                    c.node(nid, "USER_INPUT", clip(f.question(), 60), x, yy, Map.of("prompt", clip(f.question(), 500), "variable", f.variable(), "inputType", type(f.type()), "attempts", 2));
+                    c.edge(prev, nid, prevPort);
+                    if (narrate) { c.sample.add("Business: " + f.question()); c.sample.add("Customer: <answer>"); }
+                    prev = nid; prevPort = "out"; yy += 130;
+                }
+                StringBuilder summary = new StringBuilder("Please confirm:");
+                StringBuilder details = new StringBuilder();
+                for (Field f : fields) { summary.append("\n• ").append(human(f.variable())).append(": {{vars.").append(f.variable()).append("}}"); details.append(human(f.variable())).append(": {{vars.").append(f.variable()).append("}}\n"); }
+                c.node(id + "_ok", "CONFIRMATION", "Confirm", x, yy, Map.of("text", clip(summary.toString(), 1000)));
+                c.edge(prev, id + "_ok", prevPort);
+                c.node(id + "_task", "CREATE_REVIEW_TASK", label + " request", x, yy + 130, Map.of("title", clip(label + " — {{customer.name}}", 120),
+                        "details", clip(details.toString().trim(), 1000), "priority", "NORMAL"));
+                c.edge(id + "_ok", id + "_task", "yes");
+                String thanks = clip(nonBlank(op.text(), "Thank you! Our team has your request and will reply here soon."), 1000);
+                c.node(id + "_thanks", "SEND_TEXT", "Thank you", x, yy + 260, Map.of("text", thanks));
+                c.edge(id + "_task", id + "_thanks", "out");
+                c.node(id + "_end", "END_CONVERSATION", "Anything else?", x, yy + 390, Map.of("text", "Anything else I can help with?", "offerMenu", true));
+                c.edge(id + "_thanks", id + "_end", "out");
+                c.node(id + "_no", "END_CONVERSATION", "Not now", x + 220, yy + 130, Map.of("text", "No problem — nothing was sent.", "offerMenu", true));
+                c.edge(id + "_ok", id + "_no", "no");
+                if (narrate) { c.sample.add("Business: " + summary.toString().replace("\n", " ")); c.sample.add("Customer: (taps) Yes"); c.sample.add("Business: " + thanks); }
+            }
+            case PRODUCTS -> {
+                Map<String, Object> cfg = new LinkedHashMap<>();
+                cfg.put("title", clip(label, 120));
+                if (op.category() != null && !op.category().isBlank()) cfg.put("category", clip(op.category().trim(), 60));
+                cfg.put("itemType", "ANY");
+                cfg.put("limit", 10);
+                c.node(id, "PRODUCT_LIST", label, x, y, cfg);
+                c.edge(from, id, port);
+                c.node(id + "_item", "PRODUCT_DETAILS", "Details", x, y + 140, Map.of("showLink", true));
+                c.edge(id, id + "_item", "selected");
+                c.node(id + "_end", "END_CONVERSATION", "Anything else?", x, y + 280, Map.of("text", "Anything else I can help with?", "offerMenu", true));
+                c.edge(id + "_item", id + "_end", "out");
+                c.node(id + "_none", "END_CONVERSATION", "Nothing to show", x + 220, y + 140, Map.of("text", "We'll have this ready soon.", "offerMenu", true));
+                c.edge(id, id + "_none", "other");
+                c.notes.add("Add published items" + (cfg.containsKey("category") ? " in the category \"" + cfg.get("category") + "\"" : "") + " to your Product Catalog for \"" + label + "\".");
+                if (narrate) c.sample.add("Business: (cards from your catalog)");
+            }
+            case LOOKUP -> {
+                Field ref = op.fields() == null || op.fields().isEmpty() ? null : fields(op.fields(), c.notes, label).stream().findFirst().orElse(null);
+                if (ref == null) ref = new Field("reference", "Please share your reference number.", "TEXT");
+                c.node(id + "_q", "USER_INPUT", clip(ref.question(), 60), x, y, Map.of("prompt", clip(ref.question(), 500), "variable", ref.variable(), "inputType", type(ref.type()), "attempts", 2));
+                c.edge(from, id + "_q", port);
+                c.node(id + "_api", "CALL_API", "Look up: " + label, x, y + 130, Map.of("method", "GET", "path", "/" + slug(label) + "?ref={{vars." + ref.variable() + "}}"));
+                c.edge(id + "_q", id + "_api", "out");
+                c.node(id + "_res", "SEND_TEXT", "Result", x, y + 260, Map.of("text", "Here are the details: {{nodes." + id + "_api.output.body.summary}}"));
+                c.edge(id + "_api", id + "_res", "out");
+                c.node(id + "_end", "END_CONVERSATION", "Anything else?", x, y + 390, Map.of("text", "Anything else I can help with?", "offerMenu", true));
+                c.edge(id + "_res", id + "_end", "out");
+                c.node(id + "_err", "HANDOFF", "Couldn't check", x + 220, y + 260, Map.of("message", "We couldn't check that right now — a person from our team will reply here.",
+                        "title", clip(label + " — lookup failed", 120), "priority", "NORMAL"));
+                c.edge(id + "_api", id + "_err", "error");
+                String system = op.system() == null || op.system().isBlank() ? "your system" : op.system().trim();
+                c.notes.add("\"" + label + "\" needs " + system + ": add it under Connectors (base URL + credentials), pick it on the \"Look up\" step and set the path. "
+                        + "The reply text uses {{nodes." + id + "_api.output.body.summary}} — change it to your system's field.");
+                if (narrate) { c.sample.add("Business: " + ref.question()); c.sample.add("Customer: <answer>"); c.sample.add("Business: Here are the details: … (from " + system + ")"); }
+            }
+            case HANDOFF -> {
+                boolean urgent = label.toLowerCase(Locale.ROOT).matches(".*(emergency|urgent|ambulance|fraud|block|stolen|lost).*");
+                String msg = clip(nonBlank(op.text(), urgent ? "Connecting you to our team right away." : "A person from our team will reply here shortly."), 1000);
+                c.node(id, "HANDOFF", label, x, y, Map.of("message", msg, "title", clip(label + " — {{customer.name}}", 120), "priority", urgent ? "HIGH" : "NORMAL"));
+                c.edge(from, id, port);
+                if (urgent) c.notes.add("\"" + label + "\" is marked HIGH priority. If it is a real emergency service, also show your emergency phone number in the message.");
+                if (narrate) c.sample.add("Business: " + msg);
+            }
+            case SUBMENU -> {
+                List<Option> subs = sanitize(op.submenu(), false, c.notes);
+                if (subs.isEmpty()) { branch(c, id, new Option(label, op.description(), Action.INFO, op.text(), List.of(), null, null, List.of()), x, y, from, port, narrate); return; }
+                menu(c, id, label, clip(nonBlank(op.text(), label + " — choose one:"), 500), subs, x, y, from, port, false);
+                if (narrate) { c.sample.add("Business: " + label + " — choose one:"); subs.forEach(s -> c.sample.add("   • " + s.label())); }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    private static List<Option> sanitize(List<Option> in, boolean allowSub, List<String> notes) {
+        List<Option> out = new ArrayList<>();
+        if (in == null) return out;
+        for (Option o : in) {
+            if (o == null || o.label() == null || o.label().isBlank()) continue;
+            if (out.size() >= MAX_OPTIONS) { notes.add("Only the first 10 options were used (a menu shows at most 10)."); break; }
+            Action a = o.action() == null ? Action.INFO : o.action();
+            if (a == Action.SUBMENU && !allowSub) a = Action.INFO;
+            out.add(new Option(cleanLabel(o.label()), o.description(), a, o.text(), o.fields() == null ? List.of() : o.fields(), o.category(), o.system(),
+                    o.submenu() == null ? List.of() : o.submenu()));
+        }
+        return out;
+    }
+
+    private static List<Field> fields(List<Field> in, List<String> notes, String label) {
+        List<Field> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        if (in == null) return out;
+        for (Field f : in) {
+            if (f == null || f.question() == null || f.question().isBlank()) continue;
+            String v = f.variable() == null || f.variable().isBlank() ? camel(f.question()) : camel(f.variable());
+            if (SECRET.matcher(v).matches() || SECRET.matcher(f.question()).matches()) {
+                notes.add("\"" + label + "\": a question about OTP / PIN / password / card data was left out — never collect those in chat.");
+                continue;
+            }
+            if (!VARIABLE.matcher(v).matches() || !seen.add(v)) continue;
+            String q = f.question().trim();
+            if (!q.endsWith("?") && !q.endsWith(".") && q.split("\\s+").length <= 4) q = "Please share your " + q.toLowerCase(Locale.ROOT) + ".";
+            out.add(new Field(v, clip(q, 500), f.type()));
+            if (out.size() >= MAX_FIELDS) break;
+        }
+        return out;
+    }
+
+    static String camel(String s) {
+        String[] w = s.replaceAll("[^A-Za-z0-9 ]", " ").trim().toLowerCase(Locale.ROOT).split("\\s+");
+        StringBuilder b = new StringBuilder();
+        for (String x : w) {
+            if (x.isEmpty() || Set.of("please", "share", "your", "the", "a", "an", "what", "is", "which", "you", "would", "like", "enter", "tell", "us").contains(x) && w.length > 1) continue;
+            b.append(b.length() == 0 ? x : Character.toUpperCase(x.charAt(0)) + x.substring(1));
+            if (b.length() > 28) break;
+        }
+        String v = b.length() == 0 ? "answer" : b.toString();
+        if (!Character.isLetter(v.charAt(0))) v = "v" + v;
+        return v.length() > 32 ? v.substring(0, 32) : v;
+    }
+
+    private static String human(String variable) {
+        String s = variable.replaceAll("([a-z])([A-Z])", "$1 $2").toLowerCase(Locale.ROOT);
+        return Character.toUpperCase(s.charAt(0)) + s.substring(1);
+    }
+
+    private static String type(String t) {
+        if (t == null) return "TEXT";
+        String u = t.trim().toUpperCase(Locale.ROOT);
+        return Set.of("TEXT", "NUMBER", "EMAIL", "PHONE", "DATE").contains(u) ? u : "TEXT";
+    }
+
+    static String slug(String s) {
+        String x = s.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-").replaceAll("(^-+|-+$)", "");
+        if (x.isEmpty()) x = "option";
+        if (!Character.isLetterOrDigit(x.charAt(0))) x = "o" + x;
+        return x.length() > 28 ? x.substring(0, 28).replaceAll("-+$", "") : x;
+    }
+
+    private static String cleanLabel(String s) {
+        String t = s.trim().replaceAll("\\s+", " ").replaceAll("^[-•*\\d.)\\s]+", "");
+        if (t.isEmpty()) t = s.trim();
+        t = Character.toUpperCase(t.charAt(0)) + t.substring(1);
+        return t.length() > 60 ? t.substring(0, 60) : t;
+    }
+
+    private static String nonBlank(String s, String d) { return s == null || s.isBlank() ? d : s.trim(); }
+
+    private static String clip(String s, int n) { return s == null ? "" : s.length() > n ? s.substring(0, n) : s; }
+
+    private static List<String> dedupe(List<String> in) { return new ArrayList<>(new LinkedHashSet<>(in)); }
+
+    private static final class Ctx {
+        final List<Node> nodes = new ArrayList<>();
+        final List<Edge> edges = new ArrayList<>();
+        final List<String> notes = new ArrayList<>();
+        final List<String> sample = new ArrayList<>();
+        void node(String id, String type, String label, double x, double y, Map<String, Object> cfg) {
+            nodes.add(new Node(id, type, clip(label, 120), new Position(Math.round(x), Math.round(y)), cfg, null, null));
+        }
+        void edge(String from, String to, String port) { edges.add(new Edge(from + "-" + port + "-" + to, from, to, port)); }
+        String optionId(String label, Set<String> used) {
+            String base = slug(label);
+            if (base.length() > 30) base = base.substring(0, 30);
+            String id = base;
+            for (int i = 2; !used.add(id); i++) id = (base.length() > 28 ? base.substring(0, 28) : base) + "-" + i;
+            return id;
+        }
+    }
+}

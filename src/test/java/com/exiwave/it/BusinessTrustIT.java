@@ -43,7 +43,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  */
 @TestPropertySource(properties = {"exiwave.mail.provider=memory", "exiwave.connect.trust.enforce=true",
         "exiwave.connect.trust.razorpay.key-id=rzp_test_local", "exiwave.connect.trust.razorpay.key-secret=local-key-secret",
-        "exiwave.connect.trust.razorpay.webhook-secret=local-webhook-secret", "exiwave.connect.trust.report-threshold=2"})
+        "exiwave.connect.trust.razorpay.webhook-secret=local-webhook-secret", "exiwave.connect.trust.report-threshold=2",
+        // Background workers off: other test contexts (gate OFF) share this database; this one must not answer their chats.
+        "exiwave.connect.engine.enabled=false"})
 class BusinessTrustIT extends AbstractIT {
     static HttpServer razorpay;
     static final AtomicInteger orders = new AtomicInteger();

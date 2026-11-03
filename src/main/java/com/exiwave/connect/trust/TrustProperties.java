@@ -16,10 +16,13 @@ import java.time.Duration;
  * @param tickValidDays    how long an approved tick lasts before it must be renewed
  * @param reportThreshold  distinct customer reports within {@code reportWindow} that put a business on hold automatically
  * @param razorpay         payment gateway credentials (Secrets Manager in production)
+ * @param selfRegistration anyone signed in may register their business (organization) in the console; nothing goes live
+ *                         before verification and a plan either way
+ * @param maxSelfRegistered organizations one person may register themselves
  */
 @ConfigurationProperties(prefix = "exiwave.connect.trust")
 public record TrustProperties(Boolean enforce, Long monthlyPaise, Long yearlyPaise, String currency, Integer tickValidDays,
-                              Integer reportThreshold, Duration reportWindow, Razorpay razorpay) {
+                              Integer reportThreshold, Duration reportWindow, Razorpay razorpay, Boolean selfRegistration, Integer maxSelfRegistered) {
     public TrustProperties {
         if (enforce == null) enforce = true;
         if (monthlyPaise == null) monthlyPaise = 39_900L;
@@ -29,6 +32,8 @@ public record TrustProperties(Boolean enforce, Long monthlyPaise, Long yearlyPai
         if (reportThreshold == null) reportThreshold = 5;
         if (reportWindow == null) reportWindow = Duration.ofDays(7);
         if (razorpay == null) razorpay = new Razorpay(null, null, null, null);
+        if (selfRegistration == null) selfRegistration = true;
+        if (maxSelfRegistered == null) maxSelfRegistered = 3;
     }
 
     public boolean enforced() { return Boolean.TRUE.equals(enforce); }
