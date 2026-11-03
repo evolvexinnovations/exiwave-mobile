@@ -256,6 +256,20 @@ exiwave:
       max-retry-attempts: 5
       max-retry-backoff: PT30S
       max-queued: 500
+    # Business trust: category ticks (reviewed verification + fraud checks) and paid plans before publishing.
+    trust:
+      enforce: ${EXIWAVE_CONNECT_TRUST_ENFORCE:true}
+      monthly-paise: ${EXIWAVE_PLAN_MONTHLY_PAISE:39900}      # ₹399 / month
+      yearly-paise: ${EXIWAVE_PLAN_YEARLY_PAISE:399000}       # ₹3,990 / year (set the real yearly price)
+      currency: INR
+      tick-valid-days: 365
+      report-threshold: 5
+      report-window: P7D
+      razorpay:
+        key-id: ${EXIWAVE_RAZORPAY_KEY_ID:}
+        key-secret: ${EXIWAVE_RAZORPAY_KEY_SECRET:}
+        webhook-secret: ${EXIWAVE_RAZORPAY_WEBHOOK_SECRET:}
+        base-url: https://api.razorpay.com
     http:
       connect-timeout: PT5S
       request-timeout: PT15S

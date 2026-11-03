@@ -137,9 +137,12 @@ resource "aws_acm_certificate_validation" "web" {
 }
 
 # ------------------------------------------------------------------ edge behaviour
-# exiwave.org/anything → https://www.exiwave.org/anything (keeps the #/route, which never reaches the server).
+# Edge request handling for the website (www):
+#  - exiwave.org/anything -> https://www.exiwave.org/anything (when web_redirect_apex; keeps the #/route).
+#  - /console -> /console/ (the ExiWave Connect / Admin console, a separate build under /console/).
+#  - any path ending in "/" serves that folder's index.html (S3 REST origins have no directory index).
 resource "aws_cloudfront_function" "web_redirect" {
-  count   = local.web_enabled && var.web_redirect_apex ? 1 : 0
+  count   = local.web_enabled ? 1 : 0
   name    = "${local.name}-web-apex-redirect"
   runtime = "cloudfront-js-2.0"
   publish = true
@@ -147,10 +150,17 @@ resource "aws_cloudfront_function" "web_redirect" {
     function handler(event) {
       var req = event.request;
       var host = req.headers.host && req.headers.host.value;
-      if (host === '${var.domain_name}') {
-        var qs = Object.keys(req.querystring).map(function (k) { return k + '=' + req.querystring[k].value; }).join('&');
+      var qs = Object.keys(req.querystring).map(function (k) { return k + '=' + req.querystring[k].value; }).join('&');
+      if (${var.web_redirect_apex ? "true" : "false"} && host === '${var.domain_name}') {
         return { statusCode: 301, statusDescription: 'Moved Permanently',
                  headers: { location: { value: 'https://${var.web_domain}' + req.uri + (qs ? '?' + qs : '') } } };
+      }
+      if (req.uri === '/console') {
+        return { statusCode: 301, statusDescription: 'Moved Permanently',
+                 headers: { location: { value: '/console/' + (qs ? '?' + qs : '') } } };
+      }
+      if (req.uri.length > 1 && req.uri.charAt(req.uri.length - 1) === '/') {
+        req.uri = req.uri + 'index.html';
       }
       return req;
     }
@@ -197,13 +207,16 @@ resource "aws_cloudfront_response_headers_policy" "web" {
       override = true
       content_security_policy = join("; ", [
         "default-src 'self'",
-        "script-src 'self'",
+        # Razorpay Checkout (business plan payments in the console at /console/)
+        "script-src 'self' https://checkout.razorpay.com",
         # React / React Flow set inline style attributes. Fonts are self-hosted (@fontsource/inter).
         "style-src 'self' 'unsafe-inline'",
         "font-src 'self' data:",
-        "img-src 'self' data: blob:",
+        "img-src 'self' data: blob: https://*.razorpay.com",
         "media-src 'self' blob:",
-        "connect-src 'self'", # static website: no API calls
+        # The console at /console/ calls the ExiWave API (REST + realtime websocket) and Razorpay Checkout.
+        "connect-src 'self' https://${local.web_api_origin} wss://${local.web_api_origin} https://api.razorpay.com https://lumberjack.razorpay.com",
+        "frame-src https://api.razorpay.com https://checkout.razorpay.com",
         "worker-src 'self' blob:",
         "frame-ancestors 'none'",
         "base-uri 'self'",
@@ -215,7 +228,7 @@ resource "aws_cloudfront_response_headers_policy" "web" {
   custom_headers_config {
     items {
       header   = "Permissions-Policy"
-      value    = "camera=(), microphone=(), geolocation=(), payment=()"
+      value    = "camera=(), microphone=(), geolocation=(), payment=(self \"https://api.razorpay.com\")"
       override = true
     }
   }
@@ -245,12 +258,9 @@ resource "aws_cloudfront_distribution" "web" {
     compress                   = true
     cache_policy_id            = aws_cloudfront_cache_policy.web[0].id
     response_headers_policy_id = aws_cloudfront_response_headers_policy.web[0].id
-    dynamic "function_association" {
-      for_each = var.web_redirect_apex ? [1] : []
-      content {
-        event_type   = "viewer-request"
-        function_arn = aws_cloudfront_function.web_redirect[0].arn
-      }
+    function_association {
+      event_type   = "viewer-request"
+      function_arn = aws_cloudfront_function.web_redirect[0].arn
     }
   }
 

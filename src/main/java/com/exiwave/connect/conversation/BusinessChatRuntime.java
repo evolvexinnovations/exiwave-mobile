@@ -111,12 +111,16 @@ public class BusinessChatRuntime {
     /** Parsed definitions of immutable published versions. */
     private final Map<UUID, WorkflowDefinition> definitions = new ConcurrentHashMap<>();
 
+    private final com.exiwave.connect.trust.TrustGate trust;
+
     public BusinessChatRuntime(ConnectRepositories.BusinessAccounts businesses, ConnectRepositories.Organizations orgs, ConnectRepositories.Workflows workflows,
                                ConnectRepositories.Versions versions, ConnectRepositories.Executions executions, ConnectRepositories.NodeExecutions nodeRuns,
                                ConnectRepositories.Conversations conversations, ConnectRepositories.ConversationMessages messages, ConnectRepositories.Tasks tasks,
                                BusinessMessenger messenger, MessagingService messaging, NodeHandlers handlers, CatalogService catalog, SecretCipher cipher,
                                UserRepository users, RateLimiter rateLimiter, NamedParameterJdbcTemplate jdbc, PlatformTransactionManager txm,
-                               ConnectProperties props, Clock clock, MeterRegistry metrics, com.exiwave.connect.alerts.AlertService alerts) {
+                               ConnectProperties props, Clock clock, MeterRegistry metrics, com.exiwave.connect.alerts.AlertService alerts,
+                               com.exiwave.connect.trust.TrustGate trust) {
+        this.trust = trust;
         this.alerts = alerts;
         this.businesses = businesses;
         this.orgs = orgs;
@@ -273,6 +277,11 @@ public class BusinessChatRuntime {
             // Alerts first: LINK <code>, STOP ALERTS and "Was this you?" answers never reach a workflow.
             String alertReply = alerts.handleChat(agent.account(), customer, in.text(), in.choice());
             if (alertReply != null) out.add(ConversationEngine.textBody(alertReply));
+            // No automated answers without an active category tick and a paid plan; people already handling a chat keep it.
+            else if (!trust.canAnswer(b) && conversations.findOpen(b.getId(), customer).filter(c -> c.getStatus() == ConversationStatus.HANDOFF).isEmpty()) {
+                metrics.counter("exiwave.connect.chat.unavailable").increment();
+                out.add(ConversationEngine.textBody(b.getDisplayName() + "'s automated assistant isn't available right now. Please try again later."));
+            }
             else out.addAll(route(agent, org, customer, in, now));
         }
         messenger.send(agent, customer, out);

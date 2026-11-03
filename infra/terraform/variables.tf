@@ -235,3 +235,28 @@ variable "giphy_secret_enabled" {
   default     = false
   description = "Set true after storing a GIPHY API key in <name>/giphy-api-key. Turns on GIF and sticker search in chats."
 }
+
+# ------------------------------------------------------------------ ExiWave Connect business plans
+variable "razorpay_key_id" {
+  type        = string
+  default     = ""
+  description = "Razorpay key id (rzp_live_… or rzp_test_…). Public — the browser needs it to open Checkout. The key secret goes to Secrets Manager."
+}
+
+variable "razorpay_secret_enabled" {
+  type        = bool
+  default     = false
+  description = "Set true after storing the Razorpay key secret in <name>/razorpay-key-secret and the webhook secret in <name>/razorpay-webhook-secret."
+}
+
+variable "plan_monthly_paise" {
+  type        = number
+  default     = 39900
+  description = "Monthly business plan price in paise (₹399 = 39900)."
+}
+
+variable "plan_yearly_paise" {
+  type        = number
+  default     = 399000
+  description = "Yearly business plan price in paise (₹3,990 = 399000)."
+}

@@ -21,6 +21,14 @@ public class BusinessAccount {
     @Column(nullable = false) private boolean verified;
     @Column(name = "verified_at") private Instant verifiedAt;
     @Column(name = "verified_by") private UUID verifiedBy;
+    @Enumerated(EnumType.STRING) @Column(length = 24) private com.exiwave.connect.domain.ConnectEnums.Industry category;
+    /** The category tick: UNVERIFIED | PENDING | VERIFIED | REJECTED | SUSPENDED | REVOKED | EXPIRED (set only by the server). */
+    @Column(name = "tick_status", nullable = false, length = 16) private String tickStatus = "UNVERIFIED";
+    @Column(name = "tick_expires_at") private Instant tickExpiresAt;
+    /** Paid plan: MONTHLY | YEARLY, active while planExpiresAt is in the future. */
+    @Column(name = "plan_interval", length = 8) private String planInterval;
+    @Column(name = "plan_expires_at") private Instant planExpiresAt;
+    @Column(name = "plan_notified_at") private Instant planNotifiedAt;
     @Column(name = "created_by") private UUID createdBy;
     @Column(name = "created_at", nullable = false) private Instant createdAt;
     @Column(name = "updated_at", nullable = false) private Instant updatedAt;
@@ -47,6 +55,24 @@ public class BusinessAccount {
     public boolean isVerified() { return verified; }
     public Instant getVerifiedAt() { return verifiedAt; }
     public BusinessAccount setVerified(boolean v, UUID by, Instant at) { this.verified = v; this.verifiedBy = v ? by : null; this.verifiedAt = v ? at : null; return this; }
+    public com.exiwave.connect.domain.ConnectEnums.Industry getCategory() { return category; }
+    public BusinessAccount setCategory(com.exiwave.connect.domain.ConnectEnums.Industry v) { this.category = v; return this; }
+    public String getTickStatus() { return tickStatus; }
+    public Instant getTickExpiresAt() { return tickExpiresAt; }
+    /** Keeps the legacy {@code verified} flag (directory listing, badge) in step with the tick. */
+    public BusinessAccount setTick(String status, Instant expiresAt, UUID by, Instant now) {
+        this.tickStatus = status;
+        if ("VERIFIED".equals(status)) { if (expiresAt != null) this.tickExpiresAt = expiresAt; setVerified(true, by, now); }
+        else setVerified(false, null, null);
+        return this;
+    }
+    public boolean tickActive(Instant now) { return "VERIFIED".equals(tickStatus) && (tickExpiresAt == null || tickExpiresAt.isAfter(now)); }
+    public String getPlanInterval() { return planInterval; }
+    public Instant getPlanExpiresAt() { return planExpiresAt; }
+    public Instant getPlanNotifiedAt() { return planNotifiedAt; }
+    public BusinessAccount setPlan(String interval, Instant expiresAt) { this.planInterval = interval; this.planExpiresAt = expiresAt; this.planNotifiedAt = null; return this; }
+    public BusinessAccount setPlanNotifiedAt(Instant v) { this.planNotifiedAt = v; return this; }
+    public boolean planActive(Instant now) { return planExpiresAt != null && planExpiresAt.isAfter(now); }
     public UUID getCreatedBy() { return createdBy; }
     public BusinessAccount setCreatedBy(UUID v) { this.createdBy = v; return this; }
     public Instant getCreatedAt() { return createdAt; }

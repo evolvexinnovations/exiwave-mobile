@@ -61,10 +61,12 @@ public class BusinessAccountService {
     private final RateLimiter rateLimiter;
     private final AuditService audit;
     private final Clock clock;
+    private final com.exiwave.connect.trust.TrustGate trust;
 
     public BusinessAccountService(ConnectRepositories.BusinessAccounts accounts, ConnectRepositories.AgentKeys agentKeys, ConnectRepositories.Organizations orgs,
                                   UserRepository users, DeviceRepository devices, PolicyService policies, SecretCipher cipher, ConnectAccess access,
-                                  RateLimiter rateLimiter, AuditService audit, Clock clock) {
+                                  RateLimiter rateLimiter, AuditService audit, Clock clock, com.exiwave.connect.trust.TrustGate trust) {
+        this.trust = trust;
         this.accounts = accounts;
         this.agentKeys = agentKeys;
         this.orgs = orgs;
@@ -111,7 +113,8 @@ public class BusinessAccountService {
         devices.save(agent);
 
         BusinessAccount b = BusinessAccount.create().setOrgId(ctx.orgId()).setUserId(u.getId()).setAgentDeviceId(agent.getId()).setHandle(handle)
-                .setDisplayName(name).setAbout(trim(req.about())).setStatus(BusinessStatus.ACTIVE).setCreatedBy(me.userId()).setCreatedAt(now).setUpdatedAt(now);
+                .setDisplayName(name).setAbout(trim(req.about())).setStatus(BusinessStatus.ACTIVE).setCreatedBy(me.userId()).setCreatedAt(now).setUpdatedAt(now)
+                .setCategory(req.category() != null ? req.category() : ctx.org().getIndustry());
         accounts.saveAndFlush(b);
         agentKeys.save(new BusinessAgentKey(b.getId(), agent.getKeyVersion(), cipher.encrypt(keys.toJson()), now));
 
@@ -135,8 +138,13 @@ public class BusinessAccountService {
         if (req.displayName() != null) b.setDisplayName(req.displayName().trim());
         if (req.about() != null) b.setAbout(trim(req.about()));
         if (req.status() != null) b.setStatus(req.status());
-        // A verified badge vouches for a name: renaming removes it until a platform admin verifies again.
-        if (renamed && b.isVerified()) b.setVerified(false, null, null);
+        if (req.category() != null && req.category() != b.getCategory()) {
+            if (b.tickActive(now) || "PENDING".equals(b.getTickStatus()))
+                throw ApiException.invalidState("The category is part of the verification. Ask for a new verification to change it.");
+            b.setCategory(req.category());
+        }
+        // A tick vouches for a name: renaming removes it until ExiWave reviews the business again.
+        if (renamed && (b.isVerified() || b.tickActive(now))) b.setTick("UNVERIFIED", null, null, now);
         b.setUpdatedAt(now);
         accounts.save(b);
         users.findById(b.getUserId()).ifPresent(u -> { u.updateProfile(b.getDisplayName(), b.getAbout(), now); users.save(u); });
@@ -176,7 +184,11 @@ public class BusinessAccountService {
     public BusinessAccountView verify(AuthenticatedUser me, UUID id, boolean verified) {
         access.requirePlatform(me);
         BusinessAccount b = accounts.findById(id).orElseThrow(() -> ApiException.notFound("Business account"));
-        b.setVerified(verified, me.userId(), clock.instant()).setUpdatedAt(clock.instant());
+        // With trust enforcement, a tick only comes from an approved verification request (fraud checks + review).
+        if (verified && trust.enforced())
+            throw ApiException.invalidState("Ticks are granted by approving the business's verification request (Admin → Business verification).");
+        Instant now = clock.instant();
+        b.setTick(verified ? "VERIFIED" : "REVOKED", verified ? now.plus(Duration.ofDays(365)) : null, me.userId(), now).setUpdatedAt(now);
         accounts.save(b);
         audit.recordOrg(b.getOrgId(), me.userId(), me.deviceId(), verified ? "BUSINESS_ACCOUNT_VERIFIED" : "BUSINESS_ACCOUNT_UNVERIFIED", "business_account", id.toString(), "SUCCESS", "@" + b.getHandle());
         return view(b);
@@ -277,14 +289,18 @@ public class BusinessAccountService {
 
     private BusinessAccountView view(BusinessAccount b) {
         BusinessAgentKey k = agentKeys.findByBusinessAccountIdOrderByKeyVersionDesc(b.getId()).stream().filter(BusinessAgentKey::isActive).findFirst().orElse(null);
+        Instant now = clock.instant();
         return new BusinessAccountView(b.getId(), b.getOrgId(), b.getUserId(), b.getHandle(), b.getDisplayName(), b.getAbout(), b.getStatus(), b.isVerified(),
-                b.getVerifiedAt(), k == null ? 0 : k.getKeyVersion(), k == null ? null : k.getCreatedAt(), b.getCreatedAt(), b.getUpdatedAt(), b.getVersion());
+                b.getVerifiedAt(), k == null ? 0 : k.getKeyVersion(), k == null ? null : k.getCreatedAt(), b.getCreatedAt(), b.getUpdatedAt(), b.getVersion(),
+                b.getCategory(), "VERIFIED".equals(b.getTickStatus()) && !b.tickActive(now) ? "EXPIRED" : b.getTickStatus(), b.getTickExpiresAt(),
+                b.planActive(now), b.getPlanInterval(), b.getPlanExpiresAt());
     }
 
     private static BusinessDirectoryEntry entry(BusinessAccount b, Organization o) {
         return new BusinessDirectoryEntry(b.getId(), b.getUserId(), b.getHandle(), b.getDisplayName(), b.getAbout(), b.isVerified(),
                 o == null ? null : o.getName(), o == null ? null : o.getIndustry(), o == null ? null : o.getLogoUrl(), o == null ? null : o.getWebsite(),
-                b.getStatus() == BusinessStatus.ACTIVE && o != null && o.getStatus() == OrgStatus.ACTIVE);
+                b.getStatus() == BusinessStatus.ACTIVE && o != null && o.getStatus() == OrgStatus.ACTIVE,
+                b.isVerified() ? b.getCategory() : null, b.isVerified() && b.getCategory() != null ? com.exiwave.connect.trust.BusinessVerificationService.label(b.getCategory()) : null);
     }
 
     private static String trim(String s) { return s == null ? "" : s.trim(); }

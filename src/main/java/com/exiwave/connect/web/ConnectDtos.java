@@ -34,15 +34,25 @@ public final class ConnectDtos {
                           OrgProfile profile, long businessAccounts, long catalogItems) {}
 
     // ---------------------------------------------------------------- business accounts (M1)
-    public record CreateBusinessAccount(@NotBlank @Size(max = 30) String handle, @NotBlank @Size(max = 80) String displayName, @Size(max = 200) String about) {}
-    public record UpdateBusinessAccount(@Size(min = 1, max = 80) String displayName, @Size(max = 200) String about, BusinessStatus status, Long expectedVersion) {}
+    public record CreateBusinessAccount(@NotBlank @Size(max = 30) String handle, @NotBlank @Size(max = 80) String displayName, @Size(max = 200) String about,
+                                        Industry category) {
+        public CreateBusinessAccount(String handle, String displayName, String about) { this(handle, displayName, about, null); }
+    }
+    public record UpdateBusinessAccount(@Size(min = 1, max = 80) String displayName, @Size(max = 200) String about, BusinessStatus status, Long expectedVersion,
+                                        Industry category) {
+        public UpdateBusinessAccount(String displayName, String about, BusinessStatus status, Long expectedVersion) { this(displayName, about, status, expectedVersion, null); }
+    }
+    /** {@code tickStatus}: the reviewed category tick; {@code planActive}: a paid plan is running (both needed to publish and answer chats). */
     public record BusinessAccountView(UUID id, UUID orgId, UUID userId, String handle, String displayName, String about, BusinessStatus status,
-                                      boolean verified, Instant verifiedAt, int keyVersion, Instant keyCreatedAt, Instant createdAt, Instant updatedAt, long version) {}
+                                      boolean verified, Instant verifiedAt, int keyVersion, Instant keyCreatedAt, Instant createdAt, Instant updatedAt, long version,
+                                      Industry category, String tickStatus, Instant tickExpiresAt, boolean planActive, String planInterval, Instant planExpiresAt) {}
     public record VerifyBusinessAccount(boolean verified) {}
     /** What an app user sees when searching for a business. */
     /** {@code available}: the business answers chats right now (active account of an active organization). */
+    /** {@code category} / {@code categoryLabel}: the category the tick was granted for (null when not verified). */
     public record BusinessDirectoryEntry(UUID id, UUID userId, String handle, String displayName, String about, boolean verified,
-                                         String orgName, Industry industry, String logoUrl, String website, boolean available) {}
+                                         String orgName, Industry industry, String logoUrl, String website, boolean available,
+                                         Industry category, String categoryLabel) {}
 
     // ---------------------------------------------------------------- catalog (M1)
     public record SaveCatalogItem(@NotNull CatalogItemType type, @NotBlank @Size(max = 120) String name, @Size(max = 1000) String description,
@@ -73,7 +83,8 @@ public final class ConnectDtos {
                                   UserRef owner, Instant updatedAt, Instant createdAt, Stats stats) {}
     public record Stats(long executions, long succeeded, long failed, Double successRate, Double avgDurationMs, Instant lastRunAt) {}
     public record WorkflowDetail(WorkflowSummary workflow, WorkflowDefinition draft, WorkflowValidator.Result validation, long version,
-                                 TriggerInfo trigger, List<UUID> linkedServices) {}
+                                 TriggerInfo trigger, List<UUID> linkedServices,
+                                 /** What stops publishing right now (category tick, plan); empty = can publish. */ List<String> publishBlockers) {}
     public record TriggerInfo(String type, String endpoint, boolean hasSecret, Integer intervalMinutes, Instant nextRunAt) {}
     public record VersionView(UUID id, int versionNo, String notes, UserRef publishedBy, Instant publishedAt, boolean current) {}
     public record VersionDetail(VersionView version, WorkflowDefinition definition) {}

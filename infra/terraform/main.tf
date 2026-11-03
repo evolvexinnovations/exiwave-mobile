@@ -16,7 +16,7 @@ resource "aws_ecr_lifecycle_policy" "backend" {
 
 # Values are set out-of-band (console/CLI), never in Terraform state or source.
 resource "aws_secretsmanager_secret" "app" {
-  for_each = toset(["jwt-secret", "hash-pepper", "internal-api-token", "db-password", "redis-auth", "turn-secret", "expo-push-token", "ai-api-key", "livekit-api-key", "livekit-api-secret", "connect-secret-key", "msg91-auth-key", "youtube-api-key", "spotify-client-secret", "giphy-api-key"])
+  for_each = toset(["jwt-secret", "hash-pepper", "internal-api-token", "db-password", "redis-auth", "turn-secret", "expo-push-token", "ai-api-key", "livekit-api-key", "livekit-api-secret", "connect-secret-key", "msg91-auth-key", "youtube-api-key", "spotify-client-secret", "giphy-api-key", "razorpay-key-secret", "razorpay-webhook-secret"])
   name     = "${local.name}/${each.key}"
 }
 
@@ -293,6 +293,10 @@ locals {
     { name = "EXIWAVE_OTP_TEST_NUMBERS", value = var.otp_test_numbers },
     { name = "EXIWAVE_PLATFORM_ADMIN_PHONES", value = var.platform_admin_phones },  # ExiWave Connect: bootstrap Super admins
     { name = "EXIWAVE_PUBLIC_BASE_URL", value = var.public_base_url },              # shown in webhook / API trigger URLs
+    # ExiWave Connect business plans (verified business + paid plan before workflows go live)
+    { name = "EXIWAVE_RAZORPAY_KEY_ID", value = var.razorpay_key_id },               # public key id (rzp_live_… / rzp_test_…)
+    { name = "EXIWAVE_PLAN_MONTHLY_PAISE", value = tostring(var.plan_monthly_paise) },
+    { name = "EXIWAVE_PLAN_YEARLY_PAISE", value = tostring(var.plan_yearly_paise) },
   ]
   container_secrets = concat([
     { name = "EXIWAVE_JWT_SECRET", valueFrom = aws_secretsmanager_secret.app["jwt-secret"].arn },
@@ -315,7 +319,12 @@ locals {
   var.youtube_secret_enabled ? [{ name = "EXIWAVE_YOUTUBE_API_KEY", valueFrom = aws_secretsmanager_secret.app["youtube-api-key"].arn }] : [],
   var.spotify_secret_enabled ? [{ name = "EXIWAVE_SPOTIFY_CLIENT_SECRET", valueFrom = aws_secretsmanager_secret.app["spotify-client-secret"].arn }] : [],
   # GIF and online-sticker search in chats (the key stays on the server). Same rule: store the value, then enable.
-  var.giphy_secret_enabled ? [{ name = "EXIWAVE_GIPHY_API_KEY", valueFrom = aws_secretsmanager_secret.app["giphy-api-key"].arn }] : [])
+  var.giphy_secret_enabled ? [{ name = "EXIWAVE_GIPHY_API_KEY", valueFrom = aws_secretsmanager_secret.app["giphy-api-key"].arn }] : [],
+  # Razorpay key secret + webhook secret for business plan payments. Same rule: store both values, then enable.
+  var.razorpay_secret_enabled ? [
+    { name = "EXIWAVE_RAZORPAY_KEY_SECRET", valueFrom = aws_secretsmanager_secret.app["razorpay-key-secret"].arn },
+    { name = "EXIWAVE_RAZORPAY_WEBHOOK_SECRET", valueFrom = aws_secretsmanager_secret.app["razorpay-webhook-secret"].arn },
+  ] : [])
 }
 
 resource "aws_ecs_task_definition" "app" {

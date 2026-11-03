@@ -52,11 +52,13 @@ public class ExecutionService {
     private final AuditService audit;
     private final Clock clock;
     private final ConnectRepositories.Conversations conversations;
+    private final com.exiwave.connect.trust.TrustGate trustGate;
 
     public ExecutionService(ConnectRepositories.Executions executions, ConnectRepositories.NodeExecutions nodeRuns, ConnectRepositories.Workflows workflows,
                             ConnectRepositories.Versions versions, ConnectRepositories.Organizations orgs, ConnectRepositories.Requests requests,
                             ConnectAccess access, WorkflowService workflowService, UserDirectory directory, ConnectProperties props, AuditService audit, Clock clock,
-                            ConnectRepositories.Conversations conversations) {
+                            ConnectRepositories.Conversations conversations, com.exiwave.connect.trust.TrustGate trustGate) {
+        this.trustGate = trustGate;
         this.executions = executions;
         this.nodeRuns = nodeRuns;
         this.workflows = workflows;
@@ -121,6 +123,7 @@ public class ExecutionService {
             throw ApiException.invalidState("Only published, enabled workflows can run.");
         Organization org = orgs.findById(w.getOrgId()).orElseThrow(() -> ApiException.notFound("Organization"));
         if (org.getStatus() != OrgStatus.ACTIVE) throw ApiException.invalidState("The organization is not active.");
+        trustGate.requireRunnable(w);   // the organization's business tick + plan are still active
         String key = idempotencyKey == null || idempotencyKey.isBlank() ? null : idempotencyKey.trim();
         if (key != null) {
             Optional<WorkflowExecution> dup = executions.findByWorkflowIdAndIdempotencyKey(w.getId(), key);

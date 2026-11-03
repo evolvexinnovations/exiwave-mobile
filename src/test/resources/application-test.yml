@@ -7,6 +7,9 @@ exiwave:
     public-base-url: http://localhost
     engine:
       poll-interval: PT0.2S
+    # Tests of other Connect features run without the tick/plan gate; BusinessTrustIT turns it on.
+    trust:
+      enforce: false
   security:
     jwt-secret: test-secret-test-secret-test-secret-test-secret-0123456789
     hash-pepper: test-pepper-test-pepper

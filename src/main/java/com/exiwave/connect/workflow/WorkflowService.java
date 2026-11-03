@@ -50,11 +50,14 @@ public class WorkflowService {
     private final ConnectProperties props;
     private final AuditService audit;
     private final Clock clock;
+    private final com.exiwave.connect.trust.TrustGate trust;
 
     public WorkflowService(ConnectRepositories.Workflows workflows, ConnectRepositories.Versions versions, ConnectRepositories.Executions executions,
                            ConnectRepositories.Connectors connectors, ConnectRepositories.Services services, ConnectRepositories.Organizations orgs,
                            ConnectRepositories.BusinessAccounts businessAccounts,
-                           ConnectAccess access, UserDirectory directory, SecretCipher cipher, ConnectProperties props, AuditService audit, Clock clock) {
+                           ConnectAccess access, UserDirectory directory, SecretCipher cipher, ConnectProperties props, AuditService audit, Clock clock,
+                           com.exiwave.connect.trust.TrustGate trust) {
+        this.trust = trust;
         this.businessAccounts = businessAccounts;
         this.workflows = workflows;
         this.versions = versions;
@@ -168,6 +171,7 @@ public class WorkflowService {
         Workflow w = load(ctx, id);
         if (w.getStatus() == WorkflowStatus.ARCHIVED) throw ApiException.invalidState("Archived workflows cannot be published.");
         WorkflowDefinition def = requireValid(w);
+        trust.requirePublishable(ctx.orgId(), def);   // verified business (category tick) + paid plan
         Instant now = clock.instant();
         int no = w.getCurrentVersionNo() + 1;
         WorkflowVersion v = versions.save(WorkflowVersion.create().setWorkflowId(w.getId()).setOrgId(ctx.orgId()).setVersionNo(no)
@@ -202,6 +206,7 @@ public class WorkflowService {
             if (w.getStatus() != WorkflowStatus.DISABLED) throw ApiException.invalidState("Only disabled workflows can be enabled.");
             if (w.getCurrentVersionId() == null) w.setStatus(WorkflowStatus.DRAFT);
             else {
+                versions.findById(w.getCurrentVersionId()).ifPresent(v -> trust.requirePublishable(w.getOrgId(), definition(v.getDefinition())));
                 w.setStatus(WorkflowStatus.PUBLISHED);
                 versions.findById(w.getCurrentVersionId()).ifPresent(v -> configureTrigger(w, definition(v.getDefinition()), now));
             }
@@ -260,6 +265,7 @@ public class WorkflowService {
         WorkflowDefinition def = definition(v.getDefinition());
         WorkflowValidator.Result check = validate(ctx.orgId(), def);
         if (!check.valid()) throw new ApiException(ErrorCode.VALIDATION_FAILED, "v" + v.getVersionNo() + " is no longer valid (" + check.issues().stream().filter(i -> i.severity().equals("ERROR")).findFirst().map(WorkflowValidator.Issue::message).orElse("invalid") + "). Fix it in the draft and publish instead.");
+        trust.requirePublishable(ctx.orgId(), def);
         Instant now = clock.instant();
         int from = w.getCurrentVersionNo();
         w.setCurrentVersionId(v.getId()).setCurrentVersionNo(v.getVersionNo()).setDraftDirty(!Objects.equals(w.getDraftDefinition(), v.getDefinition())).setUpdatedAt(now);
@@ -368,7 +374,8 @@ public class WorkflowService {
                 "TRIGGER_WEBHOOK".equals(w.getTriggerType()) ? webhookUrl(w) : "TRIGGER_API".equals(w.getTriggerType()) ? apiUrl(w) : null,
                 w.getWebhookSecretCt() != null, w.getScheduleIntervalS() == null ? null : w.getScheduleIntervalS() / 60, w.getNextRunAt());
         List<UUID> linked = services.findByWorkflowId(w.getId()).stream().map(ServiceDefinition::getId).toList();
-        return new WorkflowDetail(summaries(List.of(w)).get(0), def, validate(w.getOrgId(), def), w.getVersion(), trig, linked);
+        return new WorkflowDetail(summaries(List.of(w)).get(0), def, validate(w.getOrgId(), def), w.getVersion(), trig, linked,
+                trust.publishBlockers(w.getOrgId(), def));
     }
 
     private PageResponse<WorkflowSummary> summaries(Page<Workflow> p) {

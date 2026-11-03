@@ -38,6 +38,8 @@ public final class WorkflowValidator {
     }
 
     public static final int MAX_WAITS = 25;
+    /** Message texts customers read (CALL_API urls and checkout-link urls have their own rules). */
+    private static final List<String> LINK_SCANNED_KEYS = List.of("text", "message", "body", "title", "subject", "details");
     /** Alerts that ask the customer to send secrets are what fraudsters send; never let a workflow do it. */
     private static final java.util.regex.Pattern SENSITIVE_ASK = java.util.regex.Pattern.compile(
             "(?i)(?<!never )(?<!not )(?<!n't )\\b(send|share|reply|enter|type|tell|give|provide)\\b[^.?!]{0,40}\\b(otp|one[- ]time (pass)?code|pin|cvv|password|passcode|card number)\\b");
@@ -114,6 +116,14 @@ public final class WorkflowValidator {
         }
 
         for (Node n : nodes) NodeType.parse(n.type()).ifPresent(t -> config(n, t, outgoing.getOrDefault(n.id(), List.of()), lookups, maxRetryAttempts, maxBackoffMs, out));
+
+        // Fraud check: links a workflow sends to people must be https, not shortened, and on the organization's own domains.
+        for (Node n : nodes) {
+            List<String> texts = new ArrayList<>();
+            for (String k : LINK_SCANNED_KEYS) if (n.cfg().get(k) instanceof String v) texts.add(v);
+            for (String problem : com.exiwave.connect.trust.FraudChecks.linkProblems(texts, lookups.allowedLinkDomains()))
+                out.add(Issue.error(n.id(), "\"" + label(n) + "\": " + problem));
+        }
 
         // conversation rules: chat steps need a conversation trigger, and bounded waiting
         boolean chat = triggers.size() == 1 && NodeType.parse(triggers.get(0).type()).map(NodeType::isConversationTrigger).orElse(false);
