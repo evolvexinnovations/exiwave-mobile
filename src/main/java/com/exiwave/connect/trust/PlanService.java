@@ -44,20 +44,25 @@ public class PlanService {
     private final TrustProperties props;
     private final ObjectMapper json;
     private final Clock clock;
+    private final com.exiwave.connect.pricing.PricingService pricing;
+    private final WorkflowPlanService workflowPlans;
 
     public PlanService(ConnectRepositories.BusinessAccounts accounts, TrustRepositories.Payments payments, BusinessVerificationService verification,
                        RazorpayGateway razorpay, TrustGate gate, ConnectAccess access, AuditService audit, RateLimiter rateLimiter,
-                       MeterRegistry metrics, TrustProperties props, ObjectMapper json, Clock clock) {
+                       MeterRegistry metrics, TrustProperties props, ObjectMapper json, Clock clock,
+                       com.exiwave.connect.pricing.PricingService pricing, WorkflowPlanService workflowPlans) {
         this.accounts = accounts; this.payments = payments; this.verification = verification; this.razorpay = razorpay; this.gate = gate;
         this.access = access; this.audit = audit; this.rateLimiter = rateLimiter; this.metrics = metrics; this.props = props; this.json = json; this.clock = clock;
+        this.pricing = pricing; this.workflowPlans = workflowPlans;
     }
 
     public List<PriceView> prices() {
-        return List.of(new PriceView("MONTHLY", props.monthlyPaise(), props.currency(), TrustGate.price(props.monthlyPaise()) + " / month"),
-                new PriceView("YEARLY", props.yearlyPaise(), props.currency(), TrustGate.price(props.yearlyPaise()) + " / year"));
+        long m = pricing.tickMonthly(), y = pricing.tickYearly();
+        return List.of(new PriceView("MONTHLY", m, props.currency(), TrustGate.price(m) + " / month"),
+                new PriceView("YEARLY", y, props.currency(), TrustGate.price(y) + " / year"));
     }
 
-    long amountFor(String interval) { return "YEARLY".equals(interval) ? props.yearlyPaise() : props.monthlyPaise(); }
+    long amountFor(String interval) { return "YEARLY".equals(interval) ? pricing.tickYearly() : pricing.tickMonthly(); }
 
     // ---------------------------------------------------------------- overview
 
@@ -70,10 +75,11 @@ public class PlanService {
         String cannot = manage ? verification.cannotRequestReason(b, now) : "Only organization owners and admins can request verification.";
         List<String> blockers = gate.blockers(b, now);
         return new TrustOverview(b.getId(), b.getHandle(), b.getDisplayName(), verification.tick(b, now),
-                new PlanView(b.planActive(now), b.getPlanInterval(), b.getPlanExpiresAt(), gate.enforced()),
+                new PlanView(gate.subscriptionLive(b, now), b.getPlanInterval(), b.getPlanExpiresAt(), gate.enforced(), gate.inGrace(b.getPlanExpiresAt(), now),
+                        b.getPlanExpiresAt() == null ? null : b.getPlanExpiresAt().plus(gate.grace())),
                 manage ? verification.latest(b.getId()) : null, manage && cannot == null, cannot, manage ? verification.provenEmailDomain(b, now) : null,
                 blockers.isEmpty(), blockers, prices(), razorpay.configured(), razorpay.configured() ? razorpay.keyId() : null,
-                manage ? payments.findByBusinessAccountIdOrderByCreatedAtDesc(b.getId()).stream().limit(24).map(PlanService::view).toList() : List.of());
+                manage ? payments.findByBusinessAccountIdOrderByCreatedAtDesc(b.getId()).stream().filter(x -> "TICK".equals(x.getPurpose())).limit(24).map(PlanService::view).toList() : List.of());
     }
 
     // ---------------------------------------------------------------- checkout
@@ -84,7 +90,7 @@ public class PlanService {
         OrgContext ctx = access.require(me, orgId, Permission.ORG_MANAGE);
         BusinessAccount b = business(ctx, businessId);
         Instant now = clock.instant();
-        if (!b.tickActive(now)) throw ApiException.invalidState("Plans can be bought once @" + b.getHandle() + " is verified by ExiWave.");
+        if (!b.tickActive(now)) throw ApiException.invalidState("The verification subscription can be bought once @" + b.getHandle() + "'s verification is approved by ExiWave.");
         if (b.getPlanExpiresAt() != null && b.getPlanExpiresAt().isAfter(now.plus(Duration.ofDays(400))))
             throw ApiException.invalidState("This plan is already paid well ahead. You can renew closer to the end date.");
         long amount = amountFor(req.interval());
@@ -93,7 +99,7 @@ public class PlanService {
         TrustRecords.Payment p = payments.save(new TrustRecords.Payment(ctx.orgId(), b.getId(), req.interval(), amount, props.currency(), "RAZORPAY", order.id(), me.userId(), null, now));
         audit.recordOrg(ctx.orgId(), me.userId(), me.deviceId(), "BUSINESS_PLAN_ORDER_CREATED", "business_account", b.getId().toString(), "SUCCESS", req.interval() + " " + amount);
         return new OrderView(p.getId(), order.id(), amount, props.currency(), razorpay.keyId(), b.getDisplayName(),
-                "ExiWave Connect " + ("YEARLY".equals(req.interval()) ? "yearly" : "monthly") + " plan for @" + b.getHandle());
+                "ExiWave verification (" + ("YEARLY".equals(req.interval()) ? "yearly" : "monthly") + ") for @" + b.getHandle());
     }
 
     /** The checkout handler's result. Valid signature → the plan is extended (once). */
@@ -153,12 +159,14 @@ public class PlanService {
         return view(p);
     }
 
-    /** Idempotent: a payment that is already PAID does nothing. */
+    /** Idempotent: a payment that is already PAID does nothing. Workflow months are applied by {@link WorkflowPlanService}. */
     private boolean markPaid(TrustRecords.Payment p, String paymentId, UUID actor, String via) {
         if ("PAID".equals(p.getStatus())) return false;
+        if (!"TICK".equals(p.getPurpose())) return workflowPlans.applyPaid(p, paymentId, actor, via);
         BusinessAccount b = accounts.findById(p.getBusinessAccountId()).orElseThrow();
         Instant now = clock.instant();
-        Instant start = b.getPlanExpiresAt() != null && b.getPlanExpiresAt().isAfter(now) ? b.getPlanExpiresAt() : now;
+        // Renewing early or during the grace period continues from the old end date (grace days aren't free months).
+        Instant start = gate.live(b.getPlanExpiresAt(), now) ? b.getPlanExpiresAt() : now;
         Instant end = "YEARLY".equals(p.getPlanInterval()) ? start.atZone(ZoneOffset.UTC).plusYears(1).toInstant() : start.atZone(ZoneOffset.UTC).plusMonths(1).toInstant();
         p.paid(paymentId, start, end, now);
         payments.saveAndFlush(p);
@@ -171,7 +179,7 @@ public class PlanService {
         return true;
     }
 
-    /** Owners hear 3 days before a plan ends (once per period). */
+    /** Owners hear 3 days before a subscription or workflow month ends, and once more during the grace period. */
     @Scheduled(fixedDelayString = "PT6H", initialDelayString = "PT9M")
     public void reminders() {
         try { remind(200); } catch (RuntimeException e) { org.slf4j.LoggerFactory.getLogger(getClass()).warn("plan reminder sweep failed: {}", e.getClass().getSimpleName()); }
@@ -181,13 +189,14 @@ public class PlanService {
     public int remind(int batch) {
         Instant now = clock.instant();
         int n = 0;
-        for (BusinessAccount b : accounts.planExpiringSoon(now, now.plus(Duration.ofDays(3)), PageRequest.of(0, batch))) {
+        for (BusinessAccount b : accounts.planReminderDue(now, now.minus(gate.grace()), now.plus(Duration.ofDays(3)), PageRequest.of(0, batch))) {
+            boolean ended = !b.getPlanExpiresAt().isAfter(now);
             b.setPlanNotifiedAt(now);
             accounts.save(b);
-            verification.notifyOwners(b, "plan-ending");
+            verification.notifyOwners(b, ended ? "plan-grace" : "plan-ending");
             n++;
         }
-        return n;
+        return n + workflowPlans.remind(batch);
     }
 
     private BusinessAccount business(OrgContext ctx, UUID id) {
@@ -196,6 +205,6 @@ public class PlanService {
 
     static PaymentView view(TrustRecords.Payment p) {
         return new PaymentView(p.getId(), p.getPlanInterval(), p.getAmountPaise(), p.getCurrency(), p.getProvider(), p.getStatus(),
-                p.getPeriodStart(), p.getPeriodEnd(), p.getCreatedAt(), p.getPaidAt(), p.getNote());
+                p.getPeriodStart(), p.getPeriodEnd(), p.getCreatedAt(), p.getPaidAt(), p.getNote(), p.getPurpose(), p.getWorkflowId(), p.getBand());
     }
 }

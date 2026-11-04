@@ -104,7 +104,11 @@ public final class TrustRecords {
     public static class Payment {
         @Id private UUID id;
         @Column(name = "org_id", nullable = false) private UUID orgId;
-        @Column(name = "business_account_id", nullable = false) private UUID businessAccountId;
+        @Column(name = "business_account_id") private UUID businessAccountId;
+        /** TICK | WORKFLOW | WORKFLOW_UPGRADE */
+        @Column(nullable = false) private String purpose = "TICK";
+        @Column(name = "workflow_id") private UUID workflowId;
+        @Column private String band;
         @Column(name = "plan_interval", nullable = false) private String planInterval;
         @Column(name = "amount_paise", nullable = false) private long amountPaise;
         @Column(nullable = false) private String currency;
@@ -129,6 +133,10 @@ public final class TrustRecords {
         public UUID getId() { return id; }
         public UUID getOrgId() { return orgId; }
         public UUID getBusinessAccountId() { return businessAccountId; }
+        public String getPurpose() { return purpose; }
+        public UUID getWorkflowId() { return workflowId; }
+        public String getBand() { return band; }
+        Payment forWorkflow(String purpose, UUID workflowId, String band) { this.purpose = purpose; this.workflowId = workflowId; this.band = band; return this; }
         public String getPlanInterval() { return planInterval; }
         public long getAmountPaise() { return amountPaise; }
         public String getCurrency() { return currency; }

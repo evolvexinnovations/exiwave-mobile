@@ -251,12 +251,12 @@ variable "razorpay_secret_enabled" {
 
 variable "plan_monthly_paise" {
   type        = number
-  default     = 39900
-  description = "Monthly business plan price in paise (₹399 = 39900)."
+  default     = 49900
+  description = "Starting monthly verification (tick) subscription price in paise (₹499 = 49900). Used only until the price exists in the database; then Admin → Pricing owns it."
 }
 
 variable "plan_yearly_paise" {
   type        = number
-  default     = 399000
-  description = "Yearly business plan price in paise (₹3,990 = 399000)."
+  default     = 598800
+  description = "Starting yearly verification subscription price in paise (₹5,988 = 12 × ₹499). Used only until the price exists in the database; then Admin → Pricing owns it."
 }

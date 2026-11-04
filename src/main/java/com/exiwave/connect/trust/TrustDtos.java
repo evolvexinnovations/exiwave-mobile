@@ -33,7 +33,8 @@ public final class TrustDtos {
                               Instant decidedAt, List<EvidenceView> documents, int documentsNeeded) {}
 
     public record TickView(String status, boolean active, String category, String categoryLabel, Instant expiresAt) {}
-    public record PlanView(boolean active, String interval, Instant expiresAt, boolean required) {}
+    /** The verification (tick) subscription. {@code inGrace}: ended, still working until {@code graceEndsAt}. */
+    public record PlanView(boolean active, String interval, Instant expiresAt, boolean required, boolean inGrace, Instant graceEndsAt) {}
     public record PriceView(String interval, long amountPaise, String currency, String label) {}
 
     /** Everything the Business page shows for one business account. */
@@ -47,7 +48,20 @@ public final class TrustDtos {
     public record OrderView(UUID paymentId, String orderId, long amountPaise, String currency, String keyId, String businessName, String description) {}
     public record ConfirmPayment(@NotBlank @Size(max = 64) String orderId, @NotBlank @Size(max = 64) String paymentId, @NotBlank @Size(max = 128) String signature) {}
     public record PaymentView(UUID id, String interval, long amountPaise, String currency, String provider, String status,
-                              Instant periodStart, Instant periodEnd, Instant createdAt, Instant paidAt, String note) {}
+                              Instant periodStart, Instant periodEnd, Instant createdAt, Instant paidAt, String note,
+                              String purpose, UUID workflowId, String band) {}
+
+    // ---------------------------------------------------------------- workflow months (pricing v2)
+    /**
+     * One workflow's price and paid month. {@code next}: PAY (never paid / ended past grace), UPGRADE (the version going live
+     * needs a bigger band than the one paid this month), RENEW (ends within 7 days or in grace) or NONE.
+     */
+    public record WorkflowPlanView(UUID workflowId, String name, int steps, int heavySteps, int units, String band, String bandLabel,
+                                   long monthlyPaise, String monthlyLabel, String paidBand, String paidBandLabel, Instant expiresAt,
+                                   boolean live, boolean inGrace, Instant graceEndsAt, String next, long amountDuePaise,
+                                   boolean canPay, String cannotPayReason, boolean required, boolean paymentsEnabled, String razorpayKeyId,
+                                   List<PaymentView> payments) {}
+    public record WorkflowComplimentary(@Min(1) @Max(12) int months, @NotBlank @Size(max = 300) String reason) {}
 
     // ---------------------------------------------------------------- reviewer side
     public record QueueItem(UUID id, UUID businessAccountId, String handle, String displayName, String orgName, String category,

@@ -293,14 +293,16 @@ public class BusinessAccountService {
         return new BusinessAccountView(b.getId(), b.getOrgId(), b.getUserId(), b.getHandle(), b.getDisplayName(), b.getAbout(), b.getStatus(), b.isVerified(),
                 b.getVerifiedAt(), k == null ? 0 : k.getKeyVersion(), k == null ? null : k.getCreatedAt(), b.getCreatedAt(), b.getUpdatedAt(), b.getVersion(),
                 b.getCategory(), "VERIFIED".equals(b.getTickStatus()) && !b.tickActive(now) ? "EXPIRED" : b.getTickStatus(), b.getTickExpiresAt(),
-                b.planActive(now), b.getPlanInterval(), b.getPlanExpiresAt());
+                trust.subscriptionLive(b, now), b.getPlanInterval(), b.getPlanExpiresAt());
     }
 
-    private static BusinessDirectoryEntry entry(BusinessAccount b, Organization o) {
-        return new BusinessDirectoryEntry(b.getId(), b.getUserId(), b.getHandle(), b.getDisplayName(), b.getAbout(), b.isVerified(),
+    /** The tick customers see needs the approval and a live verification subscription (TrustGate.tickShown). */
+    private BusinessDirectoryEntry entry(BusinessAccount b, Organization o) {
+        boolean shown = trust.tickShown(b);
+        return new BusinessDirectoryEntry(b.getId(), b.getUserId(), b.getHandle(), b.getDisplayName(), b.getAbout(), shown,
                 o == null ? null : o.getName(), o == null ? null : o.getIndustry(), o == null ? null : o.getLogoUrl(), o == null ? null : o.getWebsite(),
                 b.getStatus() == BusinessStatus.ACTIVE && o != null && o.getStatus() == OrgStatus.ACTIVE,
-                b.isVerified() ? b.getCategory() : null, b.isVerified() && b.getCategory() != null ? com.exiwave.connect.trust.BusinessVerificationService.label(b.getCategory()) : null);
+                shown ? b.getCategory() : null, shown && b.getCategory() != null ? com.exiwave.connect.trust.BusinessVerificationService.label(b.getCategory()) : null);
     }
 
     private static String trim(String s) { return s == null ? "" : s.trim(); }

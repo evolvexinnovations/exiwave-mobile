@@ -171,7 +171,7 @@ public class WorkflowService {
         Workflow w = load(ctx, id);
         if (w.getStatus() == WorkflowStatus.ARCHIVED) throw ApiException.invalidState("Archived workflows cannot be published.");
         WorkflowDefinition def = requireValid(w);
-        trust.requirePublishable(ctx.orgId(), def);   // verified business (category tick) + paid plan
+        trust.requirePublishable(w, def);   // verified business (tick + subscription) + this workflow's paid month
         Instant now = clock.instant();
         int no = w.getCurrentVersionNo() + 1;
         WorkflowVersion v = versions.save(WorkflowVersion.create().setWorkflowId(w.getId()).setOrgId(ctx.orgId()).setVersionNo(no)
@@ -206,7 +206,7 @@ public class WorkflowService {
             if (w.getStatus() != WorkflowStatus.DISABLED) throw ApiException.invalidState("Only disabled workflows can be enabled.");
             if (w.getCurrentVersionId() == null) w.setStatus(WorkflowStatus.DRAFT);
             else {
-                versions.findById(w.getCurrentVersionId()).ifPresent(v -> trust.requirePublishable(w.getOrgId(), definition(v.getDefinition())));
+                versions.findById(w.getCurrentVersionId()).ifPresent(v -> trust.requirePublishable(w, definition(v.getDefinition())));
                 w.setStatus(WorkflowStatus.PUBLISHED);
                 versions.findById(w.getCurrentVersionId()).ifPresent(v -> configureTrigger(w, definition(v.getDefinition()), now));
             }
@@ -265,7 +265,7 @@ public class WorkflowService {
         WorkflowDefinition def = definition(v.getDefinition());
         WorkflowValidator.Result check = validate(ctx.orgId(), def);
         if (!check.valid()) throw new ApiException(ErrorCode.VALIDATION_FAILED, "v" + v.getVersionNo() + " is no longer valid (" + check.issues().stream().filter(i -> i.severity().equals("ERROR")).findFirst().map(WorkflowValidator.Issue::message).orElse("invalid") + "). Fix it in the draft and publish instead.");
-        trust.requirePublishable(ctx.orgId(), def);
+        trust.requirePublishable(w, def);
         Instant now = clock.instant();
         int from = w.getCurrentVersionNo();
         w.setCurrentVersionId(v.getId()).setCurrentVersionNo(v.getVersionNo()).setDraftDirty(!Objects.equals(w.getDraftDefinition(), v.getDefinition())).setUpdatedAt(now);
@@ -375,7 +375,7 @@ public class WorkflowService {
                 w.getWebhookSecretCt() != null, w.getScheduleIntervalS() == null ? null : w.getScheduleIntervalS() / 60, w.getNextRunAt());
         List<UUID> linked = services.findByWorkflowId(w.getId()).stream().map(ServiceDefinition::getId).toList();
         return new WorkflowDetail(summaries(List.of(w)).get(0), def, validate(w.getOrgId(), def), w.getVersion(), trig, linked,
-                trust.publishBlockers(w.getOrgId(), def));
+                trust.publishBlockers(w, def));
     }
 
     private PageResponse<WorkflowSummary> summaries(Page<Workflow> p) {

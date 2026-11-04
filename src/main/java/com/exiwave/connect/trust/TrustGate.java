@@ -9,14 +9,19 @@ import com.exiwave.connect.workflow.NodeType;
 import com.exiwave.connect.workflow.WorkflowDefinition;
 import org.springframework.stereotype.Component;
 
-import java.text.NumberFormat;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.*;
 
 /**
- * The one place that decides whether a business may publish workflows and answer customers:
- * an active <b>category tick</b> (reviewed verification) and an active <b>paid plan</b>.
+ * The one place that decides whether a business may publish workflows and answer customers (pricing v2):
+ * <ol>
+ *   <li>an active <b>category tick</b> (reviewed verification) <b>and</b> its paid verification subscription
+ *       (₹499/month or yearly) — without the subscription the tick isn't shown;</li>
+ *   <li>for each workflow, its own paid month for a size band at least as big as the version going live
+ *       ({@link com.exiwave.connect.pricing.PricingService}).</li>
+ * </ol>
+ * Both keep working for {@code grace-days} after a period ends; then the tick disappears and the workflow stops answering.
  * <ul>
  *   <li>Chat workflows are bound to a business account: that account must pass.</li>
  *   <li>Other workflows (forms, API, webhooks, schedules) belong to the organization: at least one of its business
@@ -27,16 +32,35 @@ import java.util.*;
 @Component
 public class TrustGate {
     private final ConnectRepositories.BusinessAccounts accounts;
+    private final com.exiwave.connect.pricing.PricingService pricing;
     private final TrustProperties props;
     private final Clock clock;
 
-    public TrustGate(ConnectRepositories.BusinessAccounts accounts, TrustProperties props, Clock clock) {
+    public TrustGate(ConnectRepositories.BusinessAccounts accounts, com.exiwave.connect.pricing.PricingService pricing, TrustProperties props, Clock clock) {
         this.accounts = accounts;
+        this.pricing = pricing;
         this.props = props;
         this.clock = clock;
     }
 
     public boolean enforced() { return props.enforced(); }
+
+    public java.time.Duration grace() { return java.time.Duration.ofDays(props.graceDays()); }
+
+    /** Paid until {@code expiresAt}, plus the grace period. */
+    public boolean live(Instant expiresAt, Instant now) { return expiresAt != null && expiresAt.plus(grace()).isAfter(now); }
+
+    /** Ended but still inside the grace period. */
+    public boolean inGrace(Instant expiresAt, Instant now) { return expiresAt != null && !expiresAt.isAfter(now) && live(expiresAt, now); }
+
+    public boolean subscriptionLive(BusinessAccount b, Instant now) { return live(b.getPlanExpiresAt(), now); }
+
+    /** What customers see: the tick needs both the approval and a live verification subscription. */
+    public boolean tickShown(BusinessAccount b) {
+        Instant now = clock.instant();
+        if (!props.enforced()) return b.isVerified();
+        return b.isVerified() && b.tickActive(now) && subscriptionLive(b, now);
+    }
 
     /** What still stands between this business and publishing (empty = nothing). */
     public List<String> blockers(BusinessAccount b, Instant now) {
@@ -48,19 +72,44 @@ public class TrustGate {
             case "VERIFIED", "EXPIRED" -> "@" + b.getHandle() + "'s verification has expired. Renew it on the Business page.";
             default -> "Get @" + b.getHandle() + " verified first (Business → Get verified).";
         });
-        if (!b.planActive(now)) out.add(b.getPlanExpiresAt() == null
-                ? "Activate a plan for @" + b.getHandle() + " (" + price(props.monthlyPaise()) + "/month or " + price(props.yearlyPaise()) + "/year)."
-                : "@" + b.getHandle() + "'s plan has ended. Renew it on the Business page.");
+        if (!subscriptionLive(b, now)) out.add(b.getPlanExpiresAt() == null
+                ? "Activate the verification subscription for @" + b.getHandle() + " (" + price(pricing.tickMonthly()) + "/month or " + price(pricing.tickYearly()) + "/year)."
+                : "@" + b.getHandle() + "'s verification subscription has ended, so its tick is hidden. Renew it on the Business page.");
         return out;
     }
 
+    /** This workflow's own month: paid, not past grace, and for a band at least as big as {@code def} needs. */
+    public List<String> workflowBlockers(Workflow w, WorkflowDefinition def) {
+        if (!props.enforced() || w == null) return List.of();
+        Instant now = clock.instant();
+        com.exiwave.connect.pricing.PricingService.Size size = pricing.size(def);
+        var need = size.band();
+        String what = need.label() + " (" + size.units() + " units)";
+        if (w.getPlanExpiresAt() == null) return List.of("Pay for this workflow to go live: " + what + " — " + need.price() + ".");
+        if (!live(w.getPlanExpiresAt(), now)) return List.of("This workflow's month has ended. Renew it to go live again: " + what + " — " + need.price() + ".");
+        var paid = pricing.band(w.getPlanBand()).orElse(null);
+        if (paid == null || paid.rank() < need.rank())
+            return List.of("This version is a " + what + "; you've paid for " + (paid == null ? "a smaller band" : paid.label()) + ". Pay the difference ("
+                    + price(Math.max(0, need.amountPaise() - (paid == null ? 0 : paid.amountPaise()))) + ") to go live with it.");
+        return List.of();
+    }
+
+    public boolean workflowLive(Workflow w) { return !props.enforced() || live(w.getPlanExpiresAt(), clock.instant()); }
+
     public boolean canAnswer(BusinessAccount b) { return blockers(b, clock.instant()).isEmpty(); }
 
-    /** Publish / enable / roll back: throws with the reasons when the workflow's business isn't ready. */
-    public void requirePublishable(UUID orgId, WorkflowDefinition def) {
+    /** Publish / enable / roll back: throws with the reasons when the business or this workflow's month isn't ready. */
+    public void requirePublishable(Workflow w, WorkflowDefinition def) {
         if (!props.enforced()) return;
-        List<String> why = publishBlockers(orgId, def);
+        List<String> why = publishBlockers(w, def);
         if (!why.isEmpty()) throw new ApiException(ErrorCode.BUSINESS_RULE_VIOLATION, String.join(" ", why));
+    }
+
+    public List<String> publishBlockers(Workflow w, WorkflowDefinition def) {
+        if (!props.enforced()) return List.of();
+        List<String> out = new ArrayList<>(publishBlockers(w.getOrgId(), def));
+        out.addAll(workflowBlockers(w, def));
+        return out;
     }
 
     public List<String> publishBlockers(UUID orgId, WorkflowDefinition def) {
@@ -92,13 +141,9 @@ public class TrustGate {
         List<String> why = w.getBusinessAccountId() != null
                 ? accounts.findById(w.getBusinessAccountId()).map(b -> blockers(b, clock.instant())).orElse(List.of("The business account no longer exists."))
                 : orgBlockers(w.getOrgId(), clock.instant());
+        if (why.isEmpty() && !workflowLive(w)) why = List.of("its paid month has ended — renew it in the console.");
         if (!why.isEmpty()) throw new ApiException(ErrorCode.BUSINESS_RULE_VIOLATION, "This workflow is paused: " + String.join(" ", why));
     }
 
-    public static String price(long paise) {
-        NumberFormat f = NumberFormat.getNumberInstance(new Locale("en", "IN"));
-        f.setMaximumFractionDigits(paise % 100 == 0 ? 0 : 2);
-        f.setMinimumFractionDigits(paise % 100 == 0 ? 0 : 2);
-        return "₹" + f.format(paise / 100.0);
-    }
+    public static String price(long paise) { return com.exiwave.connect.pricing.PricingService.rupees(paise); }
 }

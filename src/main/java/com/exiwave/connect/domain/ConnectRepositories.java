@@ -79,6 +79,10 @@ public final class ConnectRepositories {
         List<Workflow> findByIdIn(Collection<UUID> ids);
         /** Published conversation workflows of a business account, oldest first (deterministic routing). */
         List<Workflow> findByBusinessAccountIdAndStatusOrderByCreatedAtAsc(UUID businessAccountId, WorkflowStatus status);
+        /** Live workflows whose paid month ends soon (or ended within the grace period) and whose owners weren't told for this period. */
+        @Query("select w from Workflow w where w.status = com.exiwave.connect.domain.ConnectEnums.WorkflowStatus.PUBLISHED and w.planExpiresAt > :from and w.planExpiresAt < :to"
+                + " and (w.planNotifiedAt is null or (w.planExpiresAt < :now and w.planNotifiedAt < w.planExpiresAt))")
+        List<Workflow> planReminderDue(@Param("now") Instant now, @Param("from") Instant from, @Param("to") Instant to, Pageable page);
     }
 
     public interface Versions extends JpaRepository<WorkflowVersion, UUID> {
@@ -162,6 +166,10 @@ public final class ConnectRepositories {
         List<BusinessAccount> tickExpired(@Param("now") java.time.Instant now, org.springframework.data.domain.Pageable page);
         @Query("select b from BusinessAccount b where b.planExpiresAt > :now and b.planExpiresAt < :soon and b.planNotifiedAt is null")
         List<BusinessAccount> planExpiringSoon(@Param("now") java.time.Instant now, @Param("soon") java.time.Instant soon, org.springframework.data.domain.Pageable page);
+        /** Tick subscriptions ending soon, or ended within the grace period, whose owners weren't told for this period. */
+        @Query("select b from BusinessAccount b where b.planExpiresAt > :from and b.planExpiresAt < :to"
+                + " and (b.planNotifiedAt is null or (b.planExpiresAt < :now and b.planNotifiedAt < b.planExpiresAt))")
+        List<BusinessAccount> planReminderDue(@Param("now") Instant now, @Param("from") Instant from, @Param("to") Instant to, Pageable page);
     }
 
     public interface AgentKeys extends JpaRepository<BusinessAgentKey, BusinessAgentKey.Key> {

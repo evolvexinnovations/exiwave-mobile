@@ -333,7 +333,8 @@ public class BusinessChatRuntime {
             }
         }
 
-        List<Workflow> published = workflows.findByBusinessAccountIdAndStatusOrderByCreatedAtAsc(b.getId(), WorkflowStatus.PUBLISHED);
+        List<Workflow> published = workflows.findByBusinessAccountIdAndStatusOrderByCreatedAtAsc(b.getId(), WorkflowStatus.PUBLISHED)
+                .stream().filter(trust::workflowLive).toList();   // a workflow whose month ended (past grace) stops answering
         Context c = new Context(agent, org, customer, published, now);
 
         if (conv != null) { // a chat is waiting for this customer

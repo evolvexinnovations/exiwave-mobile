@@ -26,6 +26,10 @@ public class Workflow {
     @Column(name = "webhook_secret_ct", length = 512) private String webhookSecretCt;
     @Column(name = "owner_id") private UUID ownerId;
     @Column(name = "business_account_id") private UUID businessAccountId;
+    /** Pricing v2: this workflow's own paid month and the size band it was paid for. */
+    @Column(name = "plan_band", length = 24) private String planBand;
+    @Column(name = "plan_expires_at") private Instant planExpiresAt;
+    @Column(name = "plan_notified_at") private Instant planNotifiedAt;
     @Column(name = "created_at", nullable = false) private Instant createdAt;
     @Column(name = "updated_at", nullable = false) private Instant updatedAt;
     @Version private long version;
@@ -70,4 +74,10 @@ public class Workflow {
     public long getVersion() { return version; }
     public UUID getBusinessAccountId() { return businessAccountId; }
     public Workflow setBusinessAccountId(UUID v) { this.businessAccountId = v; return this; }
+    public String getPlanBand() { return planBand; }
+    public Instant getPlanExpiresAt() { return planExpiresAt; }
+    public Instant getPlanNotifiedAt() { return planNotifiedAt; }
+    public Workflow setPlan(String band, Instant expiresAt) { this.planBand = band; this.planExpiresAt = expiresAt; this.planNotifiedAt = null; return this; }
+    public Workflow setPlanBand(String band) { this.planBand = band; return this; }
+    public Workflow setPlanNotifiedAt(Instant v) { this.planNotifiedAt = v; return this; }
 }

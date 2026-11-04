@@ -104,6 +104,19 @@ class BusinessTrustIT extends AbstractIT {
         return n;
     }
     static Map<String, Object> edge(String from, String to, String port) { return Map.of("id", from + "-" + to, "source", from, "target", to, "sourceHandle", port); }
+    /** Greeting + {@code n} text steps (n units). */
+    static Map<String, Object> longFlow(String biz, int n) {
+        List<Map<String, Object>> nodes = new ArrayList<>(List.of(node("greet", "TRIGGER_GREETING", Map.of("businessAccountId", biz, "entry", true))));
+        List<Map<String, Object>> edges = new ArrayList<>();
+        String prev = "greet";
+        for (int i = 1; i <= n; i++) {
+            nodes.add(node("t" + i, "SEND_TEXT", Map.of("text", "Step " + i)));
+            edges.add(edge(prev, "t" + i, "out"));
+            prev = "t" + i;
+        }
+        return Map.of("nodes", nodes, "edges", edges);
+    }
+
     static Map<String, Object> welcome(String biz, String text) {
         return Map.of("nodes", List.of(node("greet", "TRIGGER_GREETING", Map.of("businessAccountId", biz, "entry", true)), node("hello", "SEND_TEXT", Map.of("text", text))),
                 "edges", List.of(edge("greet", "hello", "out")));
@@ -147,15 +160,19 @@ class BusinessTrustIT extends AbstractIT {
         assertThat(bizView.get("category").asText()).isEqualTo("RETAIL");
         assertThat(bizView.get("tickStatus").asText()).isEqualTo("UNVERIFIED");
 
-        // ---- 1. Nothing can be published before verification + plan; the reasons are spelled out.
+        // ---- 1. Nothing can be published before verification + subscription + the workflow's own month; the reasons are spelled out.
         String wf = ok(postJson(o + "/workflows", owner, Map.of("name", "Welcome", "definition", welcome(biz, "Welcome to Fashion Hub!")))).get("workflow").get("id").asText();
         JsonNode detail = ok(getAs(o + "/workflows/" + wf, owner));
-        assertThat(detail.get("publishBlockers").toString()).contains("verified").contains("plan");
-        assertThat(fail(postJson(o + "/workflows/" + wf + "/publish", owner, Map.of()), 422)).contains("Get @" + handle + " verified").contains("₹399/month");
+        assertThat(detail.get("publishBlockers").toString()).contains("verified").contains("verification subscription").contains("Pay for this workflow");
+        assertThat(fail(postJson(o + "/workflows/" + wf + "/publish", owner, Map.of()), 422)).contains("Get @" + handle + " verified").contains("₹499/month")
+                .contains("Small workflow (1 units) — ₹199/month");
+        // … and a workflow can't be paid for before the business is verified and subscribed.
+        assertThat(ok(getAs(o + "/workflows/" + wf + "/plan", owner)).get("cannotPayReason").asText()).contains("verified");
+        fail(postJson(o + "/workflows/" + wf + "/plan/orders", owner, Map.of()), 409);
         // … and a platform admin can't hand out a tick without the review either.
         assertThat(fail(postJson("/api/v1/admin/business-accounts/" + biz + "/verify", platform, Map.of("verified", true)), 409)).contains("verification request");
         // … and no plan can be bought before the tick.
-        assertThat(fail(postJson(b + "/plan/orders", owner, Map.of("interval", "MONTHLY")), 409)).contains("verified");
+        assertThat(fail(postJson(b + "/plan/orders", owner, Map.of("interval", "MONTHLY")), 409)).contains("approved");
 
         // ---- 2. Work email: personal mailboxes refused, code proves the official one.
         assertThat(fail(postJson(b + "/verification/email", owner, Map.of("email", "owner@gmail.com", "category", "RETAIL")), 400)).contains("official work email");
@@ -192,19 +209,18 @@ class BusinessTrustIT extends AbstractIT {
         assertThat(trust.get("tick").get("active").asBoolean()).isTrue();
         assertThat(trust.get("tick").get("categoryLabel").asText()).isEqualTo("Retail & shopping");
         assertThat(trust.get("canPublish").asBoolean()).isFalse();
-        assertThat(trust.get("publishBlockers").toString()).contains("plan");
-        // Customers now find it — with its category
+        assertThat(trust.get("publishBlockers").toString()).contains("verification subscription");
+        // Approved but not subscribed: customers find it, without the tick yet
         Session customer = signUp();
         JsonNode entry = ok(getAs("/api/v1/businesses/" + handle, customer));
-        assertThat(entry.get("verified").asBoolean()).isTrue();
-        assertThat(entry.get("category").asText()).isEqualTo("RETAIL");
-        assertThat(entry.get("categoryLabel").asText()).isEqualTo("Retail & shopping");
+        assertThat(entry.get("verified").asBoolean()).isFalse();
+        assertThat(entry.path("category").isMissingNode() || entry.path("category").isNull()).isTrue();
 
         // ---- 5. Pay: the amount comes from the server; a forged signature is refused; the right one activates the plan.
         JsonNode order = ok(postJson(b + "/plan/orders", owner, Map.of("interval", "MONTHLY", "amountPaise", 100)));
-        assertThat(order.get("amountPaise").asLong()).isEqualTo(39900);
+        assertThat(order.get("amountPaise").asLong()).isEqualTo(49900);
         assertThat(order.get("keyId").asText()).isEqualTo("rzp_test_local");
-        assertThat(lastBody.get()).contains("\"amount\":39900").contains("INR");
+        assertThat(lastBody.get()).contains("\"amount\":49900").contains("INR");
         assertThat(new String(Base64.getDecoder().decode(lastAuth.get().substring(6)), StandardCharsets.UTF_8)).isEqualTo("rzp_test_local:local-key-secret");
         String orderId = order.get("orderId").asText();
         String payId1 = "pay_" + UUID.randomUUID().toString().substring(0, 12), payId2 = "pay_" + UUID.randomUUID().toString().substring(0, 12);
@@ -214,9 +230,14 @@ class BusinessTrustIT extends AbstractIT {
         JsonNode paid = ok(postJson(b + "/plan/confirm", owner, Map.of("orderId", orderId, "paymentId", payId1, "signature", sig)));
         assertThat(paid.get("plan").get("active").asBoolean()).isTrue();
         assertThat(paid.get("canPublish").asBoolean()).isTrue();
+        // the tick shows now — with its category
+        entry = ok(getAs("/api/v1/businesses/" + handle, customer));
+        assertThat(entry.get("verified").asBoolean()).isTrue();
+        assertThat(entry.get("category").asText()).isEqualTo("RETAIL");
+        assertThat(entry.get("categoryLabel").asText()).isEqualTo("Retail & shopping");
         Instant firstEnd = Instant.parse(paid.get("plan").get("expiresAt").asText());
         // the webhook for the same payment arrives later: no second extension
-        String hook = "{\"event\":\"payment.captured\",\"payload\":{\"payment\":{\"entity\":{\"id\":\"" + payId1 + "\",\"order_id\":\"" + orderId + "\",\"amount\":39900,\"currency\":\"INR\"}}}}";
+        String hook = "{\"event\":\"payment.captured\",\"payload\":{\"payment\":{\"entity\":{\"id\":\"" + payId1 + "\",\"order_id\":\"" + orderId + "\",\"amount\":49900,\"currency\":\"INR\"}}}}";
         fail(mvc.perform(post("/api/v1/public/billing/razorpay/webhook").contentType(MediaType.APPLICATION_JSON).header("X-Razorpay-Signature", "bad").content(hook)), 401);
         JsonNode w = ok(mvc.perform(post("/api/v1/public/billing/razorpay/webhook").contentType(MediaType.APPLICATION_JSON)
                 .header("X-Razorpay-Signature", Hashing.hmacSha256Hex("local-webhook-secret", hook)).content(hook)));
@@ -229,27 +250,101 @@ class BusinessTrustIT extends AbstractIT {
         String tampered = "{\"event\":\"payment.captured\",\"payload\":{\"payment\":{\"entity\":{\"id\":\"" + payId2 + "\",\"order_id\":\"" + order2 + "\",\"amount\":100,\"currency\":\"INR\"}}}}";
         assertThat(ok(mvc.perform(post("/api/v1/public/billing/razorpay/webhook").contentType(MediaType.APPLICATION_JSON)
                 .header("X-Razorpay-Signature", Hashing.hmacSha256Hex("local-webhook-secret", tampered)).content(tampered))).asText()).isEqualTo("mismatch");
-        String good = tampered.replace("\"amount\":100", "\"amount\":399000");
+        String good = tampered.replace("\"amount\":100", "\"amount\":598800");
         assertThat(ok(mvc.perform(post("/api/v1/public/billing/razorpay/webhook").contentType(MediaType.APPLICATION_JSON)
                 .header("X-Razorpay-Signature", Hashing.hmacSha256Hex("local-webhook-secret", good)).content(good))).asText()).isEqualTo("paid");
         JsonNode afterYear = ok(getAs(b + "/trust", owner));
         assertThat(Instant.parse(afterYear.get("plan").get("expiresAt").asText())).isAfter(firstEnd.plusSeconds(364L * 86400));
         assertThat(afterYear.get("payments")).hasSize(2);
 
-        // ---- 6. Publish works now, and the business answers "Hi".
+        // ---- 6. The workflow's own month: Small band (1 step) → ₹199; amount from the server; then publish and "Hi" works.
+        assertThat(fail(postJson(o + "/workflows/" + wf + "/publish", owner, Map.of("notes", "v1")), 422)).contains("Pay for this workflow").doesNotContain("verified");
+        JsonNode plan = ok(getAs(o + "/workflows/" + wf + "/plan", owner));
+        assertThat(plan.get("band").asText()).isEqualTo("WF_SMALL");
+        assertThat(plan.get("units").asInt()).isEqualTo(1);
+        assertThat(plan.get("next").asText()).isEqualTo("PAY");
+        assertThat(plan.get("amountDuePaise").asLong()).isEqualTo(19900);
+        assertThat(plan.get("canPay").asBoolean()).isTrue();
+        JsonNode wo = ok(postJson(o + "/workflows/" + wf + "/plan/orders", owner, Map.of("amountPaise", 1)));
+        assertThat(wo.get("amountPaise").asLong()).isEqualTo(19900);
+        String wPay = "pay_" + UUID.randomUUID().toString().substring(0, 12);
+        fail(postJson(o + "/workflows/" + wf + "/plan/confirm", owner, Map.of("orderId", wo.get("orderId").asText(), "paymentId", wPay, "signature", "bad")), 400);
+        plan = ok(postJson(o + "/workflows/" + wf + "/plan/confirm", owner, Map.of("orderId", wo.get("orderId").asText(), "paymentId", wPay,
+                "signature", Hashing.hmacSha256Hex("local-key-secret", wo.get("orderId").asText() + "|" + wPay))));
+        assertThat(plan.get("live").asBoolean()).isTrue();
+        assertThat(plan.get("paidBand").asText()).isEqualTo("WF_SMALL");
+        assertThat(plan.get("next").asText()).isEqualTo("NONE");
+        Instant wfEnd = Instant.parse(plan.get("expiresAt").asText());
+        assertThat(ok(getAs(b + "/trust", owner)).get("payments")).hasSize(2);     // workflow payments aren't listed as tick payments
         ok(postJson(o + "/workflows/" + wf + "/publish", owner, Map.of("notes", "v1")));
         Customer c = new Customer(customer);
         c.say(bizUser, "Hi");
         List<JsonNode> replies = c.await(UUID.fromString(biz), bizUser, 2);
         assertThat(replies.toString()).contains("Welcome to Fashion Hub!");
 
-        // ---- 7. Plan lapses → automated answers pause (and new publishes stop); renewal brings them back.
+        // ---- 6b. A bigger version during the paid month costs only the difference (Medium ₹499 − Small ₹199), same end date.
+        ok(putJson(o + "/workflows/" + wf + "/draft", owner, Map.of("definition", longFlow(biz, 11))));
+        assertThat(fail(postJson(o + "/workflows/" + wf + "/publish", owner, Map.of()), 422)).contains("Medium workflow (11 units)").contains("difference (₹300)");
+        plan = ok(getAs(o + "/workflows/" + wf + "/plan", owner));
+        assertThat(plan.get("next").asText()).isEqualTo("UPGRADE");
+        assertThat(plan.get("amountDuePaise").asLong()).isEqualTo(30000);
+        JsonNode up = ok(postJson(o + "/workflows/" + wf + "/plan/orders", owner, Map.of()));
+        assertThat(up.get("amountPaise").asLong()).isEqualTo(30000);
+        String upHook = "{\"event\":\"order.paid\",\"payload\":{\"payment\":{\"entity\":{\"id\":\"pay_" + UUID.randomUUID().toString().substring(0, 12)
+                + "\",\"order_id\":\"" + up.get("orderId").asText() + "\",\"amount\":30000,\"currency\":\"INR\"}}}}";
+        assertThat(ok(mvc.perform(post("/api/v1/public/billing/razorpay/webhook").contentType(MediaType.APPLICATION_JSON)
+                .header("X-Razorpay-Signature", Hashing.hmacSha256Hex("local-webhook-secret", upHook)).content(upHook))).asText()).isEqualTo("paid");
+        plan = ok(getAs(o + "/workflows/" + wf + "/plan", owner));
+        assertThat(plan.get("paidBand").asText()).isEqualTo("WF_MEDIUM");
+        assertThat(Instant.parse(plan.get("expiresAt").asText()).truncatedTo(java.time.temporal.ChronoUnit.MILLIS)).isEqualTo(wfEnd.truncatedTo(java.time.temporal.ChronoUnit.MILLIS));
+        ok(postJson(o + "/workflows/" + wf + "/publish", owner, Map.of("notes", "v2")));
+
+        // ---- 7. Tick subscription lapses: during the 3-day grace everything keeps working; after it the tick hides and answers pause.
         jdbc.update("update business_account set plan_expires_at = now() - interval '1 minute' where id = ?::uuid", biz);
+        JsonNode grace = ok(getAs(b + "/trust", owner)).get("plan");
+        assertThat(grace.get("active").asBoolean()).isTrue();
+        assertThat(grace.get("inGrace").asBoolean()).isTrue();
+        assertThat(ok(getAs("/api/v1/businesses/" + handle, customer)).get("verified").asBoolean()).isTrue();
+        c.say(bizUser, "Hi");
+        assertThat(c.await(UUID.fromString(biz), bizUser, 1).toString()).contains("Step 1").doesNotContain("isn't available");
+        jdbc.update("update business_account set plan_expires_at = now() - interval '4 days' where id = ?::uuid", biz);
+        assertThat(ok(getAs("/api/v1/businesses/" + handle, customer)).get("verified").asBoolean()).isFalse();
         c.say(bizUser, "Hi");
         List<JsonNode> paused = c.await(UUID.fromString(biz), bizUser, 1);
-        assertThat(paused.toString()).contains("isn't available right now").doesNotContain("Welcome to Fashion Hub!");
-        assertThat(fail(postJson(o + "/workflows/" + wf + "/publish", owner, Map.of()), 422)).contains("plan has ended");
+        assertThat(paused.toString()).contains("isn't available right now").doesNotContain("Step 1");
+        assertThat(fail(postJson(o + "/workflows/" + wf + "/publish", owner, Map.of()), 422)).contains("subscription has ended");
         jdbc.update("update business_account set plan_expires_at = now() + interval '10 days' where id = ?::uuid", biz);
+
+        // ---- 7b. The workflow's month lapses past grace → that workflow stops answering; renewing brings it back.
+        jdbc.update("update workflow set plan_expires_at = now() - interval '4 days' where id = ?::uuid", wf);
+        c.say(bizUser, "Hi");
+        assertThat(c.await(UUID.fromString(biz), bizUser, 1).toString()).doesNotContain("Step 1");
+        plan = ok(getAs(o + "/workflows/" + wf + "/plan", owner));
+        assertThat(plan.get("live").asBoolean()).isFalse();
+        assertThat(plan.get("next").asText()).isEqualTo("PAY");
+        assertThat(plan.get("amountDuePaise").asLong()).isEqualTo(49900);
+        assertThat(ok(postJson("/api/v1/admin/workflows/" + wf + "/plan/complimentary", platform, Map.of("months", 1, "reason", "pilot"))).get("live").asBoolean()).isTrue();
+        fail(postJson("/api/v1/admin/workflows/" + wf + "/plan/complimentary", reviewer, Map.of("months", 1, "reason", "pilot")), 403);
+        c.say(bizUser, "Hi");
+        assertThat(c.await(UUID.fromString(biz), bizUser, 1).toString()).contains("Step 1");
+
+        // ---- 7c. Launch state (V46): a live workflow that never had a paid month is treated as ending now → 3 days' grace.
+        jdbc.update("update workflow set plan_expires_at = now(), plan_band = null where id = ?::uuid", wf);
+        c.say(bizUser, "Hi");
+        assertThat(c.await(UUID.fromString(biz), bizUser, 1).toString()).contains("Step 1");          // still answering during grace
+        plan = ok(getAs(o + "/workflows/" + wf + "/plan", owner));
+        assertThat(plan.get("inGrace").asBoolean()).isTrue();
+        assertThat(plan.path("paidBand").isMissingNode() || plan.path("paidBand").isNull()).isTrue();
+        assertThat(plan.get("next").asText()).isEqualTo("RENEW");
+        assertThat(plan.get("amountDuePaise").asLong()).isEqualTo(49900);                             // full price of its real band, nothing free
+        Instant graceStart = Instant.parse(plan.get("expiresAt").asText());
+        JsonNode lo = ok(postJson(o + "/workflows/" + wf + "/plan/orders", owner, Map.of()));
+        assertThat(lo.get("amountPaise").asLong()).isEqualTo(49900);
+        String lp = "pay_" + UUID.randomUUID().toString().substring(0, 12);
+        plan = ok(postJson(o + "/workflows/" + wf + "/plan/confirm", owner, Map.of("orderId", lo.get("orderId").asText(), "paymentId", lp,
+                "signature", Hashing.hmacSha256Hex("local-key-secret", lo.get("orderId").asText() + "|" + lp))));
+        assertThat(plan.get("inGrace").asBoolean()).isFalse();
+        assertThat(Instant.parse(plan.get("expiresAt").asText())).isEqualTo(graceStart.atZone(java.time.ZoneOffset.UTC).plusMonths(1).toInstant()); // month counts from launch
 
         // ---- 8. Customer reports: threshold (2 in this test) suspends the tick automatically → hidden + silent until reviewed.
         fail(postJson("/api/v1/businesses/by-user/" + bizUser + "/report", owner, Map.of("reason", "SCAM")), 400);     // not your own business

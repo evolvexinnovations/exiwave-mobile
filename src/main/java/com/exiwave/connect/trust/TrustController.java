@@ -32,10 +32,12 @@ public class TrustController {
 
     private final BusinessVerificationService verification;
     private final PlanService plans;
+    private final WorkflowPlanService workflowPlans;
 
-    public TrustController(BusinessVerificationService verification, PlanService plans) {
+    public TrustController(BusinessVerificationService verification, PlanService plans, WorkflowPlanService workflowPlans) {
         this.verification = verification;
         this.plans = plans;
+        this.workflowPlans = workflowPlans;
     }
 
     // ---------------------------------------------------------------- owners (console)
@@ -114,6 +116,33 @@ public class TrustController {
     @Operation(summary = "Confirm a payment with Razorpay's checkout signature")
     public ApiResponse<TrustOverview> confirm(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID businessId, @Valid @RequestBody ConfirmPayment req) {
         return ApiResponse.ok(plans.confirm(me, orgId, businessId, req));
+    }
+
+    // ---------------------------------------------------------------- workflow months (pricing v2)
+
+    @GetMapping("/api/v1/connect/orgs/{orgId}/workflows/{workflowId}/plan")
+    @Operation(summary = "A workflow's size band, monthly price and paid month")
+    public ApiResponse<WorkflowPlanView> workflowPlan(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID workflowId) {
+        return ApiResponse.ok(workflowPlans.view(me, orgId, workflowId));
+    }
+
+    @PostMapping("/api/v1/connect/orgs/{orgId}/workflows/{workflowId}/plan/orders")
+    @Operation(summary = "Start a workflow payment (next month, or the upgrade difference; amount from the server's prices)")
+    public ApiResponse<OrderView> workflowOrder(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID workflowId) {
+        return ApiResponse.ok(workflowPlans.createOrder(me, orgId, workflowId));
+    }
+
+    @PostMapping("/api/v1/connect/orgs/{orgId}/workflows/{workflowId}/plan/confirm")
+    public ApiResponse<WorkflowPlanView> workflowConfirm(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID workflowId,
+                                                         @Valid @RequestBody ConfirmPayment req) {
+        return ApiResponse.ok(workflowPlans.confirm(me, orgId, workflowId, req));
+    }
+
+    @PostMapping("/api/v1/admin/workflows/{workflowId}/plan/complimentary")
+    @Operation(summary = "Super administrators: give workflow months without payment (audited)")
+    public ApiResponse<WorkflowPlanView> workflowComplimentary(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID workflowId,
+                                                               @Valid @RequestBody WorkflowComplimentary req) {
+        return ApiResponse.ok(workflowPlans.complimentary(me, workflowId, req));
     }
 
     // ---------------------------------------------------------------- Razorpay (no session; signed)

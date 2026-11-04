@@ -59,6 +59,7 @@ public final class TrustRepositories {
     public interface Payments extends JpaRepository<TrustRecords.Payment, UUID> {
         Optional<TrustRecords.Payment> findByProviderOrderId(String orderId);
         List<TrustRecords.Payment> findByBusinessAccountIdOrderByCreatedAtDesc(UUID businessAccountId);
+        List<TrustRecords.Payment> findByWorkflowIdOrderByCreatedAtDesc(UUID workflowId);
         long countByBusinessAccountIdAndStatusAndCreatedAtAfter(UUID businessAccountId, String status, Instant after);
     }
 

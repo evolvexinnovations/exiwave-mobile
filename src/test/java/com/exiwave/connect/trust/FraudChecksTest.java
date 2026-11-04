@@ -64,7 +64,7 @@ class FraudChecksTest {
 
     @Test
     void razorpaySignaturesMatchTheDocumentedAlgorithm() {
-        TrustProperties props = new TrustProperties(true, null, null, null, null, null, null, new TrustProperties.Razorpay("rzp_test", "secret", "whsec", null), null, null);
+        TrustProperties props = new TrustProperties(true, null, null, null, null, null, null, new TrustProperties.Razorpay("rzp_test", "secret", "whsec", null), null, null, null);
         RazorpayGateway g = new RazorpayGateway(props, new com.fasterxml.jackson.databind.ObjectMapper());
         String sig = Hashing.hmacSha256Hex("secret", "order_1|pay_1");
         assertThat(g.paymentSignatureValid("order_1", "pay_1", sig)).isTrue();

@@ -259,8 +259,10 @@ exiwave:
     # Business trust: category ticks (reviewed verification + fraud checks) and paid plans before publishing.
     trust:
       enforce: ${EXIWAVE_CONNECT_TRUST_ENFORCE:true}
-      monthly-paise: ${EXIWAVE_PLAN_MONTHLY_PAISE:39900}      # ₹399 / month
-      yearly-paise: ${EXIWAVE_PLAN_YEARLY_PAISE:399000}       # ₹3,990 / year (set the real yearly price)
+      # Starting tick prices only: after the first start-up they live in connect_price and change in Admin → Pricing.
+      monthly-paise: ${EXIWAVE_PLAN_MONTHLY_PAISE:49900}      # ₹499 / month
+      yearly-paise: ${EXIWAVE_PLAN_YEARLY_PAISE:598800}       # ₹5,988 / year until ExiWave sets the yearly price
+      grace-days: ${EXIWAVE_PLAN_GRACE_DAYS:3}                # tick + workflows keep working this long after a period ends
       currency: INR
       tick-valid-days: 365
       report-threshold: 5

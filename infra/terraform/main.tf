@@ -282,6 +282,8 @@ locals {
     { name = "EXIWAVE_FLYWAY_AT_BOOT", value = "true" },  # single-task minimal deploy: the app runs Flyway on boot (no separate migration task)
     { name = "AWS_REGION", value = var.region },           # SNS client region
     { name = "EXIWAVE_SMS_PROVIDER", value = var.sms_provider },
+    { name = "EXIWAVE_MAIL_PROVIDER", value = local.mail_on ? "ses" : "none" },  # mail.tf
+    { name = "EXIWAVE_MAIL_FROM", value = var.mail_from },
     { name = "EXIWAVE_SMS_SENDER_ID", value = var.sms_sender_id },
     { name = "EXIWAVE_SMS_ENTITY_ID", value = var.sms_entity_id },
     { name = "EXIWAVE_SMS_TEMPLATE_ID", value = var.sms_template_id },
