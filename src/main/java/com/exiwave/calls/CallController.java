@@ -69,8 +69,10 @@ public class CallController {
     }
 
     @PostMapping("/{callId}/decline")
-    public ApiResponse<CallView> decline(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID callId) {
-        return ApiResponse.ok(calls.decline(me, callId));
+    @Operation(summary = "Decline a ringing call; body {reason: BUSY} when this phone is on a normal phone call")
+    public ApiResponse<CallView> decline(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID callId,
+                                         @Valid @RequestBody(required = false) DeclineRequest req) {
+        return ApiResponse.ok(calls.decline(me, callId, req != null && "BUSY".equals(req.reason())));
     }
 
     @PostMapping("/{callId}/ringing")

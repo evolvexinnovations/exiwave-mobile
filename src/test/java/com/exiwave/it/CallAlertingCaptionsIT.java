@@ -62,6 +62,31 @@ class CallAlertingCaptionsIT extends AbstractIT {
     }
 
     @Test
+    void calleeOnAPhoneCall_endsTheCallAsBusy_byDeclineOrFromThePush() throws Exception {
+        Session a = signUp(), b = signUp(), eve = signUp();
+        postJson("/api/v1/contacts", b, Map.of("userId", a.userId())).andExpect(status(200));
+        // App running: decline with reason BUSY → the caller sees BUSY ("On another call")
+        String id = data(postJson("/api/v1/calls", a, Map.of("calleeId", b.userId(), "media", "AUDIO")).andReturn()).get("id").asText();
+        postJson("/api/v1/calls/" + id + "/decline", b, Map.of("reason", "NOPE")).andExpect(status(400));
+        assertThat(data(postJson("/api/v1/calls/" + id + "/decline", b, Map.of("reason", "BUSY")).andExpect(status(200)).andReturn()).get("endReason").asText()).isEqualTo("BUSY");
+        // a plain decline is still DECLINED
+        String id2 = data(postJson("/api/v1/calls", a, Map.of("calleeId", b.userId(), "media", "AUDIO")).andReturn()).get("id").asText();
+        assertThat(data(postJson("/api/v1/calls/" + id2 + "/decline", b).andExpect(status(200)).andReturn()).get("endReason").asText()).isEqualTo("DECLINED");
+        // App closed: the phone answers from the push with the signed token, no login
+        String id3 = data(postJson("/api/v1/calls", a, Map.of("calleeId", b.userId(), "media", "AUDIO")).andReturn()).get("id").asText();
+        String good = com.exiwave.calls.CallService.busyTokenForTest("test-pepper-test-pepper", java.util.UUID.fromString(id3), b.userId());
+        String forged = com.exiwave.calls.CallService.busyTokenForTest("test-pepper-test-pepper", java.util.UUID.fromString(id3), eve.userId());
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/v1/public/calls/" + id3 + "/busy")
+                .contentType("application/json").content(json.writeValueAsString(Map.of("token", forged)))).andExpect(status(200));
+        assertThat(data(getAs("/api/v1/calls/" + id3, a).andReturn()).get("state").asText()).isEqualTo("RINGING"); // wrong token: nothing changes
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/v1/public/calls/" + id3 + "/busy")
+                .contentType("application/json").content(json.writeValueAsString(Map.of("token", good)))).andExpect(status(200));
+        JsonNode v = data(getAs("/api/v1/calls/" + id3, a).andReturn());
+        assertThat(v.get("state").asText()).isEqualTo("ENDED");
+        assertThat(v.get("endReason").asText()).isEqualTo("BUSY");
+    }
+
+    @Test
     void qualityReports_areParticipantOnly_andValidated() throws Exception {
         Session a = signUp(), b = signUp(), eve = signUp();
         postJson("/api/v1/contacts", b, Map.of("userId", a.userId())).andExpect(status(200));

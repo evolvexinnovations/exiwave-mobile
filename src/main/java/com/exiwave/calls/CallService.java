@@ -89,8 +89,12 @@ public class CallService implements AccountDataEraser {
             events.publishEvent(new DomainEvents.RealtimeFrame(req.calleeId(), d.getId(), "call.incoming", data));
         }
         if (decision.notifyAllowed()) {
+            // busyToken: lets the callee's phone answer "busy" straight from the push (app closed, on a
+            // normal phone call) without the person's login. It can only end THIS ringing call as BUSY.
+            Map<String, String> pushData = new LinkedHashMap<>(data);
+            pushData.put("busyToken", busyToken(call.getId(), req.calleeId()));
             events.publishEvent(new DomainEvents.PushRequested(req.calleeId(), null, "call.incoming", "call:" + call.getId() + ":incoming",
-                    data, true, false));
+                    pushData, true, false));
         }
         return view(call, me.userId());
     }
@@ -208,10 +212,46 @@ public class CallService implements AccountDataEraser {
     }
 
     @Transactional
-    public CallView decline(AuthenticatedUser me, UUID callId) {
+    public CallView decline(AuthenticatedUser me, UUID callId) { return decline(me, callId, false); }
+
+    /** busy = the callee's phone is on a normal (SIM) phone call: the caller sees "On another call". */
+    @Transactional
+    public CallView decline(AuthenticatedUser me, UUID callId, boolean busy) {
         CallSession call = live(callId);
         if (!call.getCalleeId().equals(me.userId())) throw ApiException.forbidden("Not your call.");
-        return finish(call, "DECLINED", me.userId());
+        return finish(call, declineReason(busy), me.userId());
+    }
+
+    static String declineReason(boolean busy) { return busy ? "BUSY" : "DECLINED"; }
+
+    /** Signed per call and callee (keyed with the server's hash pepper). */
+    String busyToken(UUID callId, UUID calleeId) { return busyToken(props.security().hashPepper(), callId, calleeId); }
+    static String busyToken(String pepper, UUID callId, UUID calleeId) {
+        return com.exiwave.common.crypto.Hashing.hmacSha256Hex(pepper, "call-busy:" + callId + ":" + calleeId);
+    }
+    /** Tests only (the integration test computes the token the push would carry). */
+    public static String busyTokenForTest(String pepper, UUID callId, UUID calleeId) { return busyToken(pepper, callId, calleeId); }
+    static boolean busyTokenMatches(String pepper, UUID callId, UUID calleeId, String token) {
+        if (token == null || token.isBlank()) return false;
+        return java.security.MessageDigest.isEqual(busyToken(pepper, callId, calleeId).getBytes(StandardCharsets.UTF_8), token.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * The callee's phone got the incoming-call push while on a normal phone call and the app was closed:
+     * end the call as BUSY so the caller sees "On another call". No login: the token from the push is the proof.
+     * Anything else (wrong token, call no longer ringing) changes nothing.
+     */
+    @Transactional
+    public boolean busyFromPush(UUID callId, String token) {
+        rateLimiter.check("call:busy:" + callId, 10, Duration.ofMinutes(5));
+        if (token == null || token.isBlank()) return false;
+        Optional<CallSession> found = calls.findById(callId);
+        if (found.isEmpty()) return false;
+        CallSession call = found.get();
+        if (call.getState() != CallState.RINGING) return false;
+        if (!busyTokenMatches(props.security().hashPepper(), call.getId(), call.getCalleeId(), token)) return false;
+        finish(call, "BUSY", call.getCalleeId());
+        return true;
     }
 
     @Transactional

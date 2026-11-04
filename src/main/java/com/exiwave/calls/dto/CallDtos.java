@@ -21,6 +21,8 @@ public final class CallDtos {
 
     /** A participant's own consent to have their speech captioned / translated during this call. */
     public record CaptionsConsent(@NotNull Boolean share) {}
+    /** Optional body of a decline: reason BUSY = the callee's phone is on a normal phone call. */
+    public record DeclineRequest(@Pattern(regexp = "BUSY") String reason) {}
 
     /** Translate one finalized caption segment of the OTHER participant's speech. Text is never stored or logged. */
     public record CaptionTranslateRequest(@NotBlank @Size(max = 600) String text, @NotBlank @Pattern(regexp = "[a-z]{2,3}") String to,
