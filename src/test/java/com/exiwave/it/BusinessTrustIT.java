@@ -313,6 +313,47 @@ class BusinessTrustIT extends AbstractIT {
     }
 
     @Test
+    void shopWithoutADomainEmail_verifiesWithGstinAndTwoDocuments_reviewerMustAcknowledge() throws Exception {
+        Session platform = signUp(), owner = signUp(), reviewer = signUp();
+        platformAdmins.save(new PlatformAdmin(platform.userId(), PlatformRole.SUPER_ADMIN, null, Instant.now()));
+        platformAdmins.save(new PlatformAdmin(reviewer.userId(), PlatformRole.PLATFORM_ADMIN, null, Instant.now()));
+        String orgId = ok(postJson("/api/v1/admin/organizations", platform, Map.of("name", "Saree shop " + UUID.randomUUID().toString().substring(0, 5), "category", "BUSINESS", "adminPhoneNumber", owner.phone()))).get("id").asText();
+        ok(postJson("/api/v1/connect/invitations/" + ok(getAs("/api/v1/connect/invitations", owner)).get(0).get("id").asText() + "/accept", owner));
+        String o = "/api/v1/connect/orgs/" + orgId;
+        String biz = ok(postJson(o + "/business-accounts", owner, Map.of("handle", "sr" + UUID.randomUUID().toString().substring(0, 6), "displayName", "Silk Sarees House", "category", "RETAIL"))).get("id").asText();
+        String b = o + "/business-accounts/" + biz;
+
+        // Gmail + a shop licence: still blocked, and the message explains the GSTIN route
+        String r1 = ok(postJson(b + "/verification/requests", owner, Map.of("category", "RETAIL", "legalName", "Silk Sarees House", "registrationType", "SHOP",
+                "registrationNumber", "SHOP-123456", "contactEmail", "silksarees.house@gmail.com", "declaration", true))).get("id").asText();
+        upload(o, r1, owner, "licence", pdf("lic-" + UUID.randomUUID()));
+        assertThat(fail(postJson(o + "/business-verification/requests/" + r1 + "/submit", owner), 400)).contains("Gmail").contains("Choose GSTIN");
+        ok(postJson(o + "/business-verification/requests/" + r1 + "/withdraw", owner));
+
+        // Gmail + valid GSTIN: two documents needed, then it goes to review with a HIGH finding
+        String r2 = ok(postJson(b + "/verification/requests", owner, Map.of("category", "RETAIL", "legalName", "Silk Sarees House", "registrationType", "GSTIN",
+                "registrationNumber", freshGstin(), "contactEmail", "silksarees.house@gmail.com", "declaration", true))).get("id").asText();
+        assertThat(ok(getAs(b + "/trust", owner)).toString()).contains("\"documentsNeeded\":2");
+        upload(o, r2, owner, "gst-certificate", pdf("gst-" + UUID.randomUUID()));
+        assertThat(fail(postJson(o + "/business-verification/requests/" + r2 + "/submit", owner), 400)).contains("at least 2 documents");
+        upload(o, r2, owner, "shop-photo-and-licence", pdf("shop-" + UUID.randomUUID()));
+        ok(postJson(o + "/business-verification/requests/" + r2 + "/submit", owner));
+        JsonNode review = ok(getAs("/api/v1/admin/business-verification/requests/" + r2, reviewer));
+        assertThat(review.get("findings").toString()).contains("NO_WORK_EMAIL").contains("GST portal");
+        assertThat(fail(postJson("/api/v1/admin/business-verification/requests/" + r2 + "/approve", reviewer, Map.of("reason", "ok")), 400)).contains("high-risk");
+        ok(postJson("/api/v1/admin/business-verification/requests/" + r2 + "/approve", reviewer,
+                Map.of("reason", "GSTIN active on the GST portal; phoned the shop", "risksAcknowledged", true)));
+        assertThat(accounts.findById(UUID.fromString(biz)).orElseThrow().getTickStatus()).isEqualTo("VERIFIED");
+
+        // regulated categories never get this route
+        String bank = ok(postJson(o + "/business-accounts", owner, Map.of("handle", "bk" + UUID.randomUUID().toString().substring(0, 6), "displayName", "Silk Finance", "category", "BANKING"))).get("id").asText();
+        String r3 = ok(postJson(o + "/business-accounts/" + bank + "/verification/requests", owner, Map.of("category", "BANKING", "legalName", "Silk Finance", "registrationType", "GSTIN",
+                "registrationNumber", freshGstin(), "contactEmail", "silkfinance@gmail.com", "declaration", true))).get("id").asText();
+        upload(o, r3, owner, "a", pdf("a-" + UUID.randomUUID())); upload(o, r3, owner, "b", pdf("b-" + UUID.randomUUID()));
+        assertThat(fail(postJson(o + "/business-verification/requests/" + r3 + "/submit", owner), 400)).contains("Gmail").doesNotContain("Choose GSTIN");
+    }
+
+    @Test
     void chatWorkflowLinksMustStayOnTheOrganizationsDomains() throws Exception {
         Session platform = signUp();
         platformAdmins.save(new PlatformAdmin(platform.userId(), PlatformRole.SUPER_ADMIN, null, Instant.now()));

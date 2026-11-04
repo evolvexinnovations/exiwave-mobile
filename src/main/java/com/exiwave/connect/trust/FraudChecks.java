@@ -188,6 +188,13 @@ public final class FraudChecks {
 
     public static int minDocuments(Industry c) { return sensitive(c) ? 2 : 1; }
 
+    /**
+     * Small businesses without a mailbox on their own domain may verify with a valid GSTIN + 2 documents instead; the
+     * reviewer sees a HIGH finding and must acknowledge it. Never for banking, healthcare, government or education.
+     */
+    public static boolean noDomainRouteAllowed(Industry c) { return !sensitive(c) && c != Industry.EDUCATION && c != Industry.GOVERNMENT; }
+    public static final int NO_DOMAIN_DOCUMENTS = 2;
+
     /** Registration types that make sense for a category. */
     public static Set<String> registrationTypes(Industry c) {
         return switch (c) {

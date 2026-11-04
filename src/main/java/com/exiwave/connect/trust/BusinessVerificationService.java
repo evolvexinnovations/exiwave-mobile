@@ -296,12 +296,17 @@ public class BusinessVerificationService {
         // Identity: an official mailbox the applicant proved with a code, fitting the category.
         String email = r.getContactEmail();
         Optional<WorkEmailPolicy.Problem> emailProblem = WorkEmailPolicy.check(email, sectorFor(category));
-        if (emailProblem.isPresent()) out.add(new Finding("WORK_EMAIL", Severity.BLOCK, emailMessage(emailProblem.get(), category)));
+        boolean noDomain = noDomainRoute(r);
+        if (noDomain) out.add(new Finding("NO_WORK_EMAIL", Severity.HIGH, "No email on the business's own domain (" + WorkEmailPolicy.mask(WorkEmailPolicy.normalize(email))
+                + ") — identity rests on the GSTIN and documents. Check the GSTIN on the GST portal (legal name, address, active) and phone the business before approving."));
+        else if (emailProblem.isPresent()) out.add(new Finding("WORK_EMAIL", Severity.BLOCK, emailMessage(emailProblem.get(), category)
+                + (emailProblem.get() == WorkEmailPolicy.Problem.PERSONAL_MAILBOX && FraudChecks.noDomainRouteAllowed(category)
+                   ? " No email on your own domain? Choose GSTIN as the registration, enter a valid GSTIN and attach " + FraudChecks.NO_DOMAIN_DOCUMENTS + " documents." : "")));
         else if (emailChecks.findFirstByBusinessAccountIdAndEmailHashAndVerifiedAtAfterOrderByVerifiedAtDesc(b.getId(), emailHash(WorkEmailPolicy.normalize(email)), now.minus(PROOF_VALID)).isEmpty())
             out.add(new Finding("WORK_EMAIL_UNPROVEN", Severity.BLOCK, "Verify your official work email first — we'll email a 6-digit code to " + WorkEmailPolicy.mask(WorkEmailPolicy.normalize(email)) + "."));
         // Documents and registration
         int docs = (int) evidence.countByRequestId(r.getId());
-        int need = FraudChecks.minDocuments(category);
+        int need = documentsNeeded(r);
         if (docs < need) out.add(new Finding("DOCUMENTS", Severity.BLOCK, "Attach at least " + need + (need == 1 ? " document" : " documents") + " (registration certificate, GST certificate, licence or official letter)."));
         FraudChecks.registrationProblem(r.getRegistrationType(), r.getRegistrationNumber()).ifPresent(p -> out.add(new Finding("REGISTRATION", Severity.BLOCK, p)));
         if (r.getRegistrationNumber() != null && requests.sameRegistrationElsewhere(r.getRegistrationNumber(), b.getId(), org.getId()) > 0)
@@ -419,7 +424,7 @@ public class BusinessVerificationService {
         if ("SUSPENDED".equals(b.getTickStatus()) || "REVOKED".equals(b.getTickStatus())) throw ApiException.invalidState("This business's verification is on hold. Reinstate it first.");
         boolean high = FraudChecks.decode(r.getRiskFlags()).stream().anyMatch(f -> f.severity() == Severity.HIGH);
         if (high && !req.risksAcknowledged()) throw ApiException.badRequest("This request has high-risk findings. Confirm you checked each of them before approving.");
-        if (evidence.countByRequestId(requestId) < FraudChecks.minDocuments(Industry.valueOf(r.getCategory()))) throw ApiException.badRequest("Not enough supporting documents for this category.");
+        if (evidence.countByRequestId(requestId) < documentsNeeded(r)) throw ApiException.badRequest("Not enough supporting documents for this category.");
         Instant now = clock.instant();
         String before = b.getTickStatus();
         int days = req.validDays() == null ? trust.tickValidDays() : req.validDays();
@@ -586,6 +591,20 @@ public class BusinessVerificationService {
         return switch (c) { case GOVERNMENT -> VerificationPolicy.Sector.GOVERNMENT; case EDUCATION -> VerificationPolicy.Sector.EDUCATION; default -> VerificationPolicy.Sector.BUSINESS; };
     }
 
+    /** The "no domain email" route: personal mailbox, a category that allows it, and a valid GSTIN (see FraudChecks.noDomainRouteAllowed). */
+    static boolean noDomainRoute(BusinessVerificationRequest r) {
+        Industry c = Industry.valueOf(r.getCategory());
+        return FraudChecks.noDomainRouteAllowed(c)
+                && WorkEmailPolicy.check(r.getContactEmail(), sectorFor(c)).filter(p -> p == WorkEmailPolicy.Problem.PERSONAL_MAILBOX).isPresent()
+                && "GSTIN".equals(r.getRegistrationType()) && r.getRegistrationNumber() != null
+                && FraudChecks.registrationProblem("GSTIN", r.getRegistrationNumber()).isEmpty();
+    }
+
+    static int documentsNeeded(BusinessVerificationRequest r) {
+        int base = FraudChecks.minDocuments(Industry.valueOf(r.getCategory()));
+        return noDomainRoute(r) ? Math.max(base, FraudChecks.NO_DOMAIN_DOCUMENTS) : base;
+    }
+
     private static String emailMessage(WorkEmailPolicy.Problem p, Industry c) {
         return switch (p) {
             case NOT_GOVERNMENT -> "Government businesses need an official government email (for example name@department.gov.in or name@nic.in).";
@@ -621,7 +640,7 @@ public class BusinessVerificationService {
         return new RequestView(r.getId(), r.getBusinessAccountId(), r.getStatus(), r.getCategory(), r.getLegalName(), r.getRegistrationType(),
                 r.getRegistrationNumber(), r.getContactEmail(), r.getWebsite(), r.getAddress(), r.getApplicantNote(), r.getInfoRequest(),
                 r.getApplicantResponse(), r.getDecisionReason() == null ? null : r.getDecisionReason().replaceAll(" \\[reviewed by .*]$", ""),
-                r.getCreatedAt(), r.getSubmittedAt(), r.getDecidedAt(), documents(r.getId()), FraudChecks.minDocuments(Industry.valueOf(r.getCategory())));
+                r.getCreatedAt(), r.getSubmittedAt(), r.getDecidedAt(), documents(r.getId()), documentsNeeded(r));
     }
 
     private List<HistoryEntry> historyOf(UUID businessId) {
