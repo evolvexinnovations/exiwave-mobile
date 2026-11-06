@@ -2,6 +2,7 @@ package com.exiwave.connect.ai;
 
 import com.exiwave.common.api.ApiResponse;
 import com.exiwave.common.security.AuthenticatedUser;
+import com.exiwave.connect.ai.WorkflowGenerator.ComposeRequest;
 import com.exiwave.connect.ai.WorkflowGenerator.GenerateRequest;
 import com.exiwave.connect.ai.WorkflowGenerator.GenerateResult;
 import io.swagger.v3.oas.annotations.Operation;
@@ -28,5 +29,11 @@ public class WorkflowGeneratorController {
     @Operation(summary = "Draft a chat workflow from a description (not saved; create it to edit and publish)")
     public ApiResponse<GenerateResult> generate(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @Valid @RequestBody GenerateRequest req) {
         return ApiResponse.ok(generator.generate(me, orgId, req));
+    }
+
+    @PostMapping("/api/v1/connect/orgs/{orgId}/workflows/compose")
+    @Operation(summary = "Guided setup: build a chat workflow draft from a welcome, menu options and what each option does (not saved)")
+    public ApiResponse<GenerateResult> compose(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @Valid @RequestBody ComposeRequest req) {
+        return ApiResponse.ok(generator.compose(me, orgId, req));
     }
 }

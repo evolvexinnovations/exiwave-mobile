@@ -40,6 +40,9 @@ import java.util.*;
 @Service
 public class WorkflowGenerator {
     public record GenerateRequest(@NotBlank @Size(min = 10, max = 2000) String description, UUID businessAccountId, @Size(max = 8) String language) {}
+    /** The guided setup: the owner answers questions instead of describing, and the same compiler builds the steps. */
+    public record ComposeRequest(@Size(max = 110) String name, @Size(max = 1000) String welcome, @Size(max = 500) String menuTitle,
+                                 @jakarta.validation.constraints.NotEmpty @Size(max = 10) List<Blueprint.Option> options, UUID businessAccountId) {}
     public record OptionSummary(String label, String action, int questions, List<String> submenu) {}
     public record GenerateResult(String source, String name, WorkflowDefinition definition, WorkflowValidator.Result validation, List<OptionSummary> menu,
                                  List<String> toSetUp, List<String> sampleConversation, String industry, UUID businessAccountId) {}
@@ -103,10 +106,29 @@ public class WorkflowGenerator {
         }
         if (bp == null) bp = RulesBlueprinter.draft(description, businessName, industry);
 
+        if ("RULES".equals(source) && exi.enabled())
+            return finish(me, ctx, biz, bp, source, industry, "Exi's AI didn't answer, so this draft was made from your description with built-in rules. Check the options.");
+        return finish(me, ctx, biz, bp, source, industry, null);
+    }
+
+    /**
+     * Guided setup: the owner picked the welcome, the menu options and what each one does; this builds the same kind of
+     * draft as {@link #generate}. Nothing is saved — the console shows the preview, then creates or replaces the draft.
+     */
+    @Transactional(readOnly = true)
+    public GenerateResult compose(AuthenticatedUser me, UUID orgId, ComposeRequest req) {
+        OrgContext ctx = access.require(me, orgId, Permission.WORKFLOW_EDIT);
+        rateLimiter.check("connect:compose:" + me.userId(), 120, Duration.ofHours(1));
+        BusinessAccount biz = pickBusiness(ctx, req.businessAccountId());
+        Blueprint bp = new Blueprint(req.name(), req.welcome(), req.menuTitle(), req.options(), List.of());
+        return finish(me, ctx, biz, bp, "GUIDED", industryLabel(ctx.org()), null);
+    }
+
+    private GenerateResult finish(AuthenticatedUser me, OrgContext ctx, BusinessAccount biz, Blueprint bp, String source, String industry, String firstNote) {
         BlueprintCompiler.Compiled compiled = BlueprintCompiler.compile(bp, biz == null ? null : biz.getId());
         List<String> setUp = new ArrayList<>(compiled.notes());
         if (biz == null) setUp.add(0, "Create a business account (Business page) and pick it on the \"Customer says Hi\" step — that is where customers message you.");
-        if ("RULES".equals(source) && exi.enabled()) setUp.add(0, "Exi's AI didn't answer, so this draft was made from your description with built-in rules. Check the options.");
+        if (firstNote != null) setUp.add(0, firstNote);
         WorkflowValidator.Result v = workflows.validate(ctx.orgId(), compiled.definition());
         metrics.counter("exiwave.connect.generate", "source", source).increment();
         audit.recordOrg(ctx.orgId(), me.userId(), me.deviceId(), "WORKFLOW_DRAFT_GENERATED", "organization", ctx.orgId().toString(), "SUCCESS",

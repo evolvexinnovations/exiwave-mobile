@@ -95,4 +95,33 @@ class WorkflowGeneratorIT extends AbstractIT {
         assertThat(fallback.get("source").asText()).isEqualTo("RULES");
         assertThat(fallback.get("toSetUp").get(0).asText()).contains("didn't answer");
     }
+
+    @Test
+    void guidedSetup_buildsAValidShopFlow_withoutAnySystemToConnect() throws Exception {
+        Session owner = signUp(), stranger = signUp();
+        String orgId = setUp(owner), o = "/api/v1/connect/orgs/" + orgId;
+        Map<String, Object> body = Map.of("name", "Shop chat", "welcome", "Namaste! Welcome to {{business.name}}.", "menuTitle", "What would you like?",
+                "options", List.of(
+                        Map.of("label", "Shop our sarees", "action", "PRODUCTS"),
+                        Map.of("label", "Track my order", "action", "FORM", "fields", List.of(Map.of("variable", "orderNumber", "question", "Please send your order number.")),
+                                "text", "Thanks! Our team will check your order and reply here."),
+                        Map.of("label", "Store timings", "action", "INFO", "text", "We are open 10 am – 9 pm, all days."),
+                        Map.of("label", "Talk to our team", "action", "HANDOFF")));
+        assertThat(status(postJson(o + "/workflows/compose", stranger, body))).isEqualTo(404);
+        assertThat(status(postJson(o + "/workflows/compose", owner, Map.of("options", List.of())))).isEqualTo(400);
+
+        JsonNode draft = ok(postJson(o + "/workflows/compose", owner, body));
+        assertThat(draft.get("source").asText()).isEqualTo("GUIDED");
+        assertThat(draft.get("validation").get("issues").toString()).doesNotContain("\"ERROR\"");
+        assertThat(draft.get("sampleConversation").get(0).asText()).isEqualTo("Customer: Hi");
+        assertThat(ok(getAs(o + "/workflows", owner)).toString()).doesNotContain("Shop chat");   // nothing saved
+
+        String wf = ok(postJson(o + "/workflows", owner, Map.of("name", "Shop chat", "definition", draft.get("definition")))).get("workflow").get("id").asText();
+        String hi = ok(postJson(o + "/workflows/" + wf + "/simulate", owner, Map.of("messages", List.of(Map.of("text", "Hi"))))).toString();
+        assertThat(hi).contains("Namaste! Welcome to City Care Hospital").contains("Shop our sarees").contains("Track my order").contains("Talk to our team");
+        String track = ok(postJson(o + "/workflows/" + wf + "/simulate", owner, Map.of("messages", List.of(Map.of("text", "Hi"), Map.of("text", "2"))))).toString();
+        assertThat(track).contains("Please send your order number.");
+        String info = ok(postJson(o + "/workflows/" + wf + "/simulate", owner, Map.of("messages", List.of(Map.of("text", "Hi"), Map.of("text", "3"))))).toString();
+        assertThat(info).contains("We are open 10 am");
+    }
 }
