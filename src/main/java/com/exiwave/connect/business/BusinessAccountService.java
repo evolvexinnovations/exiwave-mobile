@@ -105,6 +105,7 @@ public class BusinessAccountService {
         if (accounts.countByOrgId(ctx.orgId()) >= MAX_PER_ORG) throw new ApiException(ErrorCode.QUOTA_EXCEEDED, "An organization can have at most " + MAX_PER_ORG + " business accounts.");
         Instant now = clock.instant();
         String name = req.displayName().trim();
+        requireFreeName(name, null);
 
         User u = users.save(User.business(name, trim(req.about()), now));
         Device agent = new Device(u.getId(), "ExiWave Connect agent", Platform.CONNECT_AGENT, null, now);
@@ -115,7 +116,7 @@ public class BusinessAccountService {
         BusinessAccount b = BusinessAccount.create().setOrgId(ctx.orgId()).setUserId(u.getId()).setAgentDeviceId(agent.getId()).setHandle(handle)
                 .setDisplayName(name).setAbout(trim(req.about())).setStatus(BusinessStatus.ACTIVE).setCreatedBy(me.userId()).setCreatedAt(now).setUpdatedAt(now)
                 .setCategory(req.category() != null ? req.category() : ctx.org().getIndustry());
-        accounts.saveAndFlush(b);
+        saveNamed(b, name);
         agentKeys.save(new BusinessAgentKey(b.getId(), agent.getKeyVersion(), cipher.encrypt(keys.toJson()), now));
 
         // Customers may message the business; nobody can call it (there is no one to answer).
@@ -135,6 +136,7 @@ public class BusinessAccountService {
         if (b.getStatus() == BusinessStatus.SUSPENDED && req.status() != null) throw ApiException.forbidden("This business account is suspended by ExiWave.");
         Instant now = clock.instant();
         boolean renamed = req.displayName() != null && !req.displayName().trim().equals(b.getDisplayName());
+        if (renamed) requireFreeName(req.displayName().trim(), b.getId());
         if (req.displayName() != null) b.setDisplayName(req.displayName().trim());
         if (req.about() != null) b.setAbout(trim(req.about()));
         if (req.status() != null) b.setStatus(req.status());
@@ -146,7 +148,7 @@ public class BusinessAccountService {
         // A tick vouches for a name: renaming removes it until ExiWave reviews the business again.
         if (renamed && (b.isVerified() || b.tickActive(now))) b.setTick("UNVERIFIED", null, null, now);
         b.setUpdatedAt(now);
-        accounts.save(b);
+        saveNamed(b, b.getDisplayName());
         users.findById(b.getUserId()).ifPresent(u -> { u.updateProfile(b.getDisplayName(), b.getAbout(), now); users.save(u); });
         audit.recordOrg(ctx.orgId(), me.userId(), me.deviceId(), "BUSINESS_ACCOUNT_UPDATED", "business_account", id.toString(), "SUCCESS",
                 req.status() != null ? "status:" + req.status() : null);
@@ -249,6 +251,42 @@ public class BusinessAccountService {
                 .map(k -> AgentKeyMaterial.fromJson(cipher.decrypt(k.getSecretsEnc()))).orElse(null);
     }
 
+    // ---------------------------------------------------------------- unique names
+
+    /** No two businesses may share a name (BusinessAccount.nameKey: case, spaces and punctuation ignored). */
+    private void requireFreeName(String name, UUID self) {
+        String key = BusinessAccount.nameKey(name);
+        if (key == null || key.isEmpty()) throw new ApiException(ErrorCode.VALIDATION_FAILED, "The business name needs at least one letter or digit.");
+        accounts.findByNameKey(key).filter(o -> !o.getId().equals(self)).ifPresent(o -> {
+            throw new ApiException(ErrorCode.DUPLICATE_RESOURCE, "A business called \"" + o.getDisplayName() + "\" already exists on ExiWave. Choose a different name — for example add your area or city.");
+        });
+    }
+
+    /** The unique index is the last word when two people pick the same name at the same moment. */
+    private void saveNamed(BusinessAccount b, String name) {
+        try { accounts.saveAndFlush(b); }
+        catch (org.springframework.dao.DataIntegrityViolationException e) {
+            if (String.valueOf(e.getMostSpecificCause().getMessage()).contains("ux_business_account_name_key"))
+                throw new ApiException(ErrorCode.DUPLICATE_RESOURCE, "A business called \"" + name + "\" already exists on ExiWave. Choose a different name — for example add your area or city.");
+            throw e;
+        }
+    }
+
+    /**
+     * Accounts made before names had to be unique get their key once, oldest first. If an older business already holds the
+     * name, the newer one keeps its name but gets a distinct key ({@code key~id}): nothing breaks, and it can't be copied again.
+     */
+    @org.springframework.context.event.EventListener(org.springframework.boot.context.event.ApplicationReadyEvent.class)
+    @Transactional
+    public void backfillNameKeys() {
+        for (BusinessAccount b : accounts.findByNameKeyIsNullOrderByCreatedAtAsc()) {
+            String key = BusinessAccount.nameKey(b.getDisplayName());
+            if (key == null || key.isEmpty() || accounts.findByNameKey(key).isPresent()) key = (key == null ? "" : key) + "~" + b.getId();
+            b.setNameKeyRaw(key.length() > 120 ? key.substring(key.length() - 120) : key);
+            accounts.saveAndFlush(b);
+        }
+    }
+
     // ---------------------------------------------------------------- helpers
 
     static String normalizeHandle(String raw) {
@@ -272,10 +310,30 @@ public class BusinessAccountService {
             }
             if (q != null && !q.isBlank()) {
                 String like = "%" + q.trim().toLowerCase(Locale.ROOT).replaceFirst("^@", "").replace("%", "").replace("_", "\\_") + "%";
-                p.add(cb.or(cb.like(cb.lower(r.get("displayName")), like), cb.like(cb.lower(r.get("handle")), like)));
+                List<jakarta.persistence.criteria.Predicate> any = new ArrayList<>(List.of(
+                        cb.like(cb.lower(r.get("displayName")), like), cb.like(cb.lower(r.get("handle")), like)));
+                // By number: the organization's public contact phone (Settings → Profile). Spaces, dashes and the
+                // country code are ignored; at least 6 digits so a short number can't list everyone.
+                String digits = phoneDigits(q);
+                if (digits != null) {
+                    var sq = cq.subquery(UUID.class);
+                    var o = sq.from(Organization.class);
+                    sq.select(o.get("id")).where(cb.like(cb.function("regexp_replace", String.class, o.get("contactPhone"),
+                            cb.literal("[^0-9]"), cb.literal(""), cb.literal("g")), "%" + digits + "%"));
+                    any.add(r.get("orgId").in(sq));
+                }
+                p.add(cb.or(any.toArray(new jakarta.persistence.criteria.Predicate[0])));
             }
             return cb.and(p.toArray(new jakarta.persistence.criteria.Predicate[0]));
         };
+    }
+
+    /** The digits of a phone-number search (last 10, so "+91 62815 97586" and "06281597586" both match), or null. */
+    static String phoneDigits(String q) {
+        if (q == null || !q.trim().matches("[+()\\d\\s.-]+")) return null;
+        String d = q.replaceAll("\\D", "");
+        if (d.length() < 6) return null;
+        return d.length() > 10 ? d.substring(d.length() - 10) : d;
     }
 
     private BusinessAccount load(OrgContext ctx, UUID id) {

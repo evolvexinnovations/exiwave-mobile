@@ -214,4 +214,19 @@ class RulesPinningTest {
         Node s = new Node("s", "SEND_TEXT", null, null, Map.of("text", "hi"), null, null);
         assertThat(errors(validate(List.of(trigger, s), List.of(new Edge("e", "s", "t", "out"))))).contains("A trigger cannot have incoming connections.");
     }
+
+    @Test
+    void twoTriggersGiveOneClearMessageInsteadOfAnErrorPerChatStep() {
+        Node greet = new Node("g", "TRIGGER_GREETING", "Customer says Hi", null, Map.of("businessAccountId", BIZ.toString()), null, null);
+        Node manual = new Node("m", "TRIGGER_MANUAL", "Manual Trigger", null, Map.of(), null, null);
+        Node welcome = new Node("w", "SEND_TEXT", "Welcome message", null, Map.of("text", "Hi"), null, null);
+        Node menu = new Node("menu", "SERVICE_MENU", "Main menu", null, Map.of("title", "Pick", "options", List.of(Map.of("id", "a", "label", "A"))), null, null);
+        List<String> errs = errors(validate(List.of(greet, manual, welcome, menu), List.of(new Edge("e1", "g", "w", "out"), new Edge("e2", "w", "menu", "out"))));
+        assertThat(errs).anyMatch(m -> m.startsWith("Only one trigger is allowed per workflow — this one has 2: \"Customer says Hi\", \"Manual Trigger\".")
+                && m.contains("keep the customer-message trigger"));
+        assertThat(errs).noneMatch(m -> m.contains("is a chat step"));
+        // a single non-chat trigger still names each chat step
+        assertThat(errors(validate(List.of(manual, welcome, menu), List.of(new Edge("e1", "m", "w", "out"), new Edge("e2", "w", "menu", "out")))))
+                .anyMatch(m -> m.contains("\"Main menu\" is a chat step"));
+    }
 }

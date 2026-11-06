@@ -67,7 +67,13 @@ public final class WorkflowValidator {
         }
         List<Node> triggers = nodes.stream().filter(n -> NodeType.parse(n.type()).map(NodeType::isTrigger).orElse(false)).toList();
         if (triggers.isEmpty()) out.add(Issue.error(null, "The workflow needs a trigger."));
-        if (triggers.size() > 1) out.add(Issue.error(null, "Only one trigger is allowed per workflow."));
+        if (triggers.size() > 1) {
+            // Say which triggers clash and what to keep (a chat workflow keeps its conversation trigger).
+            String names = triggers.stream().map(t -> "\"" + label(t) + "\"").collect(java.util.stream.Collectors.joining(", "));
+            boolean hasChatTrigger = triggers.stream().anyMatch(t -> NodeType.parse(t.type()).map(NodeType::isConversationTrigger).orElse(false));
+            out.add(Issue.error(null, "Only one trigger is allowed per workflow — this one has " + triggers.size() + ": " + names + "."
+                    + (hasChatTrigger ? " For a chat workflow keep the customer-message trigger (e.g. Greeting) and delete the others; test it with Simulate chat." : " Keep one and delete the others.")));
+        }
 
         Map<String, List<Edge>> outgoing = new HashMap<>();
         Set<String> seen = new HashSet<>();
@@ -131,7 +137,7 @@ public final class WorkflowValidator {
         for (Node n : nodes) {
             NodeType t = NodeType.parse(n.type()).orElse(null);
             if (t == null) continue;
-            if (t.kind() == NodeType.Kind.CONVERSATION && !chat)
+            if (t.kind() == NodeType.Kind.CONVERSATION && !chat && triggers.size() <= 1)   // with several triggers, the single error above says what to fix
                 out.add(Issue.error(n.id(), "\"" + label(n) + "\" is a chat step: use a conversation trigger (Greeting, Keyword, Any Message or Catalog Selection)."));
             if (t.waitsForInput()) waits++;
             if (t.waitsForInput() || t == NodeType.SWITCH) {

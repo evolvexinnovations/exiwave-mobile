@@ -34,7 +34,7 @@ class WorkflowGeneratorIT extends AbstractIT {
         String orgId = ok(postJson("/api/v1/connect/register", owner, Map.of("name", "City Care Hospital", "industryCode", "HEALTHCARE",
                 "subIndustryCode", "HOSPITALS", "acceptTerms", true))).get("id").asText();
         ok(postJson("/api/v1/connect/orgs/" + orgId + "/business-accounts", owner,
-                Map.of("handle", "gen" + UUID.randomUUID().toString().substring(0, 6), "displayName", "City Care Hospital")));
+                Map.of("handle", "gen" + UUID.randomUUID().toString().substring(0, 6), "displayName", "City Care Hospital " + UUID.randomUUID().toString().substring(0, 6))));
         return orgId;
     }
 
@@ -88,7 +88,7 @@ class WorkflowGeneratorIT extends AbstractIT {
         assertThat(draft.get("validation").get("valid").asBoolean()).as(draft.get("validation").toString()).isTrue();
         String wf = ok(postJson(o + "/workflows", owner, Map.of("name", "Exi draft", "definition", draft.get("definition")))).get("workflow").get("id").asText();
         String sim = ok(postJson(o + "/workflows/" + wf + "/simulate", owner, Map.of("messages", List.of(Map.of("text", "Hi"), Map.of("text", "2"))))).toString();
-        assertThat(sim).contains("Namaste! Welcome to City Care Hospital.").contains("Visiting hours are 4–7 pm.");
+        assertThat(sim).contains("Namaste! Welcome to City Care Hospital ").contains("Visiting hours are 4–7 pm.");
 
         when(exi.draft(anyList(), anyInt())).thenReturn(Optional.of("Sorry, I can't help with that."));
         JsonNode fallback = ok(postJson(o + "/workflows/generate", owner, Map.of("description", HOSPITAL)));

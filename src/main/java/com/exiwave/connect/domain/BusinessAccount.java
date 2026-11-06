@@ -16,6 +16,8 @@ public class BusinessAccount {
     @Column(name = "agent_device_id", nullable = false) private UUID agentDeviceId;
     @Column(nullable = false, length = 30) private String handle;
     @Column(name = "display_name", nullable = false, length = 80) private String displayName;
+    /** {@link #nameKey(String)} of the display name; unique, so no two businesses can carry the same name. */
+    @Column(name = "name_key", length = 120) private String nameKey;
     @Column(nullable = false, length = 200) private String about = "";
     @Enumerated(EnumType.STRING) @Column(nullable = false, length = 16) private BusinessStatus status;
     @Column(nullable = false) private boolean verified;
@@ -47,7 +49,22 @@ public class BusinessAccount {
     public String getHandle() { return handle; }
     public BusinessAccount setHandle(String v) { this.handle = v; return this; }
     public String getDisplayName() { return displayName; }
-    public BusinessAccount setDisplayName(String v) { this.displayName = v; return this; }
+    public BusinessAccount setDisplayName(String v) { this.displayName = v; this.nameKey = nameKey(v); return this; }
+    public String getNameKey() { return nameKey; }
+    /** Only for the one-time backfill of accounts made before names had to be unique. */
+    public BusinessAccount setNameKeyRaw(String v) { this.nameKey = v; return this; }
+
+    /**
+     * What makes two business names "the same": case, accents' compatibility forms, spaces and punctuation are ignored, so
+     * "Mehatha Silk Sarees", "mehatha-silk  sarees" and "MEHATHA SILK SAREES." all collide. Letters of every script
+     * (with their vowel signs) and digits count.
+     */
+    public static String nameKey(String name) {
+        if (name == null) return null;
+        String n = java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFKC).toLowerCase(java.util.Locale.ROOT);
+        n = n.replaceAll("[^\\p{L}\\p{M}\\p{N}]", "");
+        return n.length() > 120 ? n.substring(0, 120) : n;
+    }
     public String getAbout() { return about; }
     public BusinessAccount setAbout(String v) { this.about = v == null ? "" : v; return this; }
     public BusinessStatus getStatus() { return status; }

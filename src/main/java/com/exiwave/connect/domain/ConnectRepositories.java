@@ -162,6 +162,8 @@ public final class ConnectRepositories {
         Optional<BusinessAccount> findByHandleIgnoreCase(@Param("handle") String handle);
         long countByOrgId(UUID orgId);
         List<BusinessAccount> findByOrgId(UUID orgId);
+        Optional<BusinessAccount> findByNameKey(String nameKey);
+        List<BusinessAccount> findByNameKeyIsNullOrderByCreatedAtAsc();
         @Query("select b from BusinessAccount b where b.tickStatus = 'VERIFIED' and b.tickExpiresAt < :now")
         List<BusinessAccount> tickExpired(@Param("now") java.time.Instant now, org.springframework.data.domain.Pageable page);
         @Query("select b from BusinessAccount b where b.planExpiresAt > :now and b.planExpiresAt < :soon and b.planNotifiedAt is null")
