@@ -43,9 +43,12 @@ public class NodeHandlers {
     private final Clock clock;
     private final com.exiwave.connect.alerts.AlertService alerts;
 
+    private final com.exiwave.connect.orders.OrderSystems orders;
+
     public NodeHandlers(IntegrationGateway gateway, ConnectRepositories.Connectors connectors, ConnectRepositories.Notifications notifications,
                         ConnectRepositories.Tasks tasks, ConnectRepositories.Requests requests, UserRepository users, Clock clock,
-                        com.exiwave.connect.alerts.AlertService alerts) {
+                        com.exiwave.connect.alerts.AlertService alerts, @org.springframework.context.annotation.Lazy com.exiwave.connect.orders.OrderSystems orders) {
+        this.orders = orders;
         this.alerts = alerts;
         this.gateway = gateway;
         this.connectors = connectors;
@@ -83,6 +86,8 @@ public class NodeHandlers {
             case SEND_SMS -> sms(node, ctx, vars);
             case SEND_NOTIFICATION -> inApp(node, ctx, vars);
             case CALL_API -> callApi(node, ctx, vars);
+            case ORDER_LOOKUP -> orderLookup(node, ctx, vars);
+            case ORDER_UPDATE -> orderUpdate(node, ctx, vars);
             case UPDATE_RECORD -> updateRecord(node, ctx, vars);
             case CREATE_REVIEW_TASK -> task(node, ctx, vars, TaskKind.REVIEW);
             case CREATE_SUPPORT_TICKET -> task(node, ctx, vars, TaskKind.SUPPORT_TICKET);
@@ -227,6 +232,42 @@ public class NodeHandlers {
         if (r.simulated()) out.put("simulated", true);
         out.put("durationMs", r.durationMs());
         if (!r.ok()) throw new NodeFailure(code(r.outcome()), Objects.toString(r.error(), "The API call failed."), r.retryable(), out);
+        return new NodeResult("out", out);
+    }
+
+    // ---------------------------------------------------------------- order systems
+
+    private NodeResult orderLookup(Node node, ExecutionContext ctx, Map<String, Object> vars) {
+        Connector conn = connector(node, ctx, true, "order system");
+        String order = Objects.toString(Templates.str(node.cfg().getOrDefault("orderNumber", "{{vars.orderNumber}}"), vars), "");
+        if (ctx.dryRun()) {   // simulator / test run: the shop's system is never contacted
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("found", true); out.put("orderNumber", order); out.put("status", "Shipped"); out.put("simulated", true);
+            out.put("summary", "Order " + order + ": Shipped. (Sample answer — Simulate chat doesn't contact your order system.)");
+            return new NodeResult("found", out);
+        }
+        com.exiwave.connect.orders.OrderSystems.Lookup l = orders.lookup(conn, order, ctx.executionId(), node.id(), false);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("found", l.found()); out.put("orderNumber", l.orderNumber());
+        if (l.status() != null) out.put("status", l.status());
+        if (l.trackingUrl() != null) out.put("trackingUrl", l.trackingUrl());
+        if (l.trackingNumber() != null) out.put("trackingNumber", l.trackingNumber());
+        if (l.eta() != null) out.put("eta", l.eta());
+        if (l.summary() != null) out.put("summary", l.summary());
+        if (l.error() != null) { out.put("error", l.error()); return new NodeResult("error", out); }
+        return new NodeResult(l.found() ? "found" : "not_found", out);
+    }
+
+    private NodeResult orderUpdate(Node node, ExecutionContext ctx, Map<String, Object> vars) {
+        Connector conn = connector(node, ctx, true, "order system");
+        String order = Objects.toString(Templates.str(node.cfg().getOrDefault("orderNumber", "{{vars.orderNumber}}"), vars), "");
+        String kind = Objects.toString(node.cfg().getOrDefault("kind", "RETURN"));
+        String reason = Objects.toString(Templates.str(node.cfg().get("reason"), vars), "");
+        if (ctx.dryRun()) return new NodeResult("out", Map.of("recorded", false, "simulated", true));
+        com.exiwave.connect.orders.OrderSystems.Recorded r = orders.record(conn, order, kind, reason, ctx.executionId(), node.id());
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("recorded", r.recorded());
+        if (r.where() != null) out.put("where", r.where());
         return new NodeResult("out", out);
     }
 

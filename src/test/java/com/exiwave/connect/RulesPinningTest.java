@@ -118,7 +118,7 @@ class RulesPinningTest {
     @Test
     void stepsThatReachOutsideCountThree() {
         for (String heavy : PricingService.HEAVY) assertThat(sizeOf(List.of(n("t", "TRIGGER_API"), n("h", heavy))).units()).as(heavy).isEqualTo(PricingService.HEAVY_UNITS);
-        assertThat(PricingService.HEAVY).containsExactlyInAnyOrder("CALL_API", "SEND_EMAIL", "SEND_SMS");
+        assertThat(PricingService.HEAVY).containsExactlyInAnyOrder("CALL_API", "ORDER_LOOKUP", "ORDER_UPDATE", "SEND_EMAIL", "SEND_SMS");
         assertThat(PricingService.HEAVY_UNITS).isEqualTo(3);
         assertThat(sizeOf(List.of(n("t", "TRIGGER_API"), n("x", "SEND_NOTIFICATION"))).units()).isEqualTo(1);
     }

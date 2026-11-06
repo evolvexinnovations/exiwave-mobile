@@ -88,7 +88,7 @@ public class TrustGate {
         if (w.getPlanExpiresAt() == null) return List.of("Pay for this workflow to go live: " + what + " — " + need.price() + ".");
         if (!live(w.getPlanExpiresAt(), now)) return List.of("This workflow's month has ended. Renew it to go live again: " + what + " — " + need.price() + ".");
         var paid = pricing.band(w.getPlanBand()).orElse(null);
-        if (paid == null || paid.rank() < need.rank())
+        if (paid == null || paid.level() < need.level())
             return List.of("This version is a " + what + "; you've paid for " + (paid == null ? "a smaller band" : paid.label()) + ". Pay the difference ("
                     + price(Math.max(0, need.amountPaise() - (paid == null ? 0 : paid.amountPaise()))) + ") to go live with it.");
         return List.of();

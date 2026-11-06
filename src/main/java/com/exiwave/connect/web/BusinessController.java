@@ -30,12 +30,40 @@ public class BusinessController {
     private final CatalogService catalog;
     private final ConversationSimulator simulator;
     private final CatalogSyncService sync;
+    private final com.exiwave.connect.catalog.CatalogImageService images;
 
-    public BusinessController(BusinessAccountService businesses, CatalogService catalog, ConversationSimulator simulator, CatalogSyncService sync) {
+    public BusinessController(BusinessAccountService businesses, CatalogService catalog, ConversationSimulator simulator, CatalogSyncService sync,
+                              com.exiwave.connect.catalog.CatalogImageService images) {
+        this.images = images;
         this.sync = sync;
         this.businesses = businesses;
         this.catalog = catalog;
         this.simulator = simulator;
+    }
+
+    // ---- product photos: uploaded from the console, shown to customers by their public address
+    @PutMapping(value = "/api/v1/connect/orgs/{orgId}/catalog/images", consumes = { "image/jpeg", "image/png", "image/webp", "application/octet-stream" })
+    public ApiResponse<com.exiwave.connect.catalog.CatalogImageService.Uploaded> uploadImage(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId,
+                                                                                             jakarta.servlet.http.HttpServletRequest req) throws java.io.IOException {
+        int max = com.exiwave.connect.catalog.CatalogImageService.MAX_BYTES;
+        if (req.getContentLengthLong() > max) throw new com.exiwave.common.error.ApiException(com.exiwave.common.error.ErrorCode.PAYLOAD_TOO_LARGE, "Photos must be under 2 MB.");
+        try (java.io.InputStream in = req.getInputStream()) {
+            byte[] data = in.readNBytes(max + 1);
+            if (data.length > max) throw new com.exiwave.common.error.ApiException(com.exiwave.common.error.ErrorCode.PAYLOAD_TOO_LARGE, "Photos must be under 2 MB.");
+            return ApiResponse.ok(images.upload(me, orgId, data));
+        }
+    }
+
+    @GetMapping("/api/v1/public/catalog/images/{id}")
+    public org.springframework.http.ResponseEntity<byte[]> image(@PathVariable UUID id) {
+        return images.get(id).map(img -> org.springframework.http.ResponseEntity.ok()
+                        .contentType(org.springframework.http.MediaType.parseMediaType(img.contentType()))
+                        .cacheControl(org.springframework.http.CacheControl.maxAge(java.time.Duration.ofDays(30)).cachePublic().immutable())
+                        .header("X-Content-Type-Options", "nosniff")
+                        .header("Content-Security-Policy", "default-src 'none'; sandbox")
+                        .header("Cross-Origin-Resource-Policy", "cross-origin")
+                        .body(img.data()))
+                .orElseGet(() -> org.springframework.http.ResponseEntity.notFound().build());
     }
 
     // ---- conversation simulator (Milestone 2): replays a scripted chat against the workflow draft; read-only

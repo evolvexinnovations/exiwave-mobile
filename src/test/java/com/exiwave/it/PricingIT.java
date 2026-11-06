@@ -26,6 +26,36 @@ class PricingIT extends AbstractIT {
         jdbc.update("update connect_price set amount_paise = 99900, max_units = null, label = 'Large workflow' where code = 'WF_LARGE'");
         jdbc.update("update connect_price set amount_paise = 49900 where code = 'TICK_MONTHLY'");
         jdbc.update("update connect_price set amount_paise = 598800 where code = 'TICK_YEARLY'");
+        jdbc.update("update connect_price set amount_paise = 14900, max_units = 60 where code = 'XL_PER_10'");
+    }
+
+    @Autowired com.exiwave.connect.pricing.PricingService pricing;
+
+    @Test
+    void veryBigWorkflowsPayPerExtra10Units_andAdminsSetBothNumbers() throws Exception {
+        Session sup = signUp(), user = signUp();
+        platformAdmins.save(new PlatformAdmin(sup.userId(), PlatformRole.SUPER_ADMIN, null, Instant.now()));
+        JsonNode p = data(getAs("/api/v1/connect/pricing", user).andReturn());
+        assertThat(p.get("extra").get("maxUnits").asInt()).isEqualTo(60);
+        assertThat(p.get("extra").get("display").asText()).isEqualTo("₹149/month");
+        assertThat(p.get("bands")).hasSize(3);   // the extra rule is not a band
+
+        java.util.List<com.exiwave.connect.workflow.WorkflowDefinition.Node> nodes = new java.util.ArrayList<>();
+        nodes.add(new com.exiwave.connect.workflow.WorkflowDefinition.Node("t", "TRIGGER_GREETING", null, null, Map.of(), null, null));
+        for (int i = 0; i < 75; i++) nodes.add(new com.exiwave.connect.workflow.WorkflowDefinition.Node("n" + i, "SEND_TEXT", null, null, Map.of(), null, null));
+        var big = new com.exiwave.connect.workflow.WorkflowDefinition(nodes, java.util.List.of());
+        var band = pricing.size(big).band();
+        assertThat(band.code()).isEqualTo("WF_LARGE+2");
+        assertThat(band.amountPaise()).isEqualTo(99900 + 2 * 14900);
+        assertThat(pricing.band("WF_LARGE+2").orElseThrow().amountPaise()).isEqualTo(band.amountPaise());
+        assertThat(pricing.band("WF_MEDIUM+2")).isEmpty();
+        assertThat(pricing.band("WF_LARGE+x")).isEmpty();
+
+        assertThat(putJson("/api/v1/admin/pricing/XL_PER_10", sup, Map.of("amountPaise", 19900, "maxUnits", 20)).andReturn().getResponse().getContentAsString())
+                .contains("more than 30 units");
+        JsonNode changed = data(putJson("/api/v1/admin/pricing/XL_PER_10", sup, Map.of("amountPaise", 19900, "maxUnits", 80)).andReturn());
+        assertThat(changed.get("extra").get("maxUnits").asInt()).isEqualTo(80);
+        assertThat(pricing.size(big).band().code()).isEqualTo("WF_LARGE");   // 75 units now fit what Large includes
     }
 
     @Test

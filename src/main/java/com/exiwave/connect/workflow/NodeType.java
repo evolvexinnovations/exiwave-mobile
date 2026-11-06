@@ -87,6 +87,16 @@ public enum NodeType {
             List.of(F.connector("connectorId", "Connector", true, "HTTP_API,SANDBOX"), F.select("method", "Method", true, List.of("GET", "POST", "PUT", "PATCH", "DELETE")),
                     F.text("path", "Path", false, "Appended to the connector base URL, e.g. /applications/{{input.id}}"), F.keyValue("headers", "Headers"), F.area("body", "JSON body", false)),
             "{ status, body }.", "Fails on network errors, timeouts and non-2xx answers (429/5xx/timeouts are retried per the retry policy)."),
+    ORDER_LOOKUP(Kind.ACTION, "Look up an order", "Asks your order system (Shopify, WooCommerce, Shiprocket or your own software, connected under Systems & APIs) about one order and puts its status in plain words: {{nodes.<this step>.output.summary}}.",
+            List.of("found", "not_found", "error"),
+            List.of(F.connector("connectorId", "Order system", true, "HTTP_API"), F.text("orderNumber", "Order number", true, "Usually {{vars.orderNumber}}")),
+            "{ found, orderNumber, status, trackingUrl, trackingNumber, eta, summary }.",
+            "'not_found' when the system has no such order; 'error' when it couldn't be asked — hand the chat to a person there."),
+    ORDER_UPDATE(Kind.ACTION, "Record a return / exchange", "Notes the customer's return, exchange or cancellation request on the order in your system (Shopify: a note and tag; WooCommerce: an order note; your own software: the address you set). It never refunds or changes a payment — pair it with a task for your team.",
+            List.of("out", "error"),
+            List.of(F.connector("connectorId", "Order system", true, "HTTP_API"), F.text("orderNumber", "Order number", true, "Usually {{vars.orderNumber}}"),
+                    F.select("kind", "Request", true, List.of("RETURN", "EXCHANGE", "CANCEL")), F.text("reason", "Reason", false, "e.g. {{vars.reason}}")),
+            "{ recorded, where }.", "'out' with recorded=false when the system can't take notes (e.g. Shiprocket); 'error' when it refused."),
     UPDATE_RECORD(Kind.ACTION, "Update Service Record", "Updates the status of the service request that started this execution.", List.of("out", "error"),
             List.of(F.select("status", "New status", true, List.of("IN_REVIEW", "APPROVED", "REJECTED", "COMPLETED", "FAILED")), F.text("note", "Note", false)),
             "{ requestId, reference, status }.", "Fails when the execution has no service request."),
@@ -163,7 +173,7 @@ public enum NodeType {
     }
     /** Nodes with external side effects: simulated in test runs, never re-sent on node retry. */
     public boolean sideEffect() {
-        return this == SEND_EMAIL || this == SEND_SMS || this == SEND_NOTIFICATION || this == CALL_API || this == UPDATE_RECORD
+        return this == SEND_EMAIL || this == SEND_SMS || this == SEND_NOTIFICATION || this == CALL_API || this == ORDER_UPDATE || this == UPDATE_RECORD
                 || this == CREATE_REVIEW_TASK || this == CREATE_SUPPORT_TICKET || this == HANDOFF;
     }
 

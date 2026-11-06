@@ -66,12 +66,11 @@ public class WorkflowPlanService {
 
     /** What the owner would pay for: the bigger of the live version and the unpublished draft. */
     Size requiredSize(Workflow w) {
-        List<Band> bands = pricing.bands();
         Size draft = pricing.size(WorkflowService.definition(w.getDraftDefinition()));
         if (w.getCurrentVersionId() == null) return draft;
         Size live = versions.findById(w.getCurrentVersionId()).map(v -> pricing.size(WorkflowService.definition(v.getDefinition()))).orElse(draft);
         if (!w.isDraftDirty()) return live;
-        return bands.indexOf(draft.band()) >= bands.indexOf(live.band()) ? draft : live;
+        return draft.band().level() >= live.band().level() ? draft : live;
     }
 
     record Quote(String next, long amount, Band band, Band paid) {}
@@ -81,7 +80,7 @@ public class WorkflowPlanService {
         Band paid = pricing.band(w.getPlanBand()).orElse(null);
         Instant exp = w.getPlanExpiresAt();
         if (exp == null || !gate.live(exp, now)) return new Quote("PAY", need.amountPaise(), need, paid);
-        if (exp.isAfter(now) && (paid == null || paid.rank() < need.rank()))
+        if (exp.isAfter(now) && (paid == null || paid.level() < need.level()))
             return new Quote("UPGRADE", Math.max(0, need.amountPaise() - (paid == null ? 0 : paid.amountPaise())), need, paid);
         if (!exp.isAfter(now.plus(RENEW_WINDOW))) return new Quote("RENEW", need.amountPaise(), need, paid);
         return new Quote("NONE", 0, need, paid);

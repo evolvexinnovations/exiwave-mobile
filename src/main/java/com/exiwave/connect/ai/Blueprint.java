@@ -28,7 +28,11 @@ public record Blueprint(String name, String welcome, String menuTitle, List<Opti
         /** Hand the chat to a person. */
         HANDOFF,
         /** Another menu. */
-        SUBMENU
+        SUBMENU,
+        /** Ask the order number and answer from the shop's connected order system (Shopify, WooCommerce, Shiprocket, own API). */
+        ORDER_STATUS,
+        /** Ask the order number and reason, note the return / exchange in the order system, and give the team a task. */
+        RETURN
     }
 
     /**
@@ -40,8 +44,14 @@ public record Blueprint(String name, String welcome, String menuTitle, List<Opti
      * @param category PRODUCTS: catalog category filter (optional)
      * @param system   LOOKUP: which system to ask, in the owner's words (e.g. "hospital management software")
      * @param submenu  SUBMENU options (one level, no further submenus)
+     * @param connectorId ORDER_STATUS / RETURN: the connected order system (an HTTP connector of this organization)
      */
-    public record Option(String label, String description, Action action, String text, List<Field> fields, String category, String system, List<Option> submenu) {}
+    public record Option(String label, String description, Action action, String text, List<Field> fields, String category, String system, List<Option> submenu,
+                         String connectorId) {
+        public Option(String label, String description, Action action, String text, List<Field> fields, String category, String system, List<Option> submenu) {
+            this(label, description, action, text, fields, category, system, submenu, null);
+        }
+    }
 
     /** One question; {@code variable} is the camelCase name the answer is stored under ({{vars.variable}}). */
     public record Field(String variable, String question, String type) {}

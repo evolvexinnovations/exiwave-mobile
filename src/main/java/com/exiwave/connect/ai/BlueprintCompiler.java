@@ -142,6 +142,68 @@ public final class BlueprintCompiler {
                         + "The reply text uses {{nodes." + id + "_api.output.body.summary}} — change it to your system's field.");
                 if (narrate) { c.sample.add("Business: " + ref.question()); c.sample.add("Customer: <answer>"); c.sample.add("Business: Here are the details: … (from " + system + ")"); }
             }
+            case ORDER_STATUS -> {
+                Field q = firstField(op, "orderNumber", "Please send your order number.");
+                String conn = cleanId(op.connectorId());
+                if (conn == null) {   // no order system yet: the team answers, and the owner is told how to automate it
+                    c.notes.add("\"" + label + "\": connect your order system (Systems & APIs → Connect order system) so it answers by itself. Until then your team replies.");
+                    branch(c, id, new Option(label, op.description(), Action.FORM, nonBlank(op.text(), "Thanks! Our team will check your order and reply here shortly."),
+                            List.of(q), null, null, List.of()), x, y, from, port, narrate);
+                    return;
+                }
+                c.node(id + "_q", "USER_INPUT", clip(q.question(), 60), x, y, Map.of("prompt", clip(q.question(), 500), "variable", q.variable(), "inputType", "TEXT", "attempts", 2));
+                c.edge(from, id + "_q", port);
+                c.node(id + "_look", "ORDER_LOOKUP", "Look up the order", x, y + 130, Map.of("connectorId", conn, "orderNumber", "{{vars." + q.variable() + "}}"));
+                c.edge(id + "_q", id + "_look", "out");
+                c.node(id + "_res", "SEND_TEXT", "Order status", x, y + 260, Map.of("text", "{{nodes." + id + "_look.output.summary}}"));
+                c.edge(id + "_look", id + "_res", "found");
+                c.node(id + "_end", "END_CONVERSATION", "Anything else?", x, y + 390, Map.of("text", "Anything else I can help with?", "offerMenu", true));
+                c.edge(id + "_res", id + "_end", "out");
+                c.node(id + "_none", "END_CONVERSATION", "Not found", x + 240, y + 260, Map.of("text",
+                        "We couldn't find {{vars." + q.variable() + "}}. Please check the number and try again.", "offerMenu", true));
+                c.edge(id + "_look", id + "_none", "not_found");
+                c.node(id + "_err", "HANDOFF", "Couldn't check", x - 240, y + 260, Map.of("message", "We couldn't check that right now — a person from our team will reply here.",
+                        "title", clip(label + " — order {{vars." + q.variable() + "}}", 120), "priority", "NORMAL"));
+                c.edge(id + "_look", id + "_err", "error");
+                if (narrate) { c.sample.add("Business: " + q.question()); c.sample.add("Customer: 1001"); c.sample.add("Business: Order 1001: Shipped. Track it here: …"); }
+            }
+            case RETURN -> {
+                String low = label.toLowerCase(Locale.ROOT);
+                String kind = low.contains("cancel") ? "CANCEL" : low.contains("exchange") && !low.contains("return") ? "EXCHANGE" : "RETURN";
+                String what = switch (kind) { case "CANCEL" -> "cancellation"; case "EXCHANGE" -> "exchange"; default -> "return or exchange"; };
+                Field order = firstField(op, "orderNumber", "Please send your order number.");
+                Field reason = op.fields() != null && op.fields().size() > 1 ? fields(op.fields(), c.notes, label).stream().skip(1).findFirst().orElse(null) : null;
+                if (reason == null) reason = new Field("reason", "What would you like to " + (kind.equals("CANCEL") ? "cancel" : "return or exchange") + ", and why?", "TEXT");
+                String conn = cleanId(op.connectorId());
+                c.node(id + "_q", "USER_INPUT", clip(order.question(), 60), x, y, Map.of("prompt", clip(order.question(), 500), "variable", order.variable(), "inputType", "TEXT", "attempts", 2));
+                c.edge(from, id + "_q", port);
+                c.node(id + "_why", "USER_INPUT", clip(reason.question(), 60), x, y + 130, Map.of("prompt", clip(reason.question(), 500), "variable", reason.variable(), "inputType", "TEXT", "attempts", 2));
+                c.edge(id + "_q", id + "_why", "out");
+                c.node(id + "_ok", "CONFIRMATION", "Confirm", x, y + 260, Map.of("text", "Please confirm your " + what + " request:\n• Order: {{vars." + order.variable() + "}}\n• Details: {{vars." + reason.variable() + "}}"));
+                c.edge(id + "_why", id + "_ok", "out");
+                String afterYes = id + "_task";
+                if (conn != null) {
+                    c.node(id + "_rec", "ORDER_UPDATE", "Note it on the order", x, y + 390, Map.of("connectorId", conn, "orderNumber", "{{vars." + order.variable() + "}}",
+                            "kind", kind, "reason", "{{vars." + reason.variable() + "}}"));
+                    c.edge(id + "_ok", id + "_rec", "yes");
+                    c.edge(id + "_rec", id + "_task", "out");
+                    c.edge(id + "_rec", id + "_task", "error");
+                } else {
+                    c.edge(id + "_ok", afterYes, "yes");
+                    c.notes.add("\"" + label + "\": connect your order system to also note the request on the order. Your team gets a task either way.");
+                }
+                double ty = y + (conn != null ? 520 : 390);
+                c.node(id + "_task", "CREATE_REVIEW_TASK", capitalize(what) + " request", x, ty, Map.of("title", clip(capitalize(what) + " — order {{vars." + order.variable() + "}}", 120),
+                        "details", "Order: {{vars." + order.variable() + "}}\nDetails: {{vars." + reason.variable() + "}}\nCustomer: {{customer.name}}", "priority", "NORMAL"));
+                String thanks = clip(nonBlank(op.text(), "Thank you! We've noted your " + what + " request. Our team will reply here with the next steps."), 1000);
+                c.node(id + "_thanks", "SEND_TEXT", "Thank you", x, ty + 130, Map.of("text", thanks));
+                c.edge(id + "_task", id + "_thanks", "out");
+                c.node(id + "_end", "END_CONVERSATION", "Anything else?", x, ty + 260, Map.of("text", "Anything else I can help with?", "offerMenu", true));
+                c.edge(id + "_thanks", id + "_end", "out");
+                c.node(id + "_no", "END_CONVERSATION", "Not now", x + 240, y + 390, Map.of("text", "No problem — nothing was sent.", "offerMenu", true));
+                c.edge(id + "_ok", id + "_no", "no");
+                if (narrate) { c.sample.add("Business: " + order.question()); c.sample.add("Customer: 1001"); c.sample.add("Business: " + reason.question()); c.sample.add("Business: " + thanks); }
+            }
             case HANDOFF -> {
                 boolean urgent = label.toLowerCase(Locale.ROOT).matches(".*(emergency|urgent|ambulance|fraud|block|stolen|lost).*");
                 String msg = clip(nonBlank(op.text(), urgent ? "Connecting you to our team right away." : "A person from our team will reply here shortly."), 1000);
@@ -161,6 +223,20 @@ public final class BlueprintCompiler {
 
     // ---------------------------------------------------------------- helpers
 
+    private static Field firstField(Option op, String variable, String question) {
+        if (op.fields() != null) for (Field f : op.fields())
+            if (f != null && f.question() != null && !f.question().isBlank()) {
+                String v = f.variable() == null || f.variable().isBlank() ? variable : camel(f.variable());
+                return new Field(VARIABLE.matcher(v).matches() ? v : variable, clip(f.question().trim(), 500), "TEXT");
+            }
+        return new Field(variable, question, "TEXT");
+    }
+    private static String cleanId(String id) {
+        if (id == null) return null;
+        try { return UUID.fromString(id.trim()).toString(); } catch (IllegalArgumentException e) { return null; }
+    }
+    private static String capitalize(String s) { return s.isEmpty() ? s : Character.toUpperCase(s.charAt(0)) + s.substring(1); }
+
     private static List<Option> sanitize(List<Option> in, boolean allowSub, List<String> notes) {
         List<Option> out = new ArrayList<>();
         if (in == null) return out;
@@ -170,7 +246,7 @@ public final class BlueprintCompiler {
             Action a = o.action() == null ? Action.INFO : o.action();
             if (a == Action.SUBMENU && !allowSub) a = Action.INFO;
             out.add(new Option(cleanLabel(o.label()), o.description(), a, o.text(), o.fields() == null ? List.of() : o.fields(), o.category(), o.system(),
-                    o.submenu() == null ? List.of() : o.submenu()));
+                    o.submenu() == null ? List.of() : o.submenu(), o.connectorId()));
         }
         return out;
     }

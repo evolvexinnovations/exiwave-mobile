@@ -190,6 +190,9 @@ public class IntegrationGateway {
     }
 
     /** Keeps the connector's status truthful (best effort: a concurrent edit wins). */
+    /** Order systems test the connection with a real lookup; a good answer marks the connector connected (with evidence). */
+    public void recordCheck(Connector c, CallResult r) { updateStatus(c.getId(), r, true); }
+
     private void updateStatus(UUID connectorId, CallResult r, boolean health) {
         Instant now = clock.instant();
         try {

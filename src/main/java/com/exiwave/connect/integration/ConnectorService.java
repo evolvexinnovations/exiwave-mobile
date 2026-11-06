@@ -27,7 +27,9 @@ import java.util.*;
 @Service
 public class ConnectorService {
     private static final Set<String> CONFIG_KEYS = Set.of("healthPath", "host", "port", "username", "fromAddress", "latencyMs", "failureMode",
-            "responseBody", "toField", "messageField", "description");
+            "responseBody", "toField", "messageField", "description",
+            // order systems (connect/orders/OrderSystems): which preset, and where the order fields are for "Other software"
+            "preset", "lookupPath", "statusPath", "trackingPath", "etaPath", "updatePath", "updateMethod");
 
     private final ConnectRepositories.Connectors connectors;
     private final ConnectRepositories.ConnectorCalls calls;

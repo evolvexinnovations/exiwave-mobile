@@ -1,0 +1,145 @@
+package com.exiwave.it;
+
+import com.exiwave.connect.domain.ConnectRepositories;
+import com.exiwave.connect.integration.OutboundHttp;
+import com.exiwave.connect.orders.OrderSystems;
+import com.fasterxml.jackson.databind.JsonNode;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+
+import java.util.*;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.when;
+
+/**
+ * Order systems end to end against fake Shopify / WooCommerce / Shiprocket servers: connect, test with a real order number,
+ * then the guided setup builds a chat that answers "where is my order" and notes returns on the order.
+ */
+// The workflow engine is off here: with the fake web client, its workers must not pick up other test classes' executions
+// from the shared database.
+@org.springframework.test.context.TestPropertySource(properties = "exiwave.connect.engine.enabled=false")
+class OrderSystemsIT extends AbstractIT {
+    @MockitoBean OutboundHttp http;
+    @Autowired OrderSystems orders;
+    @Autowired ConnectRepositories.Connectors connectors;
+    final List<OutboundHttp.Request> sent = new CopyOnWriteArrayList<>();
+
+    static OutboundHttp.Result ok(String body) { return new OutboundHttp.Result("SUCCESS", 200, body, 5, body.length(), null); }
+    static OutboundHttp.Result err(int status) { return new OutboundHttp.Result("HTTP_ERROR", status, "{}", 5, 2, "HTTP " + status); }
+
+    @BeforeEach
+    void fakeSystems() {
+        when(http.send(any())).thenAnswer(inv -> {
+            OutboundHttp.Request r = inv.getArgument(0);
+            sent.add(r);
+            String u = r.url();
+            if (u.startsWith("https://mehatha-silk.myshopify.com/admin/api/2024-10/")) {
+                if (!"shpat_test".equals(r.headers().get("X-Shopify-Access-Token"))) return err(401);
+                if (u.contains("/orders.json") && u.contains("name=%231001")) return ok("{\"orders\":[{\"id\":5551,\"name\":\"#1001\",\"fulfillment_status\":\"fulfilled\",\"tags\":\"vip\",\"note\":\"gift wrap\","
+                        + "\"fulfillments\":[{\"shipment_status\":\"in_transit\",\"tracking_url\":\"https://track.example/abc\",\"tracking_number\":\"AWB1\"}]}]}");
+                if (u.contains("/orders.json")) return ok("{\"orders\":[]}");
+                if (u.endsWith("/orders/5551.json") && "PUT".equals(r.method())) return ok("{\"order\":{\"id\":5551}}");
+            }
+            if (u.startsWith("https://mehathasilk.com/wp-json/wc/v3/")) {
+                if (!("Basic " + Base64.getEncoder().encodeToString("ck_1:cs_2".getBytes())).equals(r.headers().get("Authorization"))) return err(401);
+                if (u.endsWith("/orders/77")) return ok("{\"id\":77,\"status\":\"processing\"}");
+                if (u.endsWith("/orders/77/notes")) return new OutboundHttp.Result("SUCCESS", 201, "{\"id\":1}", 5, 8, null);
+                return err(404);
+            }
+            if (u.startsWith("https://apiv2.shiprocket.in/v1/external/")) {
+                if (u.endsWith("/auth/login")) return r.body().contains("\"password\":\"sr-pass\"") ? ok("{\"token\":\"T1\"}") : err(400);
+                if (!"Bearer T1".equals(r.headers().get("Authorization"))) return err(401);
+                if (u.contains("order_id=SR1")) return ok("[{\"tracking_data\":{\"track_status\":1,\"shipment_track\":[{\"current_status\":\"OUT FOR DELIVERY\",\"awb_code\":\"AWB9\",\"edd\":\"2026-11-08\"}],\"track_url\":\"https://shiprocket.co/tracking/AWB9\"}}]");
+                return ok("[{\"tracking_data\":{\"track_status\":0,\"error\":\"No activities found\"}}]");
+            }
+            return err(404);
+        });
+    }
+
+    private String org(Session s) throws Exception {
+        String orgId = data(postJson("/api/v1/connect/register", s, Map.of("name", "Orders " + UUID.randomUUID().toString().substring(0, 5), "industryCode", "RETAIL", "acceptTerms", true)).andReturn()).get("id").asText();
+        data(postJson("/api/v1/connect/orgs/" + orgId + "/business-accounts", s, Map.of("handle", "ord" + UUID.randomUUID().toString().replace("-", "").substring(0, 8),
+                "displayName", "Order Shop " + UUID.randomUUID().toString().substring(0, 6))).andReturn());
+        return orgId;
+    }
+    private JsonNode okJson(org.springframework.test.web.servlet.ResultActions r) throws Exception {
+        var res = r.andReturn().getResponse();
+        assertThat(res.getStatus()).as(res.getContentAsString()).isEqualTo(200);
+        return json.readTree(res.getContentAsString()).get("data");
+    }
+
+    @Test
+    void shopify_connectTestAndNoteAReturn() throws Exception {
+        Session owner = signUp(), stranger = signUp();
+        String orgId = org(owner), o = "/api/v1/connect/orgs/" + orgId + "/order-systems";
+        assertThat(postJson(o, owner, Map.of("system", "SHOPIFY", "store", "evil.com/x?", "token", "shpat_test")).andReturn().getResponse().getStatus()).isEqualTo(400);
+        JsonNode conn = okJson(postJson(o, owner, Map.of("system", "SHOPIFY", "store", "https://Mehatha-Silk.myshopify.com", "token", "shpat_test")));
+        assertThat(conn.get("baseUrl").asText()).isEqualTo("https://mehatha-silk.myshopify.com/admin/api/2024-10");
+        assertThat(conn.toString()).doesNotContain("shpat_test");                       // the token is never returned
+        String id = conn.get("id").asText();
+        assertThat(postJson(o + "/" + id + "/test", stranger, Map.of("orderNumber", "1001")).andReturn().getResponse().getStatus()).isIn(403, 404);
+
+        JsonNode t = okJson(postJson(o + "/" + id + "/test", owner, Map.of("orderNumber", "#1001")));
+        assertThat(t.get("found").asBoolean()).isTrue();
+        assertThat(t.get("summary").asText()).isEqualTo("Order #1001: On the way.\nTrack it here: https://track.example/abc");
+        assertThat(connectors.findById(UUID.fromString(id)).orElseThrow().getStatus().name()).isEqualTo("CONNECTED");
+        assertThat(okJson(postJson(o + "/" + id + "/test", owner, Map.of("orderNumber", "9999"))).get("found").asBoolean()).isFalse();
+
+        var c = connectors.findById(UUID.fromString(id)).orElseThrow();
+        var rec = orders.record(c, "1001", "RETURN", "Colour is different", UUID.randomUUID(), "n1");
+        assertThat(rec.recorded()).isTrue();
+        var put = sent.stream().filter(r -> "PUT".equals(r.method())).findFirst().orElseThrow();
+        assertThat(put.body()).contains("\"tags\":\"vip, return-requested\"").contains("gift wrap\\n[ExiWave chat] Return requested: Colour is different");
+    }
+
+    @Test
+    void wooCommerceAndShiprocket() throws Exception {
+        Session owner = signUp();
+        String orgId = org(owner), o = "/api/v1/connect/orgs/" + orgId + "/order-systems";
+        String woo = okJson(postJson(o, owner, Map.of("system", "WOOCOMMERCE", "store", "mehathasilk.com", "token", "ck_1", "tokenSecret", "cs_2"))).get("id").asText();
+        assertThat(okJson(postJson(o + "/" + woo + "/test", owner, Map.of("orderNumber", "77"))).get("status").asText()).isEqualTo("Payment received — being packed");
+        assertThat(okJson(postJson(o + "/" + woo + "/test", owner, Map.of("orderNumber", "78"))).get("found").asBoolean()).isFalse();
+        assertThat(orders.record(connectors.findById(UUID.fromString(woo)).orElseThrow(), "77", "EXCHANGE", "Size M please", UUID.randomUUID(), "n").recorded()).isTrue();
+
+        String sr = okJson(postJson(o, owner, Map.of("system", "SHIPROCKET", "email", "api@shop.in", "password", "sr-pass"))).get("id").asText();
+        JsonNode t = okJson(postJson(o + "/" + sr + "/test", owner, Map.of("orderNumber", "SR1")));
+        assertThat(t.get("summary").asText()).isEqualTo("Order SR1: Out for delivery. Expected: 2026-11-08.\nTrack it here: https://shiprocket.co/tracking/AWB9");
+        assertThat(okJson(postJson(o + "/" + sr + "/test", owner, Map.of("orderNumber", "NOPE"))).get("found").asBoolean()).isFalse();
+        // logged in once, token reused
+        assertThat(sent.stream().filter(r -> r.url().endsWith("/auth/login")).count()).isEqualTo(1);
+        String wrong = okJson(postJson(o, owner, Map.of("system", "SHIPROCKET", "email", "api@shop.in", "password", "bad"))).get("id").asText();
+        assertThat(okJson(postJson(o + "/" + wrong + "/test", owner, Map.of("orderNumber", "SR1"))).get("error").asText()).contains("refused");
+    }
+
+    @Test
+    void guidedSetupBuildsAnOrderStatusAndReturnChat() throws Exception {
+        Session owner = signUp();
+        String orgId = org(owner), base = "/api/v1/connect/orgs/" + orgId;
+        String id = okJson(postJson(base + "/order-systems", owner, Map.of("system", "SHOPIFY", "store", "mehatha-silk", "token", "shpat_test"))).get("id").asText();
+        JsonNode draft = okJson(postJson(base + "/workflows/compose", owner, Map.of("name", "Orders chat", "options", List.of(
+                Map.of("label", "Track my order", "action", "ORDER_STATUS", "connectorId", id),
+                Map.of("label", "Return or exchange", "action", "RETURN", "connectorId", id),
+                Map.of("label", "Talk to our team", "action", "HANDOFF")))));
+        assertThat(draft.get("validation").get("issues").toString()).doesNotContain("\"ERROR\"");
+        String defs = draft.get("definition").toString();
+        assertThat(defs).contains("\"ORDER_LOOKUP\"").contains("\"ORDER_UPDATE\"").contains(id);
+        String wf = okJson(postJson(base + "/workflows", owner, Map.of("name", "Orders chat", "definition", draft.get("definition")))).get("workflow").get("id").asText();
+        String track = okJson(postJson(base + "/workflows/" + wf + "/simulate", owner, Map.of("messages", List.of(Map.of("text", "Hi"), Map.of("text", "1"), Map.of("text", "1001"))))).toString();
+        assertThat(track).contains("Please send your order number.").contains("Order 1001: Shipped").contains("Sample answer");
+        assertThat(sent).noneMatch(r -> r.url().contains("orders.json?"));     // the simulator never contacts the shop
+        String ret = okJson(postJson(base + "/workflows/" + wf + "/simulate", owner, Map.of("messages", List.of(Map.of("text", "Hi"), Map.of("text", "2"), Map.of("text", "1001"), Map.of("text", "Wrong colour"))))).toString();
+        assertThat(ret).contains("Please confirm your return or exchange request").contains("Wrong colour");
+
+        // without an order system, "Track my order" still works: the team answers
+        JsonNode noConn = okJson(postJson(base + "/workflows/compose", owner, Map.of("options", List.of(Map.of("label", "Track my order", "action", "ORDER_STATUS")))));
+        assertThat(noConn.get("definition").toString()).doesNotContain("ORDER_LOOKUP");
+        assertThat(noConn.get("toSetUp").toString()).contains("connect your order system");
+        // a big order chat is priced by its size (lookup / update steps count 3)
+        assertThat(okJson(getAs(base + "/workflows/" + wf + "/plan", owner)).get("heavySteps").asInt()).isEqualTo(2);
+    }
+}

@@ -39,9 +39,11 @@ public class CatalogService {
     private final ConnectAccess access;
     private final AuditService audit;
     private final Clock clock;
+    private final CatalogImageService images;
 
     public CatalogService(ConnectRepositories.CatalogItems items, ConnectRepositories.Workflows workflows, ConnectRepositories.Services services,
-                          ConnectAccess access, AuditService audit, Clock clock) {
+                          ConnectAccess access, AuditService audit, Clock clock, CatalogImageService images) {
+        this.images = images;
         this.items = items;
         this.workflows = workflows;
         this.services = services;
@@ -111,7 +113,10 @@ public class CatalogService {
         List<String> domains = ctx.org().getAllowedLinkDomains();
         String action = req.actionType() == null ? "NONE" : req.actionType();
         String url = LinkPolicy.requireAllowed(req.url(), domains, "Link URL");
-        String image = LinkPolicy.requireAllowed(req.imageUrl(), domains, "Image URL");
+        // A photo uploaded here is allowed (when it is this organization's); any other image address must be on an allowed domain.
+        String image = images.ownImageId(req.imageUrl())
+                .map(id -> { if (!images.belongsTo(id, ctx.orgId())) throw ApiException.badRequest("That photo belongs to another organization. Upload it again here."); return req.imageUrl().trim(); })
+                .orElseGet(() -> LinkPolicy.requireAllowed(req.imageUrl(), domains, "Image URL"));
         if ("OPEN_URL".equals(action) && url == null) throw ApiException.badRequest("An 'Open link' item needs a URL.");
         if (req.type() == CatalogItemType.LINK && url == null) throw ApiException.badRequest("A link item needs a URL.");
         if ((req.priceMinor() == null) != (req.currency() == null)) throw ApiException.badRequest("Price and currency go together.");

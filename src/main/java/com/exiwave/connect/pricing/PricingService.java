@@ -28,16 +28,29 @@ import java.util.*;
  */
 @Service
 public class PricingService {
-    public static final Set<String> HEAVY = Set.of("CALL_API", "SEND_EMAIL", "SEND_SMS");
+    public static final Set<String> HEAVY = Set.of("CALL_API", "ORDER_LOOKUP", "ORDER_UPDATE", "SEND_EMAIL", "SEND_SMS");
     public static final int HEAVY_UNITS = 3;
     public static final String TICK_MONTHLY = "TICK_MONTHLY", TICK_YEARLY = "TICK_YEARLY";
+    /** Large band includes up to this row's max_units; every further 10 units (or part) adds its amount. */
+    public static final String EXTRA = "XL_PER_10";
+    public static final int EXTRA_BLOCK = 10;
 
-    public record Band(String code, String label, Integer maxUnits, long amountPaise, int rank) {
+    /**
+     * A price band. {@code extra} is the number of 10-unit blocks above what the largest band includes (0 for every normal
+     * band); such a band's code is the base code plus "+n" (e.g. "WF_LARGE+3") so a paid month remembers how big it was.
+     */
+    public record Band(String code, String label, Integer maxUnits, long amountPaise, int rank, int extra) {
+        public Band(String code, String label, Integer maxUnits, long amountPaise, int rank) { this(code, label, maxUnits, amountPaise, rank, 0); }
         public String price() { return rupees(amountPaise) + "/month"; }
+        /** Bigger is more: band order first, then the extra blocks. */
+        public long level() { return rank * 1_000_000L + extra; }
     }
+    /** The extra-size rule: the largest band includes {@code includedUnits}; each further block of 10 costs {@code perBlockPaise}. */
+    public record Extra(int includedUnits, long perBlockPaise) {}
     public record Size(int steps, int heavySteps, int units, Band band) {}
     public record PriceView(String code, String label, Integer maxUnits, long amountPaise, String display, boolean band, Instant updatedAt) {}
-    public record Pricing(PriceView tickMonthly, PriceView tickYearly, List<PriceView> bands, int heavyUnits, List<String> heavySteps, int graceDays, String currency) {}
+    public record Pricing(PriceView tickMonthly, PriceView tickYearly, List<PriceView> bands, int heavyUnits, List<String> heavySteps, int graceDays, String currency,
+                          PriceView extra) {}
     public record UpdatePrice(@jakarta.validation.constraints.Size(min = 2, max = 60) String label, @Min(1) @Max(10_000) Integer maxUnits,
                               @NotNull @Min(0) @Max(100_000_000) Long amountPaise) {}
 
@@ -70,11 +83,35 @@ public class PricingService {
         return out;
     }
 
-    public Optional<Band> band(String code) { return code == null ? Optional.empty() : bands().stream().filter(b -> b.code().equals(code)).findFirst(); }
+    public Optional<Extra> extra() {
+        return prices.findById(EXTRA).filter(p -> p.getMaxUnits() != null).map(p -> new Extra(p.getMaxUnits(), p.getAmountPaise()));
+    }
 
-    public Size size(WorkflowDefinition def) { return size(def, bands()); }
+    /** A band by its code, including the extra-size form "WF_LARGE+3" (priced at today's prices). */
+    public Optional<Band> band(String code) {
+        if (code == null) return Optional.empty();
+        List<Band> bands = bands();
+        int plus = code.indexOf('+');
+        if (plus < 0) return bands.stream().filter(b -> b.code().equals(code)).findFirst();
+        String base = code.substring(0, plus);
+        int blocks;
+        try { blocks = Integer.parseInt(code.substring(plus + 1)); } catch (NumberFormatException e) { return Optional.empty(); }
+        Band last = bands.get(bands.size() - 1);
+        if (!last.code().equals(base) || blocks < 1) return Optional.empty();
+        return Optional.of(extend(last, blocks, extra().orElse(null)));
+    }
 
-    static Size size(WorkflowDefinition def, List<Band> bands) {
+    public Size size(WorkflowDefinition def) { return size(def, bands(), extra().orElse(null)); }
+
+    static Size size(WorkflowDefinition def, List<Band> bands) { return size(def, bands, null); }
+
+    static Band extend(Band last, int blocks, Extra x) {
+        long per = x == null ? 0 : x.perBlockPaise();
+        String label = last.label() + " + " + (blocks * EXTRA_BLOCK) + " more units";
+        return new Band(last.code() + "+" + blocks, label, null, last.amountPaise() + blocks * per, last.rank(), blocks);
+    }
+
+    static Size size(WorkflowDefinition def, List<Band> bands, Extra extra) {
         int steps = 0, heavy = 0;
         if (def != null && def.nodes() != null) for (WorkflowDefinition.Node n : def.nodes()) {
             boolean trigger = NodeType.parse(n.type()).map(t -> t.kind() == NodeType.Kind.TRIGGER).orElse(n.type() != null && n.type().startsWith("TRIGGER_"));
@@ -85,6 +122,11 @@ public class PricingService {
         int units = steps + heavy * (HEAVY_UNITS - 1);
         Band pick = bands.get(bands.size() - 1);
         for (Band b : bands) if (b.maxUnits() == null || units <= b.maxUnits()) { pick = b; break; }
+        // Above what the largest band includes, every further 10 units (or part of 10) adds the extra price.
+        if (extra != null && pick == bands.get(bands.size() - 1) && pick.maxUnits() == null && units > extra.includedUnits()) {
+            int blocks = (units - extra.includedUnits() + EXTRA_BLOCK - 1) / EXTRA_BLOCK;
+            pick = extend(pick, blocks, extra);
+        }
         return new Size(steps, heavy, units, pick);
     }
 
@@ -95,7 +137,8 @@ public class PricingService {
         PriceView y = all.stream().filter(p -> p.getCode().equals(TICK_YEARLY)).findFirst().map(PricingService::view)
                 .orElse(new PriceView(TICK_YEARLY, "Verification — yearly", null, props.yearlyPaise(), rupees(props.yearlyPaise()) + "/year", false, null));
         return new Pricing(m, y, all.stream().filter(PriceEntry::isBand).map(PricingService::view).toList(), HEAVY_UNITS,
-                HEAVY.stream().sorted().toList(), props.graceDays(), props.currency());
+                HEAVY.stream().sorted().toList(), props.graceDays(), props.currency(),
+                all.stream().filter(p -> p.getCode().equals(EXTRA)).findFirst().map(PricingService::view).orElse(null));
     }
 
     /** Super administrators only. Band maximums must keep increasing and the last band stays open-ended. Audited. */
@@ -104,7 +147,13 @@ public class PricingService {
         access.requireSuperAdmin(me);
         PriceEntry p = prices.findById(code).orElseThrow(() -> ApiException.notFound("Price"));
         String label = req.label() == null || req.label().isBlank() ? p.getLabel() : req.label().trim();
-        Integer max = p.isBand() ? req.maxUnits() : null;
+        Integer max = p.isBand() || EXTRA.equals(code) ? req.maxUnits() : null;
+        if (EXTRA.equals(code)) {
+            if (max == null) throw ApiException.badRequest("Say up to how many units the largest band includes.");
+            Integer biggest = prices.findAllByOrderBySortOrderAsc().stream().filter(PriceEntry::isBand).map(PriceEntry::getMaxUnits)
+                    .filter(java.util.Objects::nonNull).max(Integer::compare).orElse(0);
+            if (max <= biggest) throw ApiException.badRequest("The largest band must include more than " + biggest + " units (the band before it).");
+        }
         if (p.isBand()) {
             List<PriceEntry> bands = prices.findAllByOrderBySortOrderAsc().stream().filter(PriceEntry::isBand).toList();
             boolean last = bands.get(bands.size() - 1).getCode().equals(code);

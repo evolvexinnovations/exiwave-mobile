@@ -177,6 +177,13 @@ public class ConversationSimulator {
                         yield new NodeResult("out", set);
                     }
                     case SWITCH -> NodeHandlers.switchCase(c, ctx);
+                    // The shop's order system is never contacted from the simulator: a sample answer shows the "found" path.
+                    case ORDER_LOOKUP -> {
+                        String order = String.valueOf(Templates.str(c.getOrDefault("orderNumber", "{{vars.orderNumber}}"), ctx));
+                        yield new NodeResult("found", Map.of("found", true, "orderNumber", order, "status", "Shipped", "simulated", true,
+                                "summary", "Order " + order + ": Shipped. (Sample answer — Simulate chat doesn't contact your order system.)"));
+                    }
+                    case ORDER_UPDATE -> new NodeResult("out", Map.of("recorded", false, "simulated", true, "note", "Not noted on the order in the simulator."));
                     default -> new NodeResult("out", Map.of("simulated", true, "note", type.label() + " is not run in the simulator."));
                 };
             }

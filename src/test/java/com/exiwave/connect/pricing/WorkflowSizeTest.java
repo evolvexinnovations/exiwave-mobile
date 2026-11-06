@@ -38,4 +38,29 @@ class WorkflowSizeTest {
         assertThat(PricingService.size(def(), BANDS).band().code()).isEqualTo("WF_SMALL");
         assertThat(PricingService.size(null, BANDS).units()).isZero();
     }
+
+    @Test
+    void bigWorkflowsPayForEachExtra10UnitsAboveWhatLargeIncludes() {
+        var x = new PricingService.Extra(60, 14900);
+        assertThat(PricingService.size(def(times(60, "SEND_TEXT")), BANDS, x).band().code()).isEqualTo("WF_LARGE");
+        assertThat(PricingService.size(def(times(60, "SEND_TEXT")), BANDS, x).band().amountPaise()).isEqualTo(99900);
+        var s61 = PricingService.size(def(times(61, "SEND_TEXT")), BANDS, x).band();     // 1 unit over → one block
+        assertThat(s61.code()).isEqualTo("WF_LARGE+1");
+        assertThat(s61.amountPaise()).isEqualTo(99900 + 14900);
+        assertThat(s61.label()).isEqualTo("Large + 10 more units");
+        var s70 = PricingService.size(def(times(70, "SEND_TEXT")), BANDS, x).band();
+        assertThat(s70.code()).isEqualTo("WF_LARGE+1");
+        var s71 = PricingService.size(def(times(71, "SEND_TEXT")), BANDS, x).band();
+        assertThat(s71.code()).isEqualTo("WF_LARGE+2");
+        assertThat(s71.amountPaise()).isEqualTo(99900 + 2 * 14900);
+        // 40 API steps = 120 units → 6 blocks
+        assertThat(PricingService.size(def(times(40, "CALL_API")), BANDS, x).band().extra()).isEqualTo(6);
+        // bigger always ranks higher, so a growing workflow pays the difference
+        assertThat(s71.level()).isGreaterThan(s61.level());
+        assertThat(s61.level()).isGreaterThan(BANDS.get(2).level());
+        assertThat(BANDS.get(2).level()).isGreaterThan(BANDS.get(1).level());
+        // without the rule (or below it) nothing changes
+        assertThat(PricingService.size(def(times(200, "SEND_TEXT")), BANDS).band().code()).isEqualTo("WF_LARGE");
+        assertThat(PricingService.size(def(times(20, "SEND_TEXT")), BANDS, x).band().code()).isEqualTo("WF_MEDIUM");
+    }
 }
