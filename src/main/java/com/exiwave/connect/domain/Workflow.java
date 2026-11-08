@@ -21,6 +21,8 @@ public class Workflow {
     @Column(name = "current_version_id") private UUID currentVersionId;
     @Column(name = "current_version_no", nullable = false) private int currentVersionNo;
     @Column(name = "schedule_interval_s") private Integer scheduleIntervalS;
+    /** Calendar schedule ({@link com.exiwave.connect.workflow.ScheduleRule#encode()}); null for "every N minutes". */
+    @Column(name = "schedule_rule", length = 120) private String scheduleRule;
     @Column(name = "next_run_at") private Instant nextRunAt;
     @Column(name = "webhook_token", length = 64) private String webhookToken;
     @Column(name = "webhook_secret_ct", length = 512) private String webhookSecretCt;
@@ -59,6 +61,8 @@ public class Workflow {
     public Workflow setCurrentVersionNo(int v) { this.currentVersionNo = v; return this; }
     public Integer getScheduleIntervalS() { return scheduleIntervalS; }
     public Workflow setScheduleIntervalS(Integer v) { this.scheduleIntervalS = v; return this; }
+    public String getScheduleRule() { return scheduleRule; }
+    public Workflow setScheduleRule(String v) { this.scheduleRule = v; return this; }
     public Instant getNextRunAt() { return nextRunAt; }
     public Workflow setNextRunAt(Instant v) { this.nextRunAt = v; return this; }
     public String getWebhookToken() { return webhookToken; }

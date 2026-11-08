@@ -97,7 +97,8 @@ public final class ConnectDtos {
     public record WorkflowDetail(WorkflowSummary workflow, WorkflowDefinition draft, WorkflowValidator.Result validation, long version,
                                  TriggerInfo trigger, List<UUID> linkedServices,
                                  /** What stops publishing right now (category tick, plan); empty = can publish. */ List<String> publishBlockers) {}
-    public record TriggerInfo(String type, String endpoint, boolean hasSecret, Integer intervalMinutes, Instant nextRunAt) {}
+    /** {@code schedule}: when a schedule runs, in plain words ("Every day at 9:00 am (India time)"); null for other triggers. */
+    public record TriggerInfo(String type, String endpoint, boolean hasSecret, Integer intervalMinutes, Instant nextRunAt, String schedule) {}
     public record VersionView(UUID id, int versionNo, String notes, UserRef publishedBy, Instant publishedAt, boolean current) {}
     public record VersionDetail(VersionView version, WorkflowDefinition definition) {}
     public record RunRequest(Map<String, Object> input, @Size(max = 100) String idempotencyKey) {}

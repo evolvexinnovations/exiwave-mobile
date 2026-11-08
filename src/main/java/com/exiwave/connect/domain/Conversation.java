@@ -29,6 +29,8 @@ public class Conversation {
     @Column(name = "last_outbound_at") private Instant lastOutboundAt;
     @Column(name = "expires_at", nullable = false) private Instant expiresAt;
     @Column(name = "ended_at") private Instant endedAt;
+    @Column(name = "handoff_at") private Instant handoffAt;
+    @Column(name = "handoff_reminded_at") private Instant handoffRemindedAt;
     @Version private long version;
 
     protected Conversation() {}
@@ -68,6 +70,10 @@ public class Conversation {
     public Conversation setLastInboundAt(Instant v) { this.lastInboundAt = v; return this; }
     public Instant getLastOutboundAt() { return lastOutboundAt; }
     public Conversation setLastOutboundAt(Instant v) { this.lastOutboundAt = v; return this; }
+    public Instant getHandoffAt() { return handoffAt; }
+    public Conversation setHandoffAt(Instant v) { this.handoffAt = v; return this; }
+    public Instant getHandoffRemindedAt() { return handoffRemindedAt; }
+    public Conversation setHandoffRemindedAt(Instant v) { this.handoffRemindedAt = v; return this; }
     public Instant getExpiresAt() { return expiresAt; }
     public Conversation setExpiresAt(Instant v) { this.expiresAt = v; return this; }
     public Instant getEndedAt() { return endedAt; }

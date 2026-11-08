@@ -88,7 +88,8 @@ public class NotificationService implements AccountDataEraser {
             if (!d.hasUsablePushToken()) continue;
             // A device with an open socket already received the realtime frame; calls still get a push
             // so the OS can show the call UI even when the socket is dormant in the background.
-            if (!isCall && presence.isDeviceOnline(d.getId())) {
+            // "Customer waiting" has no realtime frame of its own, so it is pushed even to an online device.
+            if (!isCall && !e.type().equals("business.handoff") && !e.type().equals("connect.notify") && presence.isDeviceOnline(d.getId())) {
                 metrics.counter("exiwave.push.skipped", "reason", "online").increment();
                 continue;
             }

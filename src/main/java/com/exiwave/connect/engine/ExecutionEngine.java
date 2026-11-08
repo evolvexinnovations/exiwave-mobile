@@ -140,9 +140,15 @@ public class ExecutionEngine {
                     } catch (RuntimeException e) {
                         log.warn("scheduled run skipped for workflow {}: {}", w.getId(), e.getMessage());
                     }
-                    long interval = Math.max(300, w.getScheduleIntervalS() == null ? 3600 : w.getScheduleIntervalS());
-                    Instant next = due.plusSeconds(interval);
-                    if (next.isBefore(now)) next = now.plusSeconds(interval); // skip missed windows instead of bursting
+                    Instant next;
+                    if (w.getScheduleRule() != null) {
+                        // calendar schedule: the next chosen day/time after now (a missed run is not repeated)
+                        next = com.exiwave.connect.workflow.ScheduleRule.decode(w.getScheduleRule()).next(now.isAfter(due) ? now : due);
+                    } else {
+                        long interval = Math.max(300, w.getScheduleIntervalS() == null ? 3600 : w.getScheduleIntervalS());
+                        next = due.plusSeconds(interval);
+                        if (next.isBefore(now)) next = now.plusSeconds(interval); // skip missed windows instead of bursting
+                    }
                     w.setNextRunAt(next);
                     workflows.save(w);
                 }

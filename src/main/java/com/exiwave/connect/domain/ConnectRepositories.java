@@ -206,6 +206,10 @@ public final class ConnectRepositories {
                 + "(com.exiwave.connect.domain.ConnectEnums.ConversationStatus.ACTIVE, com.exiwave.connect.domain.ConnectEnums.ConversationStatus.HANDOFF)")
         List<UUID> findExpired(@Param("now") Instant now, Pageable pageable);
         long countByOrgIdAndStatus(UUID orgId, ConversationStatus status);
+        /** Handed-over chats nobody on the team has answered since the handover, not yet reminded. */
+        @Query("select c from Conversation c where c.status = com.exiwave.connect.domain.ConnectEnums.ConversationStatus.HANDOFF and c.handoffAt < :before "
+                + "and c.handoffRemindedAt is null and (c.lastOutboundAt is null or c.lastOutboundAt <= c.handoffAt)")
+        List<Conversation> findUnansweredHandoffs(@Param("before") Instant before, Pageable pageable);
     }
 
     public interface ConversationMessages extends JpaRepository<ConversationMessage, UUID> {

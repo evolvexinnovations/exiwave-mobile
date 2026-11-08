@@ -36,4 +36,10 @@ public class WorkflowGeneratorController {
     public ApiResponse<GenerateResult> compose(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @Valid @RequestBody ComposeRequest req) {
         return ApiResponse.ok(generator.compose(me, orgId, req));
     }
+
+    @PostMapping("/api/v1/connect/orgs/{orgId}/workflows/recipe")
+    @Operation(summary = "Guided setup: a keyword reply or a reminder at a fixed time, as a workflow draft (not saved)")
+    public ApiResponse<GenerateResult> recipe(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @Valid @RequestBody WorkflowGenerator.RecipeRequest req) {
+        return ApiResponse.ok(generator.recipe(me, orgId, req));
+    }
 }

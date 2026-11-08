@@ -187,8 +187,8 @@ class RulesPinningTest {
         List<Edge> many = new ArrayList<>();
         for (int i = 0; i <= WorkflowValidator.MAX_EDGES; i++) many.add(new Edge("x" + i, "t", "s0", "out"));
         assertThat(errors(validate(texts(1), many))).contains("A workflow can have at most " + WorkflowValidator.MAX_EDGES + " connections.");
-        assertThat(WorkflowValidator.MAX_NODES).isEqualTo(100);
-        assertThat(WorkflowValidator.MAX_EDGES).isEqualTo(300);
+        assertThat(WorkflowValidator.MAX_NODES).isEqualTo(500);
+        assertThat(WorkflowValidator.MAX_EDGES).isEqualTo(1500);
     }
 
     @Test

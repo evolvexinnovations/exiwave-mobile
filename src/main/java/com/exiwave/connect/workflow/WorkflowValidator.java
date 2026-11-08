@@ -14,8 +14,9 @@ import java.util.function.Predicate;
  * every node reachable from the trigger, required config present, connectors/services belong to the org.
  */
 public final class WorkflowValidator {
-    public static final int MAX_NODES = 100;
-    public static final int MAX_EDGES = 300;
+    /** Big shops and offices build big chats; this only stops runaway definitions (performance-tested at 500 steps). */
+    public static final int MAX_NODES = 500;
+    public static final int MAX_EDGES = 1500;
 
     public record Issue(String severity, String nodeId, String message) {
         static Issue error(String nodeId, String m) { return new Issue("ERROR", nodeId, m); }
@@ -173,7 +174,11 @@ public final class WorkflowValidator {
                 out.add(Issue.error(n.id(), "\"" + label(n) + "\": the selected service does not exist."));
         }
         if (t == NodeType.TRIGGER_SCHEDULE) {
-            Object v = c.get("intervalMinutes");
+            boolean hasTime = c.get("time") != null && !String.valueOf(c.get("time")).isBlank();
+            try { ScheduleRule.fromConfig(c); } catch (IllegalArgumentException e) { out.add(Issue.error(n.id(), "Schedule: " + e.getMessage())); }
+            if (!hasTime && blank(c.get("intervalMinutes"))) out.add(Issue.error(n.id(), "Schedule: choose a time (e.g. 09:00), or how many minutes between runs."));
+            if (hasTime && !blank(c.get("intervalMinutes"))) out.add(Issue.warning(n.id(), "Schedule: a time is set, so \"every N minutes\" is ignored."));
+            Object v = hasTime ? null : c.get("intervalMinutes");
             Double d = v instanceof Number num ? num.doubleValue() : (v instanceof String s && s.matches("\\d{1,6}") ? Double.valueOf(s) : null);
             if (d != null && (d < 5 || d > 10080)) out.add(Issue.error(n.id(), "Schedule interval must be between 5 and 10080 minutes."));
             if (v != null && d == null) out.add(Issue.error(n.id(), "Schedule interval must be a number."));

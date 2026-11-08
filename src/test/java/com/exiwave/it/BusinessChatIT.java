@@ -22,7 +22,16 @@ import static org.assertj.core.api.Assertions.assertThat;
  * sealed replies the customer opens. Covers routing, menus, version pinning, rollback, handoff to a person and back,
  * the reply window for customers who only accept contacts, and what is (not) stored.
  */
+@org.springframework.context.annotation.Import(BusinessChatIT.Pushes.class)
 class BusinessChatIT extends AbstractIT {
+    /** Collects push requests from every thread (chat replies are handled off the request thread). */
+    static class Pushes {
+        final List<com.exiwave.common.events.DomainEvents.PushRequested> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
+        @org.springframework.context.event.EventListener void on(com.exiwave.common.events.DomainEvents.PushRequested e) { seen.add(e); }
+        java.util.stream.Stream<com.exiwave.common.events.DomainEvents.PushRequested> stream(Class<?> ignored) { return seen.stream(); }
+    }
+    @Autowired Pushes appEvents;
+    @Autowired com.exiwave.connect.conversation.HandoffAlerts handoffAlerts;
     @Autowired ConnectRepositories.PlatformAdmins platformAdmins;
     @Autowired BusinessChatRuntime runtime;
     @Autowired JdbcTemplate jdbc;
@@ -140,7 +149,8 @@ class BusinessChatIT extends AbstractIT {
         ok(postJson("/api/v1/connect/invitations/" + ok(getAs("/api/v1/connect/invitations", admin)).get(0).get("id").asText() + "/accept", admin));
         String o = "/api/v1/connect/orgs/" + orgId;
         ok(patchJson(o, admin, Map.of("profile", Map.of("allowedLinkDomains", List.of("shop.example")))));
-        JsonNode bizView = ok(postJson(o + "/business-accounts", admin, Map.of("handle", "chat" + UUID.randomUUID().toString().substring(0, 6), "displayName", "Chat Shop")));
+        String shopName = "Chat Shop " + UUID.randomUUID().toString().substring(0, 5);
+        JsonNode bizView = ok(postJson(o + "/business-accounts", admin, Map.of("handle", "chat" + UUID.randomUUID().toString().substring(0, 6), "displayName", shopName)));
         String biz = bizView.get("id").asText();
         UUID bizId = UUID.fromString(biz);
         UUID bizUser = UUID.fromString(bizView.get("userId").asText());
@@ -158,8 +168,8 @@ class BusinessChatIT extends AbstractIT {
         c.say(bizUser, "Hi");
         List<JsonNode> r1 = c.await(bizId, bizUser, 3);
         assertThat(kinds(r1)).containsExactly("text", "text", "bmenu");
-        assertThat(r1.get(0).get("text").asText()).contains("automated assistant").contains("Chat Shop");
-        assertThat(r1.get(1).get("text").asText()).startsWith("Welcome to Chat Shop,");
+        assertThat(r1.get(0).get("text").asText()).contains("automated assistant").contains(shopName);
+        assertThat(r1.get(1).get("text").asText()).startsWith("Welcome to " + shopName + ",");
         JsonNode menu = ofKind(r1, "bmenu");
         assertThat(menu.get("bmenu").get("items")).hasSize(2);
         assertThat(menu.get("text").asText()).contains("1. Shop Products");       // numbered fallback for old clients
@@ -205,7 +215,7 @@ class BusinessChatIT extends AbstractIT {
         ok(postJson(o + "/workflows/" + wf + "/versions/" + v1Version + "/rollback", admin));
         c.say(bizUser, "menu");
         List<JsonNode> r5 = c.await(bizId, bizUser, 2);
-        assertThat(r5.get(0).get("text").asText()).startsWith("Welcome to Chat Shop");
+        assertThat(r5.get(0).get("text").asText()).startsWith("Welcome to " + shopName);
         String menuToken = ofKind(r5, "bmenu").get("bmenu").get("token").asText();
 
         // ---- 4. handoff to a person; the bot goes quiet; staff read and answer; closing hands back to the bot
@@ -218,6 +228,22 @@ class BusinessChatIT extends AbstractIT {
         JsonNode taskList = ok(getAs(o + "/tasks?status=OPEN", admin)).get("items");
         assertThat(taskList.toString()).contains("Customer wants a person");
 
+        // the team's phones hear "Customer waiting" right away — without what the customer wrote
+        java.util.function.Supplier<List<com.exiwave.common.events.DomainEvents.PushRequested>> alerts = () -> appEvents.stream(com.exiwave.common.events.DomainEvents.PushRequested.class)
+                .filter(e -> e.type().equals("business.handoff") && convId.equals(e.data().get("conversationId"))).toList();
+        assertThat(alerts.get()).anySatisfy(e -> {
+            assertThat(e.userId()).isEqualTo(admin.userId());
+            assertThat(e.data().get("reminder")).isEqualTo("false");
+            assertThat(e.data().get("url")).endsWith("#/connect/" + orgId + "/conversations/" + convId);
+            assertThat(e.data().values().toString()).doesNotContain("parcel");
+        });
+        assertThat(alerts.get().stream().map(com.exiwave.common.events.DomainEvents.PushRequested::userId)).doesNotContain(bizUser);
+        // nobody answered for 15 minutes: one reminder, never two
+        jdbc.update("update connect_conversation set handoff_at = now() - interval '20 minutes', last_outbound_at = now() - interval '20 minutes' where id = ?::uuid", convId);
+        handoffAlerts.remind();
+        handoffAlerts.remind();
+        assertThat(alerts.get().stream().filter(e -> "true".equals(e.data().get("reminder"))).count()).isEqualTo(1);
+
         c.say(bizUser, "My parcel 4471 is late");
         assertThat(c.quiet(bizId, bizUser)).isEmpty();
         JsonNode detail = ok(getAs(o + "/conversations/" + convId, admin));
@@ -225,6 +251,11 @@ class BusinessChatIT extends AbstractIT {
         assertThat(detail.get("messages").get(0).get("text").asText()).isEqualTo("My parcel 4471 is late");
 
         ok(postJson(o + "/conversations/" + convId + "/reply", admin, Map.of("text", "Sorry about that — it ships today.")));
+        // once the team has replied there is no reminder
+        jdbc.update("update connect_conversation set handoff_at = now() - interval '30 minutes', handoff_reminded_at = null where id = ?::uuid", convId);
+        long before = alerts.get().size();
+        handoffAlerts.remind();
+        assertThat(alerts.get()).hasSize((int) before);
         List<JsonNode> r7 = c.await(bizId, bizUser, 1);
         assertThat(r7.get(0).get("text").asText()).isEqualTo("Sorry about that — it ships today.");
 
@@ -259,7 +290,7 @@ class BusinessChatIT extends AbstractIT {
 
         // ---- 8. the app can tell a business chat from a person's (header, notice, menus)
         JsonNode who = ok(getAs("/api/v1/businesses/by-user/" + bizUser, c.s));
-        assertThat(who.get("displayName").asText()).isEqualTo("Chat Shop");
+        assertThat(who.get("displayName").asText()).isEqualTo(shopName);
         assertThat(who.get("available").asBoolean()).isTrue();
         assertThat(who.get("verified").asBoolean()).isFalse();
         assertThat(code(getAs("/api/v1/businesses/by-user/" + admin.userId(), c.s))).isEqualTo(404);
@@ -273,7 +304,7 @@ class BusinessChatIT extends AbstractIT {
         String orgId = ok(postJson("/api/v1/admin/organizations", platform, Map.of("name", "Quiet Shop " + UUID.randomUUID().toString().substring(0, 5), "category", "BUSINESS", "adminPhoneNumber", admin.phone()))).get("id").asText();
         ok(postJson("/api/v1/connect/invitations/" + ok(getAs("/api/v1/connect/invitations", admin)).get(0).get("id").asText() + "/accept", admin));
         String o = "/api/v1/connect/orgs/" + orgId;
-        JsonNode bizView = ok(postJson(o + "/business-accounts", admin, Map.of("handle", "quiet" + UUID.randomUUID().toString().substring(0, 6), "displayName", "Quiet Shop")));
+        JsonNode bizView = ok(postJson(o + "/business-accounts", admin, Map.of("handle", "quiet" + UUID.randomUUID().toString().substring(0, 6), "displayName", "Quiet Shop " + UUID.randomUUID().toString().substring(0, 5))));
         String biz = bizView.get("id").asText();
         UUID bizId = UUID.fromString(biz);
         UUID bizUser = UUID.fromString(bizView.get("userId").asText());

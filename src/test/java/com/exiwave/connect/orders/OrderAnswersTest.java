@@ -77,4 +77,14 @@ class OrderAnswersTest {
         assertThat(OrderSystems.plainError(OrderSystems.Kind.WOOCOMMERCE, denied)).startsWith("Your WooCommerce shop refused the key");
         assertThat(OrderSystems.plainError(OrderSystems.Kind.SHIPROCKET, denied)).contains("email or password");
     }
+
+    @Test
+    void everyPhoneOnTheOrderIsFound_evenDeepOrLateInTheAnswer() {
+        StringBuilder filler = new StringBuilder();
+        for (int i = 0; i < 200; i++) filler.append("\"f").append(i).append("\":\"x\",");
+        Object body = j("{\"orders\":[{" + filler + "\"customer\":{\"default_address\":{\"phone\":\"+91 62815 97586\"}},\"billing_address\":{\"mobile\":\"06281597586\"},\"phone\":null}]}");
+        assertThat(OrderSystems.allPhones(body)).containsExactlyInAnyOrder("+91 62815 97586", "06281597586");
+        assertThat(OrderSystems.orderPhones(Map.of("_phone.0", "+91 62815 97586", "_phone.1", "06281597586", "orders.0.name", "#1"))).containsExactly("6281597586");
+        assertThat(OrderSystems.last10("12345")).isNull();
+    }
 }

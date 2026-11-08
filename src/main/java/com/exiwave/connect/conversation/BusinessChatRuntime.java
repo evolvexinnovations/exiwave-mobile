@@ -113,13 +113,16 @@ public class BusinessChatRuntime {
 
     private final com.exiwave.connect.trust.TrustGate trust;
 
+    private final HandoffAlerts handoffAlerts;
+
     public BusinessChatRuntime(ConnectRepositories.BusinessAccounts businesses, ConnectRepositories.Organizations orgs, ConnectRepositories.Workflows workflows,
                                ConnectRepositories.Versions versions, ConnectRepositories.Executions executions, ConnectRepositories.NodeExecutions nodeRuns,
                                ConnectRepositories.Conversations conversations, ConnectRepositories.ConversationMessages messages, ConnectRepositories.Tasks tasks,
                                BusinessMessenger messenger, MessagingService messaging, NodeHandlers handlers, CatalogService catalog, SecretCipher cipher,
                                UserRepository users, RateLimiter rateLimiter, NamedParameterJdbcTemplate jdbc, PlatformTransactionManager txm,
                                ConnectProperties props, Clock clock, MeterRegistry metrics, com.exiwave.connect.alerts.AlertService alerts,
-                               com.exiwave.connect.trust.TrustGate trust) {
+                               com.exiwave.connect.trust.TrustGate trust, HandoffAlerts handoffAlerts) {
+        this.handoffAlerts = handoffAlerts;
         this.trust = trust;
         this.alerts = alerts;
         this.businesses = businesses;
@@ -458,8 +461,10 @@ public class BusinessChatRuntime {
                 executions.save(ex);
             }
             case HANDOFF -> {
-                conv.setStatus(ConversationStatus.HANDOFF).setWaitingNode(null).setStateEnc(null).setHandoffTaskId(fx.handoffTask).setExpiresAt(now.plus(HANDOFF_EXPIRY));
+                conv.setStatus(ConversationStatus.HANDOFF).setWaitingNode(null).setStateEnc(null).setHandoffTaskId(fx.handoffTask).setExpiresAt(now.plus(HANDOFF_EXPIRY))
+                        .setHandoffAt(now).setHandoffRemindedAt(null);
                 save(conv);
+                businesses.findById(conv.getBusinessAccountId()).ifPresent(biz -> handoffAlerts.handedOver(biz, conv));
                 done(ex, ExecutionStatus.SUCCEEDED, fx.handoffTask == null ? null : Map.of("handoffTaskId", fx.handoffTask.toString()), null, null, now);
                 metrics.counter("exiwave.connect.chat.handoff").increment();
             }

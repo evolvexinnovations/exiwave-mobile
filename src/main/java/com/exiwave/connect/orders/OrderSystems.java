@@ -49,7 +49,13 @@ public class OrderSystems {
                                  @Size(max = 300) String lookupPath, @Size(max = 300) String updatePath, @Size(max = 8) String updateMethod) {}
     /** One order, in plain words. {@code fields} (tests only): every value found, by path, to pick the right ones for "Other". */
     public record Lookup(boolean found, String orderNumber, String status, String trackingUrl, String trackingNumber, String eta, String summary,
-                         String orderId, Map<String, String> fields, String error) {}
+                         String orderId, Map<String, String> fields, String error, boolean notTheirs) {
+        Lookup(boolean found, String orderNumber, String status, String trackingUrl, String trackingNumber, String eta, String summary,
+               String orderId, Map<String, String> fields, String error) {
+            this(found, orderNumber, status, trackingUrl, trackingNumber, eta, summary, orderId, fields, error, false);
+        }
+        Lookup hidden() { return new Lookup(false, orderNumber, null, null, null, null, null, null, Map.of(), null, true); }
+    }
     public record Recorded(boolean recorded, String where) {}
     public record FieldMap(@Size(max = 200) String statusPath, @Size(max = 200) String trackingPath, @Size(max = 200) String etaPath) {}
 
@@ -65,10 +71,12 @@ public class OrderSystems {
     private final AuditService audit;
     private final Clock clock;
     private final Map<UUID, Token> tokens = new ConcurrentHashMap<>();
+    private final com.exiwave.identity.UserRepository users;
     private record Token(String value, Instant expires) {}
 
     public OrderSystems(ConnectorService connectorService, ConnectRepositories.Connectors connectors, IntegrationGateway gateway, SecretCipher cipher,
-                        ConnectAccess access, AuditService audit, Clock clock) {
+                        ConnectAccess access, AuditService audit, Clock clock, com.exiwave.identity.UserRepository users) {
+        this.users = users;
         this.connectorService = connectorService; this.connectors = connectors; this.gateway = gateway; this.cipher = cipher;
         this.access = access; this.audit = audit; this.clock = clock;
     }
@@ -149,6 +157,71 @@ public class OrderSystems {
         try { return p == null ? Kind.CUSTOM : Kind.valueOf(String.valueOf(p)); } catch (IllegalArgumentException e) { return Kind.CUSTOM; }
     }
 
+    /**
+     * The lookup a customer's chat makes. An order that carries a phone number is only shown to the customer whose ExiWave
+     * number matches it (last 10 digits) — otherwise anyone could type someone else's order number and see its status and
+     * tracking link. The customer's number is compared here and never sent to the shop's system. Orders with no phone on
+     * them (e.g. courier tracking, which is public by AWB anyway) are shown.
+     */
+    public Lookup lookupFor(Connector c, String rawOrder, UUID customerUserId, UUID executionId, String nodeId) {
+        Lookup l = lookup(c, rawOrder, executionId, nodeId, true);
+        if (!l.found()) return strip(l);
+        return belongsTo(l.fields(), customerUserId) ? strip(l) : l.hidden();
+    }
+
+    private static Lookup strip(Lookup l) {
+        return new Lookup(l.found(), l.orderNumber(), l.status(), l.trackingUrl(), l.trackingNumber(), l.eta(), l.summary(), l.orderId(), Map.of(), l.error(), l.notTheirs());
+    }
+
+    /** True when the order has no phone on it, or one of its phones is the customer's. */
+    boolean belongsTo(Map<String, String> fields, UUID customerUserId) {
+        List<String> phones = orderPhones(fields);
+        if (phones.isEmpty()) return true;
+        String mine = customerUserId == null ? null : users.findById(customerUserId).map(com.exiwave.identity.User::getPhoneE164).map(OrderSystems::last10).orElse(null);
+        return mine != null && phones.contains(mine);
+    }
+
+    /** Every phone number on the order (any field whose name says phone / mobile), as last-10 digits. */
+    static List<String> orderPhones(Map<String, String> fields) {
+        List<String> out = new ArrayList<>();
+        for (var e : fields.entrySet()) {
+            String key = e.getKey().toLowerCase(Locale.ROOT);
+            String leaf = key.contains(".") ? key.substring(key.lastIndexOf('.') + 1) : key;
+            if (!(key.startsWith("_phone.") || leaf.contains("phone") || leaf.contains("mobile"))) continue;
+            String d = last10(e.getValue());
+            if (d != null && !out.contains(d)) out.add(d);
+        }
+        return out;
+    }
+
+    /** Phone-like values under any key named …phone… / …mobile…, anywhere in the answer. */
+    static List<String> allPhones(Object root) {
+        List<String> out = new ArrayList<>();
+        Deque<Object> q = new ArrayDeque<>();
+        q.add(root == null ? Map.of() : root);
+        int seen = 0;
+        while (!q.isEmpty() && seen++ < 20_000) {
+            Object o = q.poll();
+            if (o instanceof Map<?, ?> m) {
+                for (var e : m.entrySet()) {
+                    String k = String.valueOf(e.getKey()).toLowerCase(Locale.ROOT);
+                    if ((k.contains("phone") || k.contains("mobile")) && !(e.getValue() instanceof Map) && !(e.getValue() instanceof List)) {
+                        String v = str(e.getValue());
+                        if (v != null && !out.contains(v)) out.add(v);
+                    } else q.add(e.getValue());
+                }
+            } else if (o instanceof List<?> l) q.addAll(l);
+        }
+        return out;
+    }
+
+    static String last10(String s) {
+        if (s == null) return null;
+        String d = s.replaceAll("\\D", "");
+        if (d.length() < 8) return null;
+        return d.length() > 10 ? d.substring(d.length() - 10) : d;
+    }
+
     /** Asks the system about one order. Never throws for "not found"; {@code error} is set when the system couldn't be asked. */
     public Lookup lookup(Connector c, String rawOrder, UUID executionId, String nodeId, boolean withFields) {
         String order = cleanOrder(rawOrder);
@@ -156,7 +229,7 @@ public class OrderSystems {
         Kind k = kindOf(c);
         Map<String, Object> cfg = Json.map(c.getConfig());
         CallResult r = switch (k) {
-            case SHOPIFY -> call(c, "GET", "/orders.json?status=any&limit=1&fields=id,name,fulfillment_status,financial_status,cancelled_at,fulfillments,tags,note&name="
+            case SHOPIFY -> call(c, "GET", "/orders.json?status=any&limit=1&fields=id,name,fulfillment_status,financial_status,cancelled_at,fulfillments,tags,note,phone,customer,shipping_address,billing_address&name="
                     + enc(order.startsWith("#") ? order : "#" + order), null, executionId, nodeId);
             case WOOCOMMERCE -> call(c, "GET", "/orders/" + enc(order), null, executionId, nodeId);
             case SHIPROCKET -> call(c, "GET", "/courier/track?order_id=" + enc(order), null, executionId, nodeId);
@@ -170,6 +243,11 @@ public class OrderSystems {
             return new Lookup(false, order, null, null, null, null, null, null, Map.of(), why);
         }
         Map<String, String> fields = withFields ? flatten(r.body()) : Map.of();
+        if (withFields) {   // every phone on the order, however deep or late in the answer (the ownership check needs all of them)
+            fields = new LinkedHashMap<>(fields);
+            int n = 0;
+            for (String ph : allPhones(r.body())) fields.put("_phone." + (n++), ph);
+        }
         Lookup l = switch (k) {
             case SHOPIFY -> shopify(order, r.body(), fields);
             case WOOCOMMERCE -> woo(order, r.body(), fields);
@@ -181,8 +259,21 @@ public class OrderSystems {
 
     /** Notes a return / exchange / cancellation request in the order system where it allows it (the team always gets a task too). */
     public Recorded record(Connector c, String rawOrder, String kind, String reason, UUID executionId, String nodeId) {
+        return record(c, rawOrder, kind, reason, null, false, executionId, nodeId);
+    }
+
+    /** A customer's request: noted on the order only if the order is theirs (same phone rule as {@link #lookupFor}). */
+    public Recorded recordFor(Connector c, String rawOrder, String kind, String reason, UUID customerUserId, UUID executionId, String nodeId) {
+        return record(c, rawOrder, kind, reason, customerUserId, true, executionId, nodeId);
+    }
+
+    private Recorded record(Connector c, String rawOrder, String kind, String reason, UUID customer, boolean check, UUID executionId, String nodeId) {
         String order = cleanOrder(rawOrder);
         if (order == null) return new Recorded(false, null);
+        if (check && kindOf(c) != Kind.SHIPROCKET) {
+            Lookup l = lookup(c, order, executionId, nodeId, true);
+            if (!l.found() || !belongsTo(l.fields(), customer)) return new Recorded(false, null);   // the team's task still has it
+        }
         String what = switch (Objects.toString(kind, "RETURN")) { case "EXCHANGE" -> "Exchange"; case "CANCEL" -> "Cancellation"; default -> "Return"; };
         String note = "[ExiWave chat] " + what + " requested" + (blank(reason) ? "" : ": " + reason.trim());
         switch (kindOf(c)) {

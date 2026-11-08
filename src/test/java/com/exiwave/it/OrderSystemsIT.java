@@ -28,6 +28,7 @@ class OrderSystemsIT extends AbstractIT {
     @Autowired OrderSystems orders;
     @Autowired ConnectRepositories.Connectors connectors;
     final List<OutboundHttp.Request> sent = new CopyOnWriteArrayList<>();
+    volatile String buyerPhone = "+91 99999 00000";
 
     static OutboundHttp.Result ok(String body) { return new OutboundHttp.Result("SUCCESS", 200, body, 5, body.length(), null); }
     static OutboundHttp.Result err(int status) { return new OutboundHttp.Result("HTTP_ERROR", status, "{}", 5, 2, "HTTP " + status); }
@@ -41,6 +42,7 @@ class OrderSystemsIT extends AbstractIT {
             if (u.startsWith("https://mehatha-silk.myshopify.com/admin/api/2024-10/")) {
                 if (!"shpat_test".equals(r.headers().get("X-Shopify-Access-Token"))) return err(401);
                 if (u.contains("/orders.json") && u.contains("name=%231001")) return ok("{\"orders\":[{\"id\":5551,\"name\":\"#1001\",\"fulfillment_status\":\"fulfilled\",\"tags\":\"vip\",\"note\":\"gift wrap\","
+                        + "\"shipping_address\":{\"phone\":\"" + buyerPhone + "\"},"
                         + "\"fulfillments\":[{\"shipment_status\":\"in_transit\",\"tracking_url\":\"https://track.example/abc\",\"tracking_number\":\"AWB1\"}]}]}");
                 if (u.contains("/orders.json")) return ok("{\"orders\":[]}");
                 if (u.endsWith("/orders/5551.json") && "PUT".equals(r.method())) return ok("{\"order\":{\"id\":5551}}");
@@ -141,5 +143,36 @@ class OrderSystemsIT extends AbstractIT {
         assertThat(noConn.get("toSetUp").toString()).contains("connect your order system");
         // a big order chat is priced by its size (lookup / update steps count 3)
         assertThat(okJson(getAs(base + "/workflows/" + wf + "/plan", owner)).get("heavySteps").asInt()).isEqualTo(2);
+    }
+
+    @Autowired com.exiwave.identity.UserRepository users;
+
+    @Test
+    void aCustomerSeesOnlyTheirOwnOrder_andCanOnlyNoteReturnsOnIt() throws Exception {
+        Session owner = signUp(), buyer = signUp(), stranger = signUp();
+        String orgId = org(owner);
+        String id = okJson(postJson("/api/v1/connect/orgs/" + orgId + "/order-systems", owner, Map.of("system", "SHOPIFY", "store", "mehatha-silk", "token", "shpat_test"))).get("id").asText();
+        var c = connectors.findById(UUID.fromString(id)).orElseThrow();
+        buyerPhone = users.findById(buyer.userId()).orElseThrow().getPhoneE164();    // the order was placed with the buyer's number
+
+        var mine = orders.lookupFor(c, "1001", buyer.userId(), UUID.randomUUID(), "n");
+        assertThat(mine.found()).isTrue();
+        assertThat(mine.summary()).contains("On the way");
+        assertThat(mine.fields()).isEmpty();                                          // nothing raw goes back into the chat
+
+        var theirs = orders.lookupFor(c, "1001", stranger.userId(), UUID.randomUUID(), "n");
+        assertThat(theirs.found()).isFalse();
+        assertThat(theirs.notTheirs()).isTrue();
+        assertThat(theirs.summary()).isNull();
+        assertThat(theirs.trackingUrl()).isNull();
+        assertThat(orders.lookupFor(c, "1001", null, UUID.randomUUID(), "n").notTheirs()).isTrue();
+
+        sent.clear();
+        assertThat(orders.recordFor(c, "1001", "RETURN", "x", stranger.userId(), UUID.randomUUID(), "n").recorded()).isFalse();
+        assertThat(sent).noneMatch(r -> "PUT".equals(r.method()));
+        assertThat(orders.recordFor(c, "1001", "RETURN", "x", buyer.userId(), UUID.randomUUID(), "n").recorded()).isTrue();
+        // the customer's own number is never sent to the shop
+        String buyerDigits = buyerPhone.replaceAll("\\D", "");
+        assertThat(sent).noneMatch(r -> r.url().contains(buyerDigits) || (r.body() != null && r.body().contains(buyerDigits)));
     }
 }

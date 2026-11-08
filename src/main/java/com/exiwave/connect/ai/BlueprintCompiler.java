@@ -45,6 +45,62 @@ public final class BlueprintCompiler {
         return new Compiled(new WorkflowDefinition(c.nodes, c.edges), dedupe(notes), c.sample);
     }
 
+    /**
+     * "Reply when a customer sends a word": a keyword trigger followed by one action (an answer, a few questions, the
+     * product list, an order check or a person taking over).
+     */
+    public static Compiled compileKeyword(List<String> keywords, String match, Option action, UUID businessAccountId) {
+        Ctx c = new Ctx();
+        List<String> words = new ArrayList<>();
+        if (keywords != null) for (String k : keywords) {
+            if (k == null) continue;
+            String w = k.trim().replaceAll("\\s+", " ");
+            if (!w.isEmpty() && w.length() <= 60 && words.stream().noneMatch(x -> x.equalsIgnoreCase(w)) && words.size() < 20) words.add(w);
+        }
+        Map<String, Object> trig = new LinkedHashMap<>();
+        if (businessAccountId != null) trig.put("businessAccountId", businessAccountId.toString());
+        trig.put("keywords", words);
+        trig.put("match", match != null && Set.of("WHOLE_WORD", "EXACT", "STARTS_WITH").contains(match) ? match : "WHOLE_WORD");
+        c.node("kw", "TRIGGER_KEYWORD", "Customer sends: " + clip(String.join(", ", words), 90), 0, 0, trig);
+        if (words.isEmpty()) c.notes.add("Add at least one word customers send (for example \"price\" or \"timings\").");
+        List<Option> one = sanitize(action == null ? List.of() : List.of(action), false, c.notes);
+        Option op = one.isEmpty() ? new Option("Reply", null, Action.INFO, null, List.of(), null, null, List.of()) : one.get(0);
+        c.sample.add("Customer: " + (words.isEmpty() ? "<your word>" : words.get(0)));
+        branch(c, "reply", op, 0, 150, "kw", "out", true);
+        return new Compiled(new WorkflowDefinition(c.nodes, c.edges), dedupe(c.notes), c.sample);
+    }
+
+    /**
+     * "Remind me / my team at a fixed time": a calendar schedule, then a notification to each chosen person (it rings their
+     * phone and lands in their ExiWave inbox), optionally also a task on the Tasks page.
+     */
+    public static Compiled compileReminder(String time, List<String> days, List<UUID> recipients, String title, String message, boolean createTask) {
+        Ctx c = new Ctx();
+        Map<String, Object> trig = new LinkedHashMap<>();
+        trig.put("time", nonBlank(time, "09:00"));
+        trig.put("days", days == null ? List.of() : days);
+        c.node("when", "TRIGGER_SCHEDULE", "At " + nonBlank(time, "09:00"), 0, 0, trig);
+        String t = clip(nonBlank(title, "Reminder"), 120);
+        String m = clip(nonBlank(message, t), 1000);
+        String prev = "when";
+        List<String> prevPorts = List.of("out");
+        double y = 150;
+        List<UUID> people = recipients == null ? List.of() : recipients.stream().filter(Objects::nonNull).distinct().limit(20).toList();
+        if (people.isEmpty()) c.notes.add("Choose who gets the reminder.");
+        for (int i = 0; i < people.size(); i++) {
+            String id = "notify_" + i;
+            c.node(id, "SEND_NOTIFICATION", people.size() == 1 ? "Send reminder" : "Send reminder " + (i + 1), 0, y, Map.of("recipient", people.get(i).toString(), "title", t, "message", m));
+            for (String port : prevPorts) c.edge(prev, id, port);
+            prev = id; prevPorts = List.of("out", "error"); y += 130;   // one person who left the team doesn't stop the others
+        }
+        if (createTask) {
+            c.node("task", "CREATE_REVIEW_TASK", "Task: " + clip(t, 60), 0, y, Map.of("title", t, "details", m, "priority", "NORMAL"));
+            for (String port : prevPorts) c.edge(prev, "task", port);
+        }
+        c.sample.add("(at " + nonBlank(time, "09:00") + ") Phone: " + t + " — " + clip(m, 80));
+        return new Compiled(new WorkflowDefinition(c.nodes, c.edges), dedupe(c.notes), c.sample);
+    }
+
     private static void menu(Ctx c, String id, String label, String title, List<Option> opts, double x, double y, String from, String port, boolean top) {
         List<Map<String, Object>> o = new ArrayList<>();
         Set<String> ids = new HashSet<>();
@@ -134,7 +190,7 @@ public final class BlueprintCompiler {
                 c.edge(id + "_api", id + "_res", "out");
                 c.node(id + "_end", "END_CONVERSATION", "Anything else?", x, y + 390, Map.of("text", "Anything else I can help with?", "offerMenu", true));
                 c.edge(id + "_res", id + "_end", "out");
-                c.node(id + "_err", "HANDOFF", "Couldn't check", x + 220, y + 260, Map.of("message", "We couldn't check that right now — a person from our team will reply here.",
+                c.node(id + "_err", "HANDOFF", "Couldn't check", x + 220, y + 260, Map.of("message", "A person from our team will check this order and reply here.",
                         "title", clip(label + " — lookup failed", 120), "priority", "NORMAL"));
                 c.edge(id + "_api", id + "_err", "error");
                 String system = op.system() == null || op.system().isBlank() ? "your system" : op.system().trim();
@@ -162,7 +218,7 @@ public final class BlueprintCompiler {
                 c.node(id + "_none", "END_CONVERSATION", "Not found", x + 240, y + 260, Map.of("text",
                         "We couldn't find {{vars." + q.variable() + "}}. Please check the number and try again.", "offerMenu", true));
                 c.edge(id + "_look", id + "_none", "not_found");
-                c.node(id + "_err", "HANDOFF", "Couldn't check", x - 240, y + 260, Map.of("message", "We couldn't check that right now — a person from our team will reply here.",
+                c.node(id + "_err", "HANDOFF", "Couldn't check", x - 240, y + 260, Map.of("message", "A person from our team will check this order and reply here.",
                         "title", clip(label + " — order {{vars." + q.variable() + "}}", 120), "priority", "NORMAL"));
                 c.edge(id + "_look", id + "_err", "error");
                 if (narrate) { c.sample.add("Business: " + q.question()); c.sample.add("Customer: 1001"); c.sample.add("Business: Order 1001: Shipped. Track it here: …"); }

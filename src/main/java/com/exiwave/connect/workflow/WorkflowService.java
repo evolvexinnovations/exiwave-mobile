@@ -129,7 +129,7 @@ public class WorkflowService {
         Workflow w = Workflow.create().setOrgId(ctx.orgId()).setName(req.name().trim()).setDescription(req.description() == null ? "" : req.description().trim())
                 .setStatus(WorkflowStatus.DRAFT).setDraftDefinition(Json.write(def, MAX_DEFINITION_CHARS, "Workflow")).setDraftDirty(true)
                 .setTriggerType(triggerType(def)).setOwnerId(me.userId()).setCreatedAt(now).setUpdatedAt(now);
-        workflows.save(w);
+        workflows.saveAndFlush(w);
         audit.recordOrg(orgId, me.userId(), me.deviceId(), "WORKFLOW_CREATED", "workflow", w.getId().toString(), "SUCCESS", w.getName());
         return detail(w);
     }
@@ -159,7 +159,7 @@ public class WorkflowService {
             throw ApiException.invalidState("This workflow cannot be submitted now.");
         if (w.getCurrentVersionId() != null && !w.isDraftDirty()) throw ApiException.invalidState("There are no unpublished changes.");
         w.setStatus(WorkflowStatus.PENDING_APPROVAL).setUpdatedAt(clock.instant());
-        workflows.save(w);
+        workflows.saveAndFlush(w);
         audit.recordOrg(orgId, me.userId(), me.deviceId(), "WORKFLOW_SUBMITTED_FOR_APPROVAL", "workflow", id.toString(), "SUCCESS", null);
         return detail(w);
     }
@@ -180,7 +180,7 @@ public class WorkflowService {
         boolean approving = w.getStatus() == WorkflowStatus.PENDING_APPROVAL;
         w.setCurrentVersionId(v.getId()).setCurrentVersionNo(no).setStatus(WorkflowStatus.PUBLISHED).setDraftDirty(false).setUpdatedAt(now);
         configureTrigger(w, def, now);
-        workflows.save(w);
+        workflows.saveAndFlush(w);
         audit.recordOrg(orgId, me.userId(), me.deviceId(), approving ? "WORKFLOW_APPROVED_AND_PUBLISHED" : "WORKFLOW_PUBLISHED", "workflow", id.toString(),
                 "SUCCESS", "v" + no + " " + w.getName());
         return detail(w);
@@ -215,7 +215,7 @@ public class WorkflowService {
             w.setStatus(WorkflowStatus.DISABLED).setNextRunAt(null);
         }
         w.setUpdatedAt(now);
-        workflows.save(w);
+        workflows.saveAndFlush(w);
         audit.recordOrg(w.getOrgId(), me.userId(), me.deviceId(), enabled ? "WORKFLOW_ENABLED" : "WORKFLOW_DISABLED", "workflow", w.getId().toString(), "SUCCESS", note);
         return detail(w);
     }
@@ -225,7 +225,7 @@ public class WorkflowService {
         OrgContext ctx = access.require(me, orgId, Permission.WORKFLOW_PUBLISH);
         Workflow w = load(ctx, id);
         w.setStatus(WorkflowStatus.ARCHIVED).setNextRunAt(null).setUpdatedAt(clock.instant());
-        workflows.save(w);
+        workflows.saveAndFlush(w);
         audit.recordOrg(orgId, me.userId(), me.deviceId(), "WORKFLOW_ARCHIVED", "workflow", id.toString(), "SUCCESS", null);
     }
 
@@ -245,7 +245,7 @@ public class WorkflowService {
         WorkflowVersion v = versions.findByIdAndOrgId(versionId, ctx.orgId()).filter(x -> x.getWorkflowId().equals(w.getId()))
                 .orElseThrow(() -> ApiException.notFound("Version"));
         w.setDraftDefinition(v.getDefinition()).setDraftDirty(!v.getId().equals(w.getCurrentVersionId())).setUpdatedAt(clock.instant());
-        workflows.save(w);
+        workflows.saveAndFlush(w);
         audit.recordOrg(orgId, me.userId(), me.deviceId(), "WORKFLOW_VERSION_RESTORED", "workflow", id.toString(), "SUCCESS", "v" + v.getVersionNo());
         return detail(w);
     }
@@ -271,7 +271,7 @@ public class WorkflowService {
         w.setCurrentVersionId(v.getId()).setCurrentVersionNo(v.getVersionNo()).setDraftDirty(!Objects.equals(w.getDraftDefinition(), v.getDefinition())).setUpdatedAt(now);
         if (w.getStatus() != WorkflowStatus.DISABLED) w.setStatus(WorkflowStatus.PUBLISHED);
         configureTrigger(w, def, now);
-        workflows.save(w);
+        workflows.saveAndFlush(w);
         audit.recordOrg(orgId, me.userId(), me.deviceId(), "WORKFLOW_ROLLED_BACK", "workflow", id.toString(), "SUCCESS", "v" + from + " -> v" + v.getVersionNo());
         return detail(w);
     }
@@ -284,7 +284,7 @@ public class WorkflowService {
         if (w.getWebhookToken() == null) throw ApiException.invalidState("Publish the workflow with a Webhook trigger first.");
         if (rotate || w.getWebhookSecretCt() == null) {
             w.setWebhookSecretCt(cipher.encrypt("whsec_" + Hashing.randomToken(24))).setUpdatedAt(clock.instant());
-            workflows.save(w);
+            workflows.saveAndFlush(w);
         }
         audit.recordOrg(orgId, me.userId(), me.deviceId(), rotate ? "WEBHOOK_SECRET_ROTATED" : "WEBHOOK_SECRET_REVEALED", "workflow", id.toString(), "SUCCESS", null);
         return new WebhookSecret(webhookUrl(w), cipher.decrypt(w.getWebhookSecretCt()), "X-ExiWave-Signature", "sha256=HMAC_SHA256(secret, rawBody) hex");
@@ -328,9 +328,14 @@ public class WorkflowService {
                 // the validator requires an existing business account of this organization
             }
         }
+        w.setScheduleRule(null);
         if ("TRIGGER_SCHEDULE".equals(type)) {
-            int minutes = (int) Double.parseDouble(String.valueOf(t.cfg().get("intervalMinutes")));
-            w.setScheduleIntervalS(minutes * 60).setNextRunAt(now.plus(Duration.ofMinutes(minutes)));
+            Optional<ScheduleRule> rule = ScheduleRule.fromConfig(t.cfg());
+            if (rule.isPresent()) w.setScheduleRule(rule.get().encode()).setNextRunAt(rule.get().next(now));
+            else {
+                int minutes = (int) Double.parseDouble(String.valueOf(t.cfg().get("intervalMinutes")));
+                w.setScheduleIntervalS(minutes * 60).setNextRunAt(now.plus(Duration.ofMinutes(minutes)));
+            }
         }
         if ("TRIGGER_WEBHOOK".equals(type) && w.getWebhookToken() == null) {
             w.setWebhookToken(Hashing.randomToken(18).replaceAll("[^A-Za-z0-9]", "x"));
@@ -372,7 +377,9 @@ public class WorkflowService {
         WorkflowDefinition def = definition(w.getDraftDefinition());
         TriggerInfo trig = new TriggerInfo(w.getTriggerType(),
                 "TRIGGER_WEBHOOK".equals(w.getTriggerType()) ? webhookUrl(w) : "TRIGGER_API".equals(w.getTriggerType()) ? apiUrl(w) : null,
-                w.getWebhookSecretCt() != null, w.getScheduleIntervalS() == null ? null : w.getScheduleIntervalS() / 60, w.getNextRunAt());
+                w.getWebhookSecretCt() != null, w.getScheduleRule() != null || w.getScheduleIntervalS() == null ? null : w.getScheduleIntervalS() / 60, w.getNextRunAt(),
+                w.getScheduleRule() != null ? ScheduleRule.decode(w.getScheduleRule()).describe()
+                        : w.getScheduleIntervalS() != null && "TRIGGER_SCHEDULE".equals(w.getTriggerType()) ? "Every " + w.getScheduleIntervalS() / 60 + " minutes" : null);
         List<UUID> linked = services.findByWorkflowId(w.getId()).stream().map(ServiceDefinition::getId).toList();
         return new WorkflowDetail(summaries(List.of(w)).get(0), def, validate(w.getOrgId(), def), w.getVersion(), trig, linked,
                 trust.publishBlockers(w, def));

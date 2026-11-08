@@ -17,6 +17,7 @@ import com.exiwave.connect.industry.IndustryCatalogService;
 import com.exiwave.connect.industry.IndustryEntry;
 import com.exiwave.connect.workflow.WorkflowDefinition;
 import com.exiwave.connect.workflow.WorkflowService;
+import com.exiwave.connect.workflow.ScheduleRule;
 import com.exiwave.connect.workflow.WorkflowValidator;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -43,6 +44,12 @@ public class WorkflowGenerator {
     /** The guided setup: the owner answers questions instead of describing, and the same compiler builds the steps. */
     public record ComposeRequest(@Size(max = 110) String name, @Size(max = 1000) String welcome, @Size(max = 500) String menuTitle,
                                  @jakarta.validation.constraints.NotEmpty @Size(max = 10) List<Blueprint.Option> options, UUID businessAccountId) {}
+    /** Ready-made workflows besides the welcome menu: a keyword reply, or a reminder at a fixed time. */
+    public enum RecipeKind { KEYWORD_REPLY, TEAM_REMINDER }
+    public record RecipeRequest(@jakarta.validation.constraints.NotNull RecipeKind kind, @Size(max = 110) String name, UUID businessAccountId,
+                                @Size(max = 20) List<@Size(max = 60) String> keywords, @Size(max = 20) String match, Blueprint.Option action,
+                                @Size(max = 5) String time, @Size(max = 7) List<@Size(max = 10) String> days, @Size(max = 20) List<UUID> recipients,
+                                @Size(max = 120) String title, @Size(max = 1000) String message, boolean createTask) {}
     public record OptionSummary(String label, String action, int questions, List<String> submenu) {}
     public record GenerateResult(String source, String name, WorkflowDefinition definition, WorkflowValidator.Result validation, List<OptionSummary> menu,
                                  List<String> toSetUp, List<String> sampleConversation, String industry, UUID businessAccountId) {}
@@ -74,9 +81,12 @@ public class WorkflowGenerator {
     private final AuditService audit;
     private final MeterRegistry metrics;
     private final ObjectMapper json;
+    private final ConnectRepositories.Members members;
 
     public WorkflowGenerator(AssistantAnswerer exi, WorkflowService workflows, ConnectRepositories.BusinessAccounts businesses, IndustryCatalogService industries,
-                             ConnectAccess access, RateLimiter rateLimiter, AuditService audit, MeterRegistry metrics, ObjectMapper json) {
+                             ConnectAccess access, RateLimiter rateLimiter, AuditService audit, MeterRegistry metrics, ObjectMapper json,
+                             ConnectRepositories.Members members) {
+        this.members = members;
         this.exi = exi; this.workflows = workflows; this.businesses = businesses; this.industries = industries; this.access = access;
         this.rateLimiter = rateLimiter; this.audit = audit; this.metrics = metrics; this.json = json;
     }
@@ -122,6 +132,44 @@ public class WorkflowGenerator {
         BusinessAccount biz = pickBusiness(ctx, req.businessAccountId());
         Blueprint bp = new Blueprint(req.name(), req.welcome(), req.menuTitle(), req.options(), List.of());
         return finish(me, ctx, biz, bp, "GUIDED", industryLabel(ctx.org()), null);
+    }
+
+    /** Guided setup for the other kinds of workflow. Nothing is saved — same as {@link #compose}. */
+    @Transactional(readOnly = true)
+    public GenerateResult recipe(AuthenticatedUser me, UUID orgId, RecipeRequest req) {
+        OrgContext ctx = access.require(me, orgId, Permission.WORKFLOW_EDIT);
+        rateLimiter.check("connect:compose:" + me.userId(), 120, Duration.ofHours(1));
+        BlueprintCompiler.Compiled compiled;
+        BusinessAccount biz = null;
+        List<OptionSummary> menu = List.of();
+        String defaultName;
+        if (req.kind() == RecipeKind.KEYWORD_REPLY) {
+            biz = pickBusiness(ctx, req.businessAccountId());
+            compiled = BlueprintCompiler.compileKeyword(req.keywords(), req.match(), req.action(), biz == null ? null : biz.getId());
+            if (req.action() != null && req.action().label() != null) menu = summary(new Blueprint(null, null, null, List.of(req.action()), List.of()));
+            defaultName = "Reply to \"" + (req.keywords() == null || req.keywords().isEmpty() ? "keyword" : req.keywords().get(0)) + "\"";
+        } else {
+            List<UUID> people = req.recipients() == null ? List.of() : req.recipients();
+            for (UUID u : people) {
+                var m = members.findByOrgIdAndUserId(ctx.orgId(), u);
+                if (m.isEmpty() || m.get().getStatus() != com.exiwave.connect.domain.ConnectEnums.MemberStatus.ACTIVE)
+                    throw ApiException.badRequest("Reminders can only go to people in your team.");
+            }
+            try { ScheduleRule.fromConfig(Map.of("time", Objects.toString(req.time(), ""), "days", req.days() == null ? List.of() : req.days())); }
+            catch (IllegalArgumentException e) { throw ApiException.badRequest(e.getMessage()); }
+            compiled = BlueprintCompiler.compileReminder(req.time(), req.days(), people, req.title(), req.message(), req.createTask());
+            defaultName = req.title() == null || req.title().isBlank() ? "Daily reminder" : req.title().trim();
+        }
+        List<String> setUp = new ArrayList<>(compiled.notes());
+        if (req.kind() == RecipeKind.KEYWORD_REPLY && biz == null)
+            setUp.add(0, "Create a business account (Business page) and pick it on the first step — that is where customers message you.");
+        WorkflowValidator.Result v = workflows.validate(ctx.orgId(), compiled.definition());
+        metrics.counter("exiwave.connect.generate", "source", "RECIPE_" + req.kind()).increment();
+        audit.recordOrg(ctx.orgId(), me.userId(), me.deviceId(), "WORKFLOW_DRAFT_GENERATED", "organization", ctx.orgId().toString(), "SUCCESS",
+                "RECIPE_" + req.kind() + " " + compiled.definition().nodes().size() + " steps");
+        String name = req.name() == null || req.name().isBlank() ? defaultName : req.name().trim();
+        return new GenerateResult("GUIDED", name.length() > 110 ? name.substring(0, 110) : name, compiled.definition(), v, menu, setUp,
+                compiled.sampleConversation(), industryLabel(ctx.org()), biz == null ? null : biz.getId());
     }
 
     private GenerateResult finish(AuthenticatedUser me, OrgContext ctx, BusinessAccount biz, Blueprint bp, String source, String industry, String firstNote) {

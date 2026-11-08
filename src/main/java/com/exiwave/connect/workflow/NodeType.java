@@ -16,8 +16,11 @@ public enum NodeType {
             List.of(), "The JSON request body.", "Requests without a valid, active key are rejected (401) before an execution exists."),
     TRIGGER_WEBHOOK(Kind.TRIGGER, "Webhook", "Started by POST /api/v1/public/connect/hooks/{token}; body signed with HMAC-SHA256 (X-ExiWave-Signature: sha256=<hex>).", List.of(),
             List.of(), "The JSON request body.", "Unsigned or wrongly signed requests are rejected (401)."),
-    TRIGGER_SCHEDULE(Kind.TRIGGER, "Schedule", "Runs every N minutes while the workflow is published.", List.of(),
-            List.of(F.number("intervalMinutes", "Every (minutes)", true, "5 – 10080")), "{ scheduledAt }.", "Never fails."),
+    TRIGGER_SCHEDULE(Kind.TRIGGER, "Schedule", "Runs at a set time on chosen days (e.g. every day at 9:00, India time), or every N minutes, while the workflow is published.", List.of(),
+            List.of(F.text("time", "At (time)", false, "e.g. 09:00 or 18:30 — India time"),
+                    F.list("days", "On days", false, "MON, TUE, WED, THU, FRI, SAT, SUN — leave empty for every day"),
+                    F.number("intervalMinutes", "Or every (minutes)", false, "5 – 10080; leave empty when you set a time")),
+            "{ scheduledAt }.", "Never fails."),
     TRIGGER_FORM(Kind.TRIGGER, "Form Submission", "Runs when a citizen submits the linked service's form.", List.of(),
             List.of(F.service("serviceId", "Service", true)), "The submitted form fields; {{request.*}} holds the application record.", "Never fails."),
 

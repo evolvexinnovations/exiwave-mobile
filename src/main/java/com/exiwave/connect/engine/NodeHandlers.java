@@ -44,10 +44,16 @@ public class NodeHandlers {
     private final com.exiwave.connect.alerts.AlertService alerts;
 
     private final com.exiwave.connect.orders.OrderSystems orders;
+    private final org.springframework.context.ApplicationEventPublisher events;
+
+    /** Push type for workflow "Send notification" steps (also shows on the phone, e.g. a team reminder). */
+    public static final String NOTIFY_PUSH = "connect.notify";
 
     public NodeHandlers(IntegrationGateway gateway, ConnectRepositories.Connectors connectors, ConnectRepositories.Notifications notifications,
                         ConnectRepositories.Tasks tasks, ConnectRepositories.Requests requests, UserRepository users, Clock clock,
-                        com.exiwave.connect.alerts.AlertService alerts, @org.springframework.context.annotation.Lazy com.exiwave.connect.orders.OrderSystems orders) {
+                        com.exiwave.connect.alerts.AlertService alerts, @org.springframework.context.annotation.Lazy com.exiwave.connect.orders.OrderSystems orders,
+                        org.springframework.context.ApplicationEventPublisher events) {
+        this.events = events;
         this.orders = orders;
         this.alerts = alerts;
         this.gateway = gateway;
@@ -158,6 +164,16 @@ public class NodeHandlers {
         else if (userId == null) n.setStatus(NotificationStatus.FAILED).setDetail("Recipient is not an ExiWave user.");
         else n.setStatus(NotificationStatus.SENT).setDetail("Delivered to the recipient's ExiWave inbox.");
         persist(n);
+        if (n.getStatus() == NotificationStatus.SENT && userId != null) {
+            // also ring the person's phone, so a "remind my team at 9 am" workflow actually reaches them
+            Map<String, String> data = new LinkedHashMap<>();
+            data.put("title", Objects.toString(n.getSubject(), ""));
+            data.put("message", cut(Objects.toString(n.getBody(), ""), 160));
+            data.put("orgId", String.valueOf(ctx.orgId()));
+            data.put("notificationId", String.valueOf(n.getId()));
+            events.publishEvent(new com.exiwave.common.events.DomainEvents.PushRequested(userId, null, NOTIFY_PUSH,
+                    "cnotify:" + n.getId(), data, false, false));
+        }
         if (n.getStatus() == NotificationStatus.FAILED) throw new NodeFailure("RECIPIENT_NOT_FOUND", "The recipient is not an ExiWave user.", false, Map.of("notificationId", n.getId()));
         return sent(n);
     }
@@ -246,7 +262,11 @@ public class NodeHandlers {
             out.put("summary", "Order " + order + ": Shipped. (Sample answer — Simulate chat doesn't contact your order system.)");
             return new NodeResult("found", out);
         }
-        com.exiwave.connect.orders.OrderSystems.Lookup l = orders.lookup(conn, order, ctx.executionId(), node.id(), false);
+        com.exiwave.connect.orders.OrderSystems.Lookup l = orders.lookupFor(conn, order, customerId(vars), ctx.executionId(), node.id());
+        if (l.notTheirs()) {   // the order is on another phone number: a person checks, nothing is shown
+            return new NodeResult("error", Map.of("found", false, "orderNumber", l.orderNumber(), "privacy", true,
+                    "error", "This order was placed with a different phone number."));
+        }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("found", l.found()); out.put("orderNumber", l.orderNumber());
         if (l.status() != null) out.put("status", l.status());
@@ -264,11 +284,18 @@ public class NodeHandlers {
         String kind = Objects.toString(node.cfg().getOrDefault("kind", "RETURN"));
         String reason = Objects.toString(Templates.str(node.cfg().get("reason"), vars), "");
         if (ctx.dryRun()) return new NodeResult("out", Map.of("recorded", false, "simulated", true));
-        com.exiwave.connect.orders.OrderSystems.Recorded r = orders.record(conn, order, kind, reason, ctx.executionId(), node.id());
+        com.exiwave.connect.orders.OrderSystems.Recorded r = orders.recordFor(conn, order, kind, reason, customerId(vars), ctx.executionId(), node.id());
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("recorded", r.recorded());
         if (r.where() != null) out.put("where", r.where());
         return new NodeResult("out", out);
+    }
+
+    /** The chatting customer (business chats put {@code customer.userId} in the context); null outside a chat. */
+    private static UUID customerId(Map<String, Object> vars) {
+        Object c = vars.get("customer");
+        if (!(c instanceof Map<?, ?> m) || m.get("userId") == null) return null;
+        try { return UUID.fromString(String.valueOf(m.get("userId"))); } catch (IllegalArgumentException e) { return null; }
     }
 
     private static String code(String outcome) {

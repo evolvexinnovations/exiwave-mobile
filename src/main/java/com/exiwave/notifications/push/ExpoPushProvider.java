@@ -43,7 +43,8 @@ public class ExpoPushProvider implements PushProvider {
             msg.put("to", m.token());
             msg.put("title", title(m.type(), m.data()));
             // Channels are public broadcasts (not end-to-end encrypted), so the post preview can be shown.
-            msg.put("body", "channel.post".equals(m.type()) && !m.data().getOrDefault("preview", "").isBlank() ? m.data().get("preview") : bodyFor(m.type()));
+            msg.put("body", "channel.post".equals(m.type()) && !m.data().getOrDefault("preview", "").isBlank() ? m.data().get("preview")
+                    : "connect.notify".equals(m.type()) && !m.data().getOrDefault("message", "").isBlank() ? m.data().get("message") : bodyFor(m.type()));
             msg.put("priority", m.highPriority() ? "high" : "default");
             // Android: the channel decides the sound/vibration/lock-screen behaviour (set up by the app);
             // iOS: play the per-category sound bundled with the app (falls back to the system sound).
@@ -99,7 +100,9 @@ public class ExpoPushProvider implements PushProvider {
             case "circle.verification" -> "Community verification";
             case "verification.queue" -> "Verification review";
             case "business.trust" -> "Business account";
+            case "business.handoff" -> ("true".equals(data.get("reminder")) ? "Still waiting — " : "Customer waiting — ") + data.getOrDefault("businessName", "your business");
             case "reminder.due" -> data.getOrDefault("title", "").isBlank() ? "Reminder" : data.get("title");
+            case "connect.notify" -> data.getOrDefault("title", "").isBlank() ? "Business update" : data.get("title");
             case "reminder.alarm" -> data.getOrDefault("title", "").isBlank() ? "Alarm" : "Alarm: " + data.get("title");
             case "security.event" -> "Security alert";
             case "game.challenge" -> "Game challenge";
@@ -124,6 +127,8 @@ public class ExpoPushProvider implements PushProvider {
             case "circle.verification" -> "There's an update on your community's verification.";
             case "verification.queue" -> "A community verification request needs review.";
             case "business.trust" -> "There's an update on your business account's verification, subscription or workflows.";
+            case "business.handoff" -> "A customer asked for a person. Tap to reply.";
+            case "connect.notify" -> "You have a new update.";
             case "channel.post" -> "New update from a channel you follow.";
             case "group.voicechat.started" -> "A voice chat started in your group. Tap to join.";
             default -> "Open ExiWave to see what's new.";
