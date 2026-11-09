@@ -194,4 +194,77 @@ class ShopAndAskIT extends AbstractIT {
         c.send(bizUser, "text", Map.of("kind", "bask", "text", "?", "bask", Map.of("id", UUID.randomUUID().toString())));
         assertThat(c.await(bizId, bizUser, 1).get(0).get("text").asText()).contains("isn't available any more");
     }
+
+    @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+    void tap(Customer c, UUID bizUser, JsonNode buttons, String id) throws Exception {
+        c.send(bizUser, "text", Map.of("kind", "bselect", "text", id, "bselect", Map.of("id", id, "token", buttons.get("bbuttons").get("token").asText())));
+    }
+
+    @Test
+    void chatsEndPolitely_customerCanEnd_teamCanAsk_noAnswerClosesWithThanks() throws Exception {
+        Session platform = signUp();
+        platformAdmins.save(new PlatformAdmin(platform.userId(), PlatformRole.SUPER_ADMIN, null, Instant.now()));
+        Session admin = signUp();
+        String sfx = UUID.randomUUID().toString().substring(0, 5);
+        String orgId = ok(postJson("/api/v1/admin/organizations", platform, Map.of("name", "Polite Shop " + sfx, "category", "BUSINESS", "adminPhoneNumber", admin.phone()))).get("id").asText();
+        ok(postJson("/api/v1/connect/invitations/" + ok(getAs("/api/v1/connect/invitations", admin)).get(0).get("id").asText() + "/accept", admin));
+        String o = "/api/v1/connect/orgs/" + orgId;
+        String shopName = "Polite Shop " + sfx;
+        JsonNode bizView = ok(postJson(o + "/business-accounts", admin, Map.of("handle", "polite" + sfx, "displayName", shopName)));
+        UUID bizId = UUID.fromString(bizView.get("id").asText()), bizUser = UUID.fromString(bizView.get("userId").asText());
+        String item = ok(postJson(o + "/catalog/items", admin, Map.of("type", "PRODUCT", "name", "Cotton Saree", "priceMinor", 89900, "currency", "INR", "status", "PUBLISHED"))).get("id").asText();
+        Customer c = new Customer(signUp());
+        java.util.function.Supplier<JsonNode> openChat = () -> { try { return ok(getAs(o + "/conversations?status=HANDOFF", admin)).get("items").get(0); } catch (Exception e) { throw new RuntimeException(e); } };
+
+        // ---- 1. The team asks; "I still need help" keeps the chat with the team
+        c.send(bizUser, "text", Map.of("kind", "bask", "text", "Price?", "bask", Map.of("id", item)));
+        c.await(bizId, bizUser, 3);
+        String conv = openChat.get().get("id").asText();
+        JsonNode asked = ok(postJson(o + "/conversations/" + conv + "/ask-to-end", admin, Map.of()));
+        assertThat(asked.get("conversation").get("endAskedAt").isTextual()).isTrue();
+        JsonNode question = c.await(bizId, bizUser, 1).get(0);
+        assertThat(question.get("kind").asText()).isEqualTo("bbuttons");
+        assertThat(question.get("bbuttons").get("text").asText()).contains("anything else " + shopName);
+        tap(c, bizUser, question, "__end_no");
+        assertThat(c.await(bizId, bizUser, 1).get(0).get("text").asText()).contains("will keep helping you");
+        JsonNode still = ok(getAs(o + "/conversations/" + conv, admin));
+        assertThat(still.get("conversation").get("status").asText()).isEqualTo("HANDOFF");
+        assertThat(still.get("conversation").path("endAskedAt").isTextual()).isFalse();
+
+        // ---- 2. Asked again; "All done" closes it with a thank-you and resolves the ticket
+        ok(postJson(o + "/conversations/" + conv + "/ask-to-end", admin, Map.of()));
+        tap(c, bizUser, c.await(bizId, bizUser, 1).get(0), "__end_yes");
+        assertThat(c.await(bizId, bizUser, 1).get(0).get("text").asText()).isEqualTo("Thank you for chatting with " + shopName + "! 🙏 This chat is now closed. Send Hi any time you need us.");
+        JsonNode closed = ok(getAs(o + "/conversations/" + conv, admin)).get("conversation");
+        assertThat(closed.get("status").asText()).isEqualTo("CLOSED");
+        assertThat(closed.get("endReason").asText()).isEqualTo("CUSTOMER_ENDED");
+        assertThat(ok(getAs(o + "/tasks?status=OPEN", admin)).get("items").size()).isZero();
+
+        // ---- 3. The customer can end any time ("End chat" from the app's menu, or typed)
+        c.send(bizUser, "text", Map.of("kind", "bask", "text", "One more question", "bask", Map.of("id", item)));
+        c.await(bizId, bizUser, 2);
+        String conv2 = openChat.get().get("id").asText();
+        c.send(bizUser, "text", Map.of("text", "End chat"));
+        assertThat(c.await(bizId, bizUser, 1).get(0).get("text").asText()).contains("This chat is now closed");
+        assertThat(ok(getAs(o + "/conversations/" + conv2, admin)).get("conversation").get("status").asText()).isEqualTo("CLOSED");
+        // nothing open: still a polite answer
+        c.send(bizUser, "text", Map.of("text", "close chat!"));
+        assertThat(c.await(bizId, bizUser, 1).get(0).get("text").asText()).contains("Thank you for chatting with");
+
+        // ---- 4. No answer for a day after the team asked: closed with a thank-you
+        c.send(bizUser, "text", Map.of("kind", "bask", "text", "Delivery?", "bask", Map.of("id", item)));
+        c.await(bizId, bizUser, 2);
+        String conv3 = openChat.get().get("id").asText();
+        ok(postJson(o + "/conversations/" + conv3 + "/ask-to-end", admin, Map.of()));
+        c.await(bizId, bizUser, 1);
+        jdbc.update("update connect_conversation set end_asked_at = now() - interval '25 hours' where id = ?::uuid", conv3);
+        runtime.housekeeping();
+        assertThat(c.await(bizId, bizUser, 1).get(0).get("text").asText()).startsWith("We haven't heard back, so we've closed this chat.");
+        JsonNode auto = ok(getAs(o + "/conversations/" + conv3, admin)).get("conversation");
+        assertThat(auto.get("status").asText()).isEqualTo("CLOSED");
+        assertThat(auto.get("endReason").asText()).isEqualTo("NO_ANSWER_TO_END");
+        // a closed chat can't be asked again
+        assertThat(status(postJson(o + "/conversations/" + conv3 + "/ask-to-end", admin, Map.of()))).isIn(400, 409);
+    }
 }

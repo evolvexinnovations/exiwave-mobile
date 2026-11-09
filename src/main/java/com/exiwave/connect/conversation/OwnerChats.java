@@ -114,6 +114,81 @@ public class OwnerChats {
         return List.of(ConversationEngine.textBody("Thanks, we got your photo! The " + b.getDisplayName() + " team will reply in this chat."));
     }
 
+    // ------------------------------------------------------------------ ending a chat politely
+
+    public static final String END_YES = "__end_yes", END_NO = "__end_no", END_TOKEN_PREFIX = "end:";
+    public static final java.time.Duration END_ANSWER_WAIT = java.time.Duration.ofHours(24);
+    private static final Set<String> END_COMMANDS = Set.of("end chat", "close chat", "end the chat", "close the chat", "stop chat", "end conversation",
+            "close conversation", "exit chat", "chat end", "chat band karo", "chat band");
+
+    /** "End chat" typed or tapped by the customer (the app's "End chat" sends exactly that). */
+    public static boolean isEndCommand(String text) {
+        if (text == null) return false;
+        String t = text.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N} ]", " ").replaceAll("\\s+", " ").trim();
+        return END_COMMANDS.contains(t);
+    }
+
+    /** The question the team sends: "Anything else, or shall we close this chat?" with two buttons. */
+    public static Map<String, Object> askToEndBody(String businessName, UUID conversationId) {
+        String q = "Is there anything else " + businessName + " can help you with? If you're all set, we'll close this chat.";
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("text", q);
+        payload.put("buttons", List.of(Map.of("id", END_YES, "label", "All done, close chat"), Map.of("id", END_NO, "label", "I still need help")));
+        payload.put("token", END_TOKEN_PREFIX + conversationId);
+        Map<String, Object> b = new LinkedHashMap<>();
+        b.put("kind", "bbuttons");
+        b.put("text", q + "\n\n1. All done, close chat\n2. I still need help");
+        b.put("bbuttons", payload);
+        return b;
+    }
+
+    public static String thanks(String businessName) {
+        return "Thank you for chatting with " + businessName + "! 🙏 This chat is now closed. Send Hi any time you need us.";
+    }
+
+    /** The customer ends the chat (typed "End chat", the app's End chat, or "All done" when the team asked). */
+    public List<Map<String, Object>> customerEnds(BusinessAccount b, UUID customer, Instant now) {
+        Conversation conv = conversations.findOpen(b.getId(), customer).orElse(null);
+        if (conv != null) {
+            if (conv.getStatus() == ConversationStatus.HANDOFF) keep(conv, "IN", Map.of("text", "[The customer ended the chat]"), now);
+            end(conv, conv.getStatus() == ConversationStatus.HANDOFF ? ConversationStatus.CLOSED : ConversationStatus.ENDED, "CUSTOMER_ENDED", "The customer ended the chat.", now);
+        }
+        metrics.counter("exiwave.connect.chat.ended", "by", "customer").increment();
+        return List.of(ConversationEngine.textBody(thanks(b.getDisplayName())));
+    }
+
+    /** "I still need help" after the team asked: the chat stays with the team. */
+    public List<Map<String, Object>> customerContinues(BusinessAccount b, UUID customer, Instant now) {
+        Conversation conv = conversations.findOpen(b.getId(), customer).filter(c -> c.getStatus() == ConversationStatus.HANDOFF).orElse(null);
+        if (conv == null) return List.of(ConversationEngine.textBody("Send Hi to see how " + b.getDisplayName() + " can help."));
+        keep(conv, "IN", Map.of("text", "[The customer still needs help]"), now);
+        conv.setEndAskedAt(null).setLastInboundAt(now).setExpiresAt(now.plus(BusinessChatRuntime.HANDOFF_EXPIRY));
+        conversations.save(conv);
+        return List.of(ConversationEngine.textBody("No problem! The " + b.getDisplayName() + " team will keep helping you here."));
+    }
+
+    /** The team asked and the customer never answered: closed with a thank-you (returns the message to send). */
+    public Map<String, Object> closeUnanswered(BusinessAccount b, Conversation conv, Instant now) {
+        String msg = "We haven't heard back, so we've closed this chat. Thank you for contacting " + b.getDisplayName() + "! Send Hi any time you need us.";
+        keep(conv, "OUT", Map.of("text", msg), now);
+        end(conv, ConversationStatus.CLOSED, "NO_ANSWER_TO_END", "Closed automatically: the customer didn't answer whether they needed more help.", now);
+        metrics.counter("exiwave.connect.chat.ended", "by", "timeout").increment();
+        return ConversationEngine.textBody(msg);
+    }
+
+    private void end(Conversation conv, ConversationStatus to, String reason, String resolution, Instant now) {
+        conv.setEndAskedAt(null).close(to, reason, now);
+        conversations.saveAndFlush(conv);
+        if (conv.getHandoffTaskId() != null) tasks.findById(conv.getHandoffTaskId()).filter(t -> t.getStatus() == TaskStatus.OPEN).ifPresent(t -> {
+            t.setStatus(TaskStatus.RESOLVED).setResolution(resolution).setUpdatedAt(now);
+            tasks.save(t);
+        });
+        if (conv.getExecutionId() != null) executions.findById(conv.getExecutionId()).filter(ex -> !ex.getStatus().terminal()).ifPresent(ex -> {
+            ex.setStatus(ExecutionStatus.SUCCEEDED).setFinishedAt(now);
+            executions.save(ex);
+        });
+    }
+
     /** The photo bytes, decrypted end-to-end (they are encrypted for the business's device) and checked to be a real photo. */
     private byte[] fetch(BusinessMessenger.Agent agent, Map<String, Object> body) {
         try {

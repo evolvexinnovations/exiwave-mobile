@@ -215,6 +215,9 @@ public final class ConnectRepositories {
         @Query("select c from Conversation c where c.status = com.exiwave.connect.domain.ConnectEnums.ConversationStatus.HANDOFF and c.handoffAt < :before "
                 + "and c.handoffRemindedAt is null and (c.lastOutboundAt is null or c.lastOutboundAt <= c.handoffAt)")
         List<Conversation> findUnansweredHandoffs(@Param("before") Instant before, Pageable pageable);
+        /** Team chats where the customer was asked "shall we close this chat?" before {@code before} and never answered. */
+        @Query("select c.id from Conversation c where c.status = com.exiwave.connect.domain.ConnectEnums.ConversationStatus.HANDOFF and c.endAskedAt < :before")
+        List<UUID> findEndAskedBefore(@Param("before") Instant before, Pageable pageable);
     }
 
     public interface ConversationMessages extends JpaRepository<ConversationMessage, UUID> {

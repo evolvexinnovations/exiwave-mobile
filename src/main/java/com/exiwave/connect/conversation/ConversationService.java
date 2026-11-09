@@ -35,7 +35,7 @@ import java.util.*;
 public class ConversationService {
     public record ConversationView(UUID id, UUID businessAccountId, String businessName, UserRef customer, UUID workflowId, String workflowName,
                                    int versionNo, UUID executionId, ConversationStatus status, String endReason, int turns, UUID handoffTaskId,
-                                   Instant startedAt, Instant lastInboundAt, Instant lastOutboundAt, Instant expiresAt, Instant endedAt) {}
+                                   Instant startedAt, Instant lastInboundAt, Instant lastOutboundAt, Instant expiresAt, Instant endedAt, Instant endAskedAt) {}
     /** {@code item}: the product the customer asked about (or the team sent); {@code photoId}: a photo the customer sent. */
     public record MessageView(UUID id, String direction, UserRef author, String text, Instant at, Map<String, Object> item, String photoId) {}
     public record SendProductRequest(@NotBlank @Size(max = 64) String itemId) {}
@@ -175,6 +175,30 @@ public class ConversationService {
         return get(me, orgId, id);
     }
 
+    /**
+     * The polite way to finish: asks the customer "anything else, or shall we close this chat?" with two buttons. "All done"
+     * closes it with a thank-you; "I still need help" (or writing again) keeps it with the team; no answer in 24 hours
+     * closes it with a thank-you.
+     */
+    @Transactional
+    public ConversationDetail askToEnd(AuthenticatedUser me, UUID orgId, UUID id) {
+        OrgContext ctx = access.require(me, orgId, Permission.TASK_MANAGE);
+        Conversation c = load(ctx, id);
+        if (c.getStatus() != ConversationStatus.HANDOFF) throw ApiException.invalidState("Only chats your team is handling can be closed this way.");
+        BusinessAccount b = businesses.findById(c.getBusinessAccountId()).orElseThrow(() -> ApiException.notFound("Business account"));
+        Instant now = clock.instant();
+        BusinessMessenger.Outcome o = messenger.send(messenger.agent(b), c.getCustomerUserId(), List.of(OwnerChats.askToEndBody(b.getDisplayName(), c.getId())));
+        if (o == BusinessMessenger.Outcome.NOT_ALLOWED)
+            throw new ApiException(ErrorCode.COMMUNICATION_NOT_ALLOWED, "The customer last wrote more than 24 hours ago, so ExiWave can't message them. Use \"End chat now\" instead.");
+        if (o == BusinessMessenger.Outcome.NO_DEVICES) throw ApiException.invalidState("The customer has no device that can receive messages right now. Use \"End chat now\" instead.");
+        messages.save(new ConversationMessage(c.getId(), "OUT", me.userId(), cipher.encrypt(Json.write(Map.of("text",
+                "Is there anything else " + b.getDisplayName() + " can help you with? If you're all set, we'll close this chat.  [All done, close chat] [I still need help]"))), now));
+        c.setEndAskedAt(now).setLastOutboundAt(now);
+        conversations.save(c);
+        audit.recordOrg(orgId, me.userId(), me.deviceId(), "CONVERSATION_END_ASKED", "conversation", id.toString(), "SUCCESS", null);
+        return get(me, orgId, id);
+    }
+
     /** A photo the customer sent in this chat (team members who can see the chat). */
     @Transactional(readOnly = true)
     public PhotoData photo(AuthenticatedUser me, UUID orgId, UUID id, UUID photoId) {
@@ -201,7 +225,7 @@ public class ConversationService {
             t.setStatus(TaskStatus.RESOLVED).setResolution("Chat closed from Conversations.").setResolvedBy(me.userId()).setUpdatedAt(now);
             tasks.save(t);
         });
-        conversations.save(c.close(ConversationStatus.CLOSED, "CLOSED_BY_TEAM", now));
+        conversations.save(c.setEndAskedAt(null).close(ConversationStatus.CLOSED, "CLOSED_BY_TEAM", now));
         audit.recordOrg(orgId, me.userId(), me.deviceId(), "CONVERSATION_CLOSED", "conversation", id.toString(), "SUCCESS", null);
         return get(me, orgId, id);
     }
@@ -230,6 +254,6 @@ public class ConversationService {
         return new ConversationView(c.getId(), c.getBusinessAccountId(), n.businesses().get(c.getBusinessAccountId()),
                 n.customers().getOrDefault(c.getCustomerUserId(), new UserRef(c.getCustomerUserId(), null, null)), c.getWorkflowId(), c.getWorkflowId() == null ? null : n.workflows().get(c.getWorkflowId()),
                 c.getVersionNo(), c.getExecutionId(), c.getStatus(), c.getEndReason(), c.getTurns(), c.getHandoffTaskId(), c.getStartedAt(), c.getLastInboundAt(),
-                c.getLastOutboundAt(), c.getExpiresAt(), c.getEndedAt());
+                c.getLastOutboundAt(), c.getExpiresAt(), c.getEndedAt(), c.getEndAskedAt());
     }
 }

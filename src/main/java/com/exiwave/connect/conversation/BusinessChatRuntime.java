@@ -280,7 +280,14 @@ public class BusinessChatRuntime {
         boolean teamChat = conversations.findOpen(b.getId(), customer).filter(c -> c.getStatus() == ConversationStatus.HANDOFF).isPresent();
         List<Map<String, Object>> photoReply = (media || body.get("transferId") != null) && OwnerChats.isPhoto(body)
                 ? ownerChats.photo(agent, customer, body, trust.canAnswer(b), now) : null;
-        if (OwnerChats.isAsk(body)) {
+        boolean endAnswer = in != null && in.choice() != null && (OwnerChats.END_YES.equals(in.choice()) || OwnerChats.END_NO.equals(in.choice()))
+                && in.token() != null && in.token().startsWith(OwnerChats.END_TOKEN_PREFIX);
+        if (endAnswer && OwnerChats.END_NO.equals(in.choice())) {
+            out.addAll(ownerChats.customerContinues(b, customer, now));
+        } else if (endAnswer || (in != null && OwnerChats.isEndCommand(in.text()))) {
+            // the customer ends the chat — always allowed, always polite
+            out.addAll(ownerChats.customerEnds(b, customer, now));
+        } else if (OwnerChats.isAsk(body)) {
             // "Ask about this" from the Shop: straight to the business team, with the product attached
             if (!trust.canAnswer(b) && !teamChat) out.add(ConversationEngine.textBody(b.getDisplayName() + " isn't taking questions in ExiWave right now. Please try again later."));
             else out.addAll(ownerChats.ask(agent, customer, body, now));
@@ -344,7 +351,7 @@ public class BusinessChatRuntime {
                 conv = null;
             } else {
                 keep(conv, "IN", null, in.text() != null ? in.text() : "[tapped: " + in.choice() + "]", now);
-                conv.setLastInboundAt(now).setExpiresAt(now.plus(HANDOFF_EXPIRY));
+                conv.setLastInboundAt(now).setExpiresAt(now.plus(HANDOFF_EXPIRY)).setEndAskedAt(null);   // they wrote again: not done yet
                 conversations.save(conv);
                 return List.of(); // a person is handling it
             }
@@ -529,6 +536,16 @@ public class BusinessChatRuntime {
                 tx.executeWithoutResult(s -> conversations.findById(id).ifPresent(c -> {
                     if (!lock(c.getBusinessAccountId()) || !c.getStatus().open() || !c.getExpiresAt().isBefore(now)) return;
                     expire(c, c.getExecutionId() == null ? null : executions.findById(c.getExecutionId()).orElse(null), now);
+                }));
+            }
+            // asked "shall we close this chat?" a day ago and no answer: close it with a thank-you
+            for (UUID id : conversations.findEndAskedBefore(now.minus(OwnerChats.END_ANSWER_WAIT), PageRequest.of(0, 100))) {
+                tx.executeWithoutResult(s -> conversations.findById(id).ifPresent(c -> {
+                    if (!lock(c.getBusinessAccountId()) || c.getStatus() != ConversationStatus.HANDOFF || c.getEndAskedAt() == null) return;
+                    BusinessAccount b = businesses.findById(c.getBusinessAccountId()).orElse(null);
+                    if (b == null) return;
+                    Map<String, Object> bye = ownerChats.closeUnanswered(b, c, now);
+                    try { messenger.send(messenger.agent(b), c.getCustomerUserId(), List.of(bye)); } catch (RuntimeException e) { log.info("closing message not sent: {}", e.getClass().getSimpleName()); }
                 }));
             }
             Integer purged = tx.execute(s -> messages.purgeClosedBefore(now.minus(HANDOFF_RETENTION)));

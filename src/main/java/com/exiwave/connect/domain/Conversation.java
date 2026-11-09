@@ -31,6 +31,8 @@ public class Conversation {
     @Column(name = "ended_at") private Instant endedAt;
     @Column(name = "handoff_at") private Instant handoffAt;
     @Column(name = "handoff_reminded_at") private Instant handoffRemindedAt;
+    /** The team asked the customer whether the chat can be closed (cleared when the customer answers or writes again). */
+    @Column(name = "end_asked_at") private Instant endAskedAt;
     @Version private long version;
 
     protected Conversation() {}
@@ -74,6 +76,8 @@ public class Conversation {
     public Conversation setHandoffAt(Instant v) { this.handoffAt = v; return this; }
     public Instant getHandoffRemindedAt() { return handoffRemindedAt; }
     public Conversation setHandoffRemindedAt(Instant v) { this.handoffRemindedAt = v; return this; }
+    public Instant getEndAskedAt() { return endAskedAt; }
+    public Conversation setEndAskedAt(Instant v) { this.endAskedAt = v; return this; }
     public Instant getExpiresAt() { return expiresAt; }
     public Conversation setExpiresAt(Instant v) { this.expiresAt = v; return this; }
     public Instant getEndedAt() { return endedAt; }

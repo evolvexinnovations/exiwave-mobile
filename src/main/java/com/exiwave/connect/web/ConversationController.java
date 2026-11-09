@@ -59,6 +59,11 @@ public class ConversationController {
                 .body(p.data());
     }
 
+    @PostMapping("/{id}/ask-to-end")
+    public ApiResponse<ConversationDetail> askToEnd(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID id) {
+        return ApiResponse.ok(conversations.askToEnd(me, orgId, id));
+    }
+
     @PostMapping("/{id}/close")
     public ApiResponse<ConversationDetail> close(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID id,
                                                  @Valid @RequestBody(required = false) CloseRequest req) {
