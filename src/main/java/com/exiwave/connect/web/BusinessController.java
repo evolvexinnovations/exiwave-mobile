@@ -32,8 +32,11 @@ public class BusinessController {
     private final CatalogSyncService sync;
     private final com.exiwave.connect.catalog.CatalogImageService images;
 
+    private final com.exiwave.connect.catalog.ShopService shop;
+
     public BusinessController(BusinessAccountService businesses, CatalogService catalog, ConversationSimulator simulator, CatalogSyncService sync,
-                              com.exiwave.connect.catalog.CatalogImageService images) {
+                              com.exiwave.connect.catalog.CatalogImageService images, com.exiwave.connect.catalog.ShopService shop) {
+        this.shop = shop;
         this.images = images;
         this.sync = sync;
         this.businesses = businesses;
@@ -138,6 +141,12 @@ public class BusinessController {
 
     @GetMapping("/api/v1/businesses/by-user/{userId}")
     public ApiResponse<BusinessDirectoryEntry> byUser(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID userId) { return ApiResponse.ok(businesses.byUser(me, userId)); }
+
+    @GetMapping("/api/v1/businesses/{handle}/shop")
+    public ApiResponse<ShopView> shop(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable String handle, @RequestParam(required = false) String category,
+                                      @RequestParam(required = false) String q, @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "24") int size) {
+        return ApiResponse.ok(shop.shop(me, handle, category, q, page, size));
+    }
 
     @GetMapping("/api/v1/businesses/{handle}")
     public ApiResponse<BusinessDirectoryEntry> byHandle(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable String handle) { return ApiResponse.ok(businesses.byHandle(me, handle)); }

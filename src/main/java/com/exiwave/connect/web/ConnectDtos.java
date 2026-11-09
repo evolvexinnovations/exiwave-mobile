@@ -6,6 +6,7 @@ import com.exiwave.connect.workflow.WorkflowValidator;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 
+import com.exiwave.common.api.PageResponse;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -65,6 +66,10 @@ public final class ConnectDtos {
     public record BusinessDirectoryEntry(UUID id, UUID userId, String handle, String displayName, String about, boolean verified,
                                          String orgName, Industry industry, String logoUrl, String website, boolean available,
                                          Industry category, String categoryLabel) {}
+
+    /** A business's shop for customers in the app: what it sells, by category, with photos and prices. */
+    public record ShopView(BusinessDirectoryEntry business, List<ShopCategory> categories, PageResponse<Map<String, Object>> items) {}
+    public record ShopCategory(String name, long count) {}
 
     // ---------------------------------------------------------------- catalog (M1)
     public record SaveCatalogItem(@NotNull CatalogItemType type, @NotBlank @Size(max = 120) String name, @Size(max = 1000) String description,

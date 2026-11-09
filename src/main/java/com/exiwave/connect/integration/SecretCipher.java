@@ -60,6 +60,32 @@ public class SecretCipher {
         }
     }
 
+    /** Same AES-256-GCM scheme for binary data (e.g. a photo): iv(12) | ciphertext | tag(16). */
+    public byte[] encryptBytes(byte[] plain) {
+        requireKey();
+        try {
+            byte[] iv = new byte[12];
+            RANDOM.nextBytes(iv);
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, iv));
+            byte[] ct = c.doFinal(plain);
+            return ByteBuffer.allocate(iv.length + ct.length).put(iv).put(ct).array();
+        } catch (Exception e) {
+            throw new IllegalStateException("encryption failed", e);
+        }
+    }
+
+    public byte[] decryptBytes(byte[] all) {
+        requireKey();
+        try {
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, all, 0, 12));
+            return c.doFinal(all, 12, all.length - 12);
+        } catch (Exception e) {
+            throw new IllegalStateException("decryption failed", e);
+        }
+    }
+
     private void requireKey() {
         if (key == null) throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE,
                 "Credential storage is not configured on this server (EXIWAVE_CONNECT_SECRET_KEY).");

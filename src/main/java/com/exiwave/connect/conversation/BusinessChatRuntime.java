@@ -114,6 +114,8 @@ public class BusinessChatRuntime {
     private final com.exiwave.connect.trust.TrustGate trust;
 
     private final HandoffAlerts handoffAlerts;
+    private final OwnerChats ownerChats;
+    private final ConnectRepositories.ChatPhotos chatPhotos;
 
     public BusinessChatRuntime(ConnectRepositories.BusinessAccounts businesses, ConnectRepositories.Organizations orgs, ConnectRepositories.Workflows workflows,
                                ConnectRepositories.Versions versions, ConnectRepositories.Executions executions, ConnectRepositories.NodeExecutions nodeRuns,
@@ -121,8 +123,11 @@ public class BusinessChatRuntime {
                                BusinessMessenger messenger, MessagingService messaging, NodeHandlers handlers, CatalogService catalog, SecretCipher cipher,
                                UserRepository users, RateLimiter rateLimiter, NamedParameterJdbcTemplate jdbc, PlatformTransactionManager txm,
                                ConnectProperties props, Clock clock, MeterRegistry metrics, com.exiwave.connect.alerts.AlertService alerts,
-                               com.exiwave.connect.trust.TrustGate trust, HandoffAlerts handoffAlerts) {
+                               com.exiwave.connect.trust.TrustGate trust, HandoffAlerts handoffAlerts, OwnerChats ownerChats,
+                               ConnectRepositories.ChatPhotos chatPhotos) {
         this.handoffAlerts = handoffAlerts;
+        this.ownerChats = ownerChats;
+        this.chatPhotos = chatPhotos;
         this.trust = trust;
         this.alerts = alerts;
         this.businesses = businesses;
@@ -272,7 +277,16 @@ public class BusinessChatRuntime {
         if (firstContact(b.getId(), customer, now)) out.add(ConversationEngine.textBody(disclosure(b)));
 
         ConversationEngine.Inbound in = media ? null : inbound(body);
-        if (media || (in == null && body.get("transferId") != null)) {
+        boolean teamChat = conversations.findOpen(b.getId(), customer).filter(c -> c.getStatus() == ConversationStatus.HANDOFF).isPresent();
+        List<Map<String, Object>> photoReply = (media || body.get("transferId") != null) && OwnerChats.isPhoto(body)
+                ? ownerChats.photo(agent, customer, body, trust.canAnswer(b), now) : null;
+        if (OwnerChats.isAsk(body)) {
+            // "Ask about this" from the Shop: straight to the business team, with the product attached
+            if (!trust.canAnswer(b) && !teamChat) out.add(ConversationEngine.textBody(b.getDisplayName() + " isn't taking questions in ExiWave right now. Please try again later."));
+            else out.addAll(ownerChats.ask(agent, customer, body, now));
+        } else if (photoReply != null) {
+            out.addAll(photoReply);
+        } else if (media || (in == null && body.get("transferId") != null)) {
             Conversation handoff = conversations.findOpen(b.getId(), customer).filter(c -> c.getStatus() == ConversationStatus.HANDOFF).orElse(null);
             if (handoff != null) keep(handoff, "IN", null, "[" + Objects.toString(body.get("fileName"), "attachment") + " — open the chat in the app to see attachments]", now);
             else out.add(ConversationEngine.textBody("I can only read text messages in this chat. Please type your message, or send Hi to see the menu."));
@@ -314,7 +328,7 @@ public class BusinessChatRuntime {
     private List<Map<String, Object>> route(BusinessMessenger.Agent agent, Organization org, UUID customer, ConversationEngine.Inbound in, Instant now) {
         BusinessAccount b = agent.account();
         Conversation conv = conversations.findOpen(b.getId(), customer).orElse(null);
-        WorkflowExecution ex = conv == null ? null : executions.findById(conv.getExecutionId()).orElse(null);
+        WorkflowExecution ex = conv == null || conv.getExecutionId() == null ? null : executions.findById(conv.getExecutionId()).orElse(null);
         if (conv != null && conv.getExpiresAt().isBefore(now)) {
             expire(conv, ex, now);
             conv = null;
@@ -514,10 +528,11 @@ public class BusinessChatRuntime {
             for (UUID id : conversations.findExpired(now, PageRequest.of(0, 200))) {
                 tx.executeWithoutResult(s -> conversations.findById(id).ifPresent(c -> {
                     if (!lock(c.getBusinessAccountId()) || !c.getStatus().open() || !c.getExpiresAt().isBefore(now)) return;
-                    expire(c, executions.findById(c.getExecutionId()).orElse(null), now);
+                    expire(c, c.getExecutionId() == null ? null : executions.findById(c.getExecutionId()).orElse(null), now);
                 }));
             }
             Integer purged = tx.execute(s -> messages.purgeClosedBefore(now.minus(HANDOFF_RETENTION)));
+            tx.execute(s -> chatPhotos.purgeClosedBefore(now.minus(HANDOFF_RETENTION)));
             if (purged != null && purged > 0) metrics.counter("exiwave.connect.chat.messages_purged").increment(purged);
         } catch (RuntimeException e) {
             log.warn("chat housekeeping failed: {}", e.toString());

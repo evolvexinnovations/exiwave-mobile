@@ -42,6 +42,23 @@ public class ConversationController {
         return ApiResponse.ok(conversations.reply(me, orgId, id, req));
     }
 
+    @PostMapping("/{id}/products")
+    public ApiResponse<ConversationDetail> sendProduct(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID id,
+                                                       @Valid @RequestBody SendProductRequest req) {
+        return ApiResponse.ok(conversations.sendProduct(me, orgId, id, req));
+    }
+
+    /** A customer's photo; private (no caching), only for team members who can see the chat. */
+    @GetMapping("/{id}/photos/{photoId}")
+    public org.springframework.http.ResponseEntity<byte[]> photo(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID id, @PathVariable UUID photoId) {
+        PhotoData p = conversations.photo(me, orgId, id, photoId);
+        return org.springframework.http.ResponseEntity.ok()
+                .contentType(org.springframework.http.MediaType.parseMediaType(p.contentType()))
+                .header("Cache-Control", "private, no-store")
+                .header("X-Content-Type-Options", "nosniff")
+                .body(p.data());
+    }
+
     @PostMapping("/{id}/close")
     public ApiResponse<ConversationDetail> close(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID id,
                                                  @Valid @RequestBody(required = false) CloseRequest req) {

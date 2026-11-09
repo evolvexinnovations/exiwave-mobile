@@ -36,7 +36,10 @@ public class ConversationService {
     public record ConversationView(UUID id, UUID businessAccountId, String businessName, UserRef customer, UUID workflowId, String workflowName,
                                    int versionNo, UUID executionId, ConversationStatus status, String endReason, int turns, UUID handoffTaskId,
                                    Instant startedAt, Instant lastInboundAt, Instant lastOutboundAt, Instant expiresAt, Instant endedAt) {}
-    public record MessageView(UUID id, String direction, UserRef author, String text, Instant at) {}
+    /** {@code item}: the product the customer asked about (or the team sent); {@code photoId}: a photo the customer sent. */
+    public record MessageView(UUID id, String direction, UserRef author, String text, Instant at, Map<String, Object> item, String photoId) {}
+    public record SendProductRequest(@NotBlank @Size(max = 64) String itemId) {}
+    public record PhotoData(String contentType, byte[] data) {}
     public record ConversationDetail(ConversationView conversation, List<MessageView> messages, boolean canReply) {}
     public record ReplyRequest(@NotBlank @Size(max = 2000) String text) {}
     public record CloseRequest(@Size(max = 500) String message) {}
@@ -53,10 +56,15 @@ public class ConversationService {
     private final UserDirectory directory;
     private final AuditService audit;
     private final Clock clock;
+    private final ConnectRepositories.ChatPhotos photos;
+    private final com.exiwave.connect.catalog.CatalogService catalog;
 
     public ConversationService(ConnectAccess access, ConnectRepositories.Conversations conversations, ConnectRepositories.ConversationMessages messages,
                                ConnectRepositories.BusinessAccounts businesses, ConnectRepositories.Workflows workflows, ConnectRepositories.Tasks tasks,
-                               BusinessMessenger messenger, SecretCipher cipher, UserDirectory directory, AuditService audit, Clock clock) {
+                               BusinessMessenger messenger, SecretCipher cipher, UserDirectory directory, AuditService audit, Clock clock,
+                               ConnectRepositories.ChatPhotos photos, com.exiwave.connect.catalog.CatalogService catalog) {
+        this.photos = photos;
+        this.catalog = catalog;
         this.access = access;
         this.conversations = conversations;
         this.messages = messages;
@@ -101,12 +109,20 @@ public class ConversationService {
         List<MessageView> out = new ArrayList<>();
         for (ConversationMessage m : rows) {
             String text;
+            Map<String, Object> item = null;
+            String photoId = null;
             try {
-                text = String.valueOf(Json.map(cipher.decrypt(m.getBodyEnc())).getOrDefault("text", ""));
+                Map<String, Object> body = Json.map(cipher.decrypt(m.getBodyEnc()));
+                text = String.valueOf(body.getOrDefault("text", ""));
+                if (body.get("item") instanceof Map<?, ?> it) {
+                    item = new LinkedHashMap<>();
+                    for (Map.Entry<?, ?> e : it.entrySet()) item.put(String.valueOf(e.getKey()), e.getValue());
+                }
+                if (body.get("photoId") != null) photoId = String.valueOf(body.get("photoId"));
             } catch (RuntimeException e) {
                 text = "[unreadable]";
             }
-            out.add(new MessageView(m.getId(), m.getDirection(), m.getAuthorUserId() == null ? null : authors.get(m.getAuthorUserId()), text, m.getCreatedAt()));
+            out.add(new MessageView(m.getId(), m.getDirection(), m.getAuthorUserId() == null ? null : authors.get(m.getAuthorUserId()), text, m.getCreatedAt(), item, photoId));
         }
         if (!out.isEmpty()) audit.recordOrg(orgId, me.userId(), me.deviceId(), "CONVERSATION_VIEWED", "conversation", id.toString(), "SUCCESS", out.size() + " messages");
         boolean canReply = c.getStatus() == ConversationStatus.HANDOFF && ctx.can(Permission.TASK_MANAGE);
@@ -132,6 +148,40 @@ public class ConversationService {
         conversations.save(c);
         audit.recordOrg(orgId, me.userId(), me.deviceId(), "CONVERSATION_REPLIED", "conversation", id.toString(), "SUCCESS", null);
         return get(me, orgId, id);
+    }
+
+    /** The team sends one of the business's published products as a card (photo, price, details) into the chat. */
+    @Transactional
+    public ConversationDetail sendProduct(AuthenticatedUser me, UUID orgId, UUID id, SendProductRequest req) {
+        OrgContext ctx = access.require(me, orgId, Permission.TASK_MANAGE);
+        Conversation c = load(ctx, id);
+        if (c.getStatus() != ConversationStatus.HANDOFF) throw ApiException.invalidState("Only chats handed to your team can be answered here; the assistant handles the others.");
+        BusinessAccount b = businesses.findById(c.getBusinessAccountId()).orElseThrow(() -> ApiException.notFound("Business account"));
+        if (b.getStatus() != BusinessStatus.ACTIVE) throw ApiException.invalidState("This business account is not active.");
+        Map<String, Object> item = catalog.publishedItem(ctx.orgId(), req.itemId());
+        if (item == null) throw ApiException.badRequest("Choose a published product from your Product Catalog.");
+        Instant now = clock.instant();
+        BusinessMessenger.Outcome o = messenger.send(messenger.agent(b), c.getCustomerUserId(), List.of(OwnerChats.card(item)));
+        if (o == BusinessMessenger.Outcome.NOT_ALLOWED)
+            throw new ApiException(ErrorCode.COMMUNICATION_NOT_ALLOWED, "The customer's privacy settings don't allow this message (they last wrote more than 24 hours ago, or blocked the business).");
+        if (o == BusinessMessenger.Outcome.NO_DEVICES) throw ApiException.invalidState("The customer has no device that can receive messages right now.");
+        Map<String, Object> kept = new LinkedHashMap<>();
+        kept.put("text", "");
+        kept.put("item", OwnerChats.itemRef(item));
+        messages.save(new ConversationMessage(c.getId(), "OUT", me.userId(), cipher.encrypt(Json.write(kept)), now));
+        c.setLastOutboundAt(now).setExpiresAt(now.plus(BusinessChatRuntime.HANDOFF_EXPIRY));
+        conversations.save(c);
+        audit.recordOrg(orgId, me.userId(), me.deviceId(), "CONVERSATION_REPLIED", "conversation", id.toString(), "SUCCESS", "product");
+        return get(me, orgId, id);
+    }
+
+    /** A photo the customer sent in this chat (team members who can see the chat). */
+    @Transactional(readOnly = true)
+    public PhotoData photo(AuthenticatedUser me, UUID orgId, UUID id, UUID photoId) {
+        OrgContext ctx = access.require(me, orgId, Permission.TASK_VIEW);
+        Conversation c = load(ctx, id);
+        ChatPhoto p = photos.findByIdAndConversationId(photoId, c.getId()).orElseThrow(() -> ApiException.notFound("Photo"));
+        return new PhotoData(p.getContentType(), cipher.decryptBytes(p.getDataEnc()));
     }
 
     /** Ends the handoff: the linked task is resolved and the assistant answers the customer's next message. */
@@ -168,7 +218,8 @@ public class ConversationService {
         Map<UUID, String> b = new HashMap<>();
         businesses.findAllById(cs.stream().map(Conversation::getBusinessAccountId).distinct().toList()).forEach(x -> b.put(x.getId(), x.getDisplayName()));
         Map<UUID, String> w = new HashMap<>();
-        workflows.findByIdIn(cs.stream().map(Conversation::getWorkflowId).distinct().toList()).forEach(x -> w.put(x.getId(), x.getName()));
+        List<UUID> wfIds = cs.stream().map(Conversation::getWorkflowId).filter(Objects::nonNull).distinct().toList();
+        if (!wfIds.isEmpty()) workflows.findByIdIn(wfIds).forEach(x -> w.put(x.getId(), x.getName()));
         Map<UUID, UserRef> u = new HashMap<>();
         // Staff see the customer's name, never their phone number.
         directory.refs(cs.stream().map(Conversation::getCustomerUserId).distinct().toList()).forEach((k, v) -> u.put(k, new UserRef(v.userId(), v.displayName(), null)));
@@ -177,7 +228,7 @@ public class ConversationService {
 
     private static ConversationView view(Conversation c, Names n) {
         return new ConversationView(c.getId(), c.getBusinessAccountId(), n.businesses().get(c.getBusinessAccountId()),
-                n.customers().getOrDefault(c.getCustomerUserId(), new UserRef(c.getCustomerUserId(), null, null)), c.getWorkflowId(), n.workflows().get(c.getWorkflowId()),
+                n.customers().getOrDefault(c.getCustomerUserId(), new UserRef(c.getCustomerUserId(), null, null)), c.getWorkflowId(), c.getWorkflowId() == null ? null : n.workflows().get(c.getWorkflowId()),
                 c.getVersionNo(), c.getExecutionId(), c.getStatus(), c.getEndReason(), c.getTurns(), c.getHandoffTaskId(), c.getStartedAt(), c.getLastInboundAt(),
                 c.getLastOutboundAt(), c.getExpiresAt(), c.getEndedAt());
     }

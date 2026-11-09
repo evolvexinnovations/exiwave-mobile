@@ -55,6 +55,9 @@ public class ConnectHousekeeping implements AccountDataEraser {
         jdbc.update("delete from org_member where user_id = ?", userId);
         jdbc.update("delete from platform_admin where user_id = ?", userId);
         jdbc.update("delete from connect_notification where recipient_user_id = ?", userId);
+        // what the person wrote or sent to businesses (kept for the business team) goes with their account
+        jdbc.update("delete from connect_chat_photo where conversation_id in (select id from connect_conversation where customer_user_id = ?)", userId);
+        jdbc.update("delete from connect_conversation_message where conversation_id in (select id from connect_conversation where customer_user_id = ?)", userId);
         jdbc.update("update service_request set applicant_id = null where applicant_id = ?", userId);
         jdbc.update("update org_invitation set status = 'REVOKED' where status = 'PENDING' and phone_hash = (select phone_hash from app_user where id = ?)", userId);
     }

@@ -184,6 +184,11 @@ public final class ConnectRepositories {
         long countByOrgId(UUID orgId);
         Optional<CatalogItem> findByOrgIdAndExternalId(UUID orgId, String externalId);
         List<CatalogItem> findBySourceId(UUID sourceId);
+        /** Shop page: published goods per category (empty category = "Other"). */
+        @org.springframework.data.jpa.repository.Query("select i.category, count(i) from CatalogItem i where i.orgId = :org and i.status = :status and i.type in :types group by i.category order by min(i.displayOrder), i.category")
+        List<Object[]> shopCategories(@org.springframework.data.repository.query.Param("org") UUID org,
+                                      @org.springframework.data.repository.query.Param("status") com.exiwave.connect.domain.ConnectEnums.CatalogStatus status,
+                                      @org.springframework.data.repository.query.Param("types") Collection<com.exiwave.connect.domain.ConnectEnums.CatalogItemType> types);
     }
 
     public interface CatalogSources extends JpaRepository<CatalogSource, UUID> {
@@ -215,6 +220,14 @@ public final class ConnectRepositories {
     public interface ConversationMessages extends JpaRepository<ConversationMessage, UUID> {
         List<ConversationMessage> findTop200ByConversationIdOrderByCreatedAtDesc(UUID conversationId);
         @Modifying @Query(value = "delete from connect_conversation_message m using connect_conversation c where c.id = m.conversation_id "
+                + "and c.status not in ('ACTIVE','HANDOFF') and c.ended_at < :before", nativeQuery = true)
+        int purgeClosedBefore(@Param("before") Instant before);
+    }
+
+    public interface ChatPhotos extends JpaRepository<ChatPhoto, UUID> {
+        Optional<ChatPhoto> findByIdAndConversationId(UUID id, UUID conversationId);
+        long countByConversationId(UUID conversationId);
+        @Modifying @Query(value = "delete from connect_chat_photo p using connect_conversation c where c.id = p.conversation_id "
                 + "and c.status not in ('ACTIVE','HANDOFF') and c.ended_at < :before", nativeQuery = true)
         int purgeClosedBefore(@Param("before") Instant before);
     }
