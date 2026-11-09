@@ -93,6 +93,8 @@ public class CallService implements AccountDataEraser {
             // normal phone call) without the person's login. It can only end THIS ringing call as BUSY.
             Map<String, String> pushData = new LinkedHashMap<>(data);
             pushData.put("busyToken", busyToken(call.getId(), req.calleeId()));
+            // ringToken: lets the phone say "it's ringing" from the push (app closed). Can't end the call.
+            pushData.put("ringToken", ringToken(props.security().hashPepper(), call.getId(), req.calleeId()));
             events.publishEvent(new DomainEvents.PushRequested(req.calleeId(), null, "call.incoming", "call:" + call.getId() + ":incoming",
                     pushData, true, false));
         }
@@ -253,6 +255,41 @@ public class CallService implements AccountDataEraser {
         finish(call, "BUSY", call.getCalleeId());
         return true;
     }
+
+    static String ringToken(String pepper, UUID callId, UUID calleeId) {
+        return com.exiwave.common.crypto.Hashing.hmacSha256Hex(pepper, "call-ring:" + callId + ":" + calleeId);
+    }
+    static boolean ringTokenMatches(String pepper, UUID callId, UUID calleeId, String token) {
+        if (token == null || token.isBlank()) return false;
+        byte[] t = token.getBytes(StandardCharsets.UTF_8);
+        return java.security.MessageDigest.isEqual(ringToken(pepper, callId, calleeId).getBytes(StandardCharsets.UTF_8), t)
+                || busyTokenMatches(pepper, callId, calleeId, token); // the busy token proves the same thing
+    }
+
+    /**
+     * The callee's phone rang from the push while ExiWave was closed: the caller's screen switches from
+     * "Calling" to "Ringing". No login; the signed token from the push is the proof. Never ends a call.
+     */
+    @Transactional
+    public boolean ringingFromPush(UUID callId, String token) {
+        rateLimiter.check("call:ringing:" + callId, 10, Duration.ofMinutes(5));
+        if (token == null || token.isBlank()) return false;
+        Optional<CallSession> found = calls.findById(callId);
+        if (found.isEmpty()) return false;
+        CallSession call = found.get();
+        if (call.getState() != CallState.RINGING) return false;
+        if (!ringTokenMatches(props.security().hashPepper(), call.getId(), call.getCalleeId(), token)) return false;
+        if (call.markAlerted(clock.instant())) {
+            calls.save(call);
+            metrics.timer("exiwave.calls.alert_time").record(Duration.between(call.getCreatedAt(), call.getAlertedAt()));
+            events.publishEvent(new DomainEvents.RealtimeFrame(call.getCallerId(), call.getCallerDeviceId(), "call.ringing",
+                    Map.of("callId", callId.toString())));
+        }
+        return true;
+    }
+
+    /** Tests only. */
+    public static String ringTokenForTest(String pepper, UUID callId, UUID calleeId) { return ringToken(pepper, callId, calleeId); }
 
     @Transactional
     public CallView end(AuthenticatedUser me, UUID callId) {

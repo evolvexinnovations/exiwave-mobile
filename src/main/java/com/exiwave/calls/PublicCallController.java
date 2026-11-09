@@ -25,6 +25,12 @@ public class PublicCallController {
 
     public record BusyRequest(@NotBlank @Size(max = 128) String token) {}
 
+    @PostMapping("/{callId}/ringing")
+    @Operation(summary = "Callee's phone is ringing (from the push, app closed): the caller sees Ringing (token from the push)")
+    public ApiResponse<Map<String, Boolean>> ringing(@PathVariable UUID callId, @Valid @RequestBody BusyRequest req) {
+        return ApiResponse.ok(Map.of("alerted", calls.ringingFromPush(callId, req.token())));
+    }
+
     @PostMapping("/{callId}/busy")
     @Operation(summary = "Callee is on a normal phone call: end this ringing call as BUSY (token from the push)")
     public ApiResponse<Map<String, Boolean>> busy(@PathVariable UUID callId, @Valid @RequestBody BusyRequest req) {

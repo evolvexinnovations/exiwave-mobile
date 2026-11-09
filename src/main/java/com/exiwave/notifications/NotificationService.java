@@ -52,10 +52,13 @@ public class NotificationService implements AccountDataEraser {
     private final ExiWaveProperties props;
     private final Clock clock;
     private final MeterRegistry metrics;
+    private final com.exiwave.messaging.chatsettings.ChatSettingsRepositories.Settings chatSettings;
 
     public NotificationService(NotificationRepositories.Outbox outbox, NotificationRepositories.Preferences preferences,
                                DeviceRepository devices, UserRepository users, PresenceService presence, PushProvider provider,
-                               ObjectMapper mapper, ExiWaveProperties props, Clock clock, MeterRegistry metrics) {
+                               ObjectMapper mapper, ExiWaveProperties props, Clock clock, MeterRegistry metrics,
+                               com.exiwave.messaging.chatsettings.ChatSettingsRepositories.Settings chatSettings) {
+        this.chatSettings = chatSettings;
         this.outbox = outbox;
         this.preferences = preferences;
         this.devices = devices;
@@ -89,6 +92,10 @@ public class NotificationService implements AccountDataEraser {
                 : devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(e.userId());
         boolean isCall = e.type().startsWith("call.");
         Instant now = clock.instant();
+        if (mutedChat(e, now)) {
+            metrics.counter("exiwave.push.skipped", "reason", "muted").increment();
+            return;
+        }
         for (Device d : targets) {
             if (!d.hasUsablePushToken()) continue;
             // A device with an open socket already received the realtime frame; calls still get a push
@@ -108,6 +115,31 @@ public class NotificationService implements AccountDataEraser {
                 metrics.counter("exiwave.push.skipped", "reason", "duplicate").increment();
             }
         }
+    }
+
+    /**
+     * The person muted this chat (8 hours / 1 week / always) in the app: no message push for it. With the app
+     * closed Android shows our push without asking the app, so the mute has to be applied here.
+     */
+    boolean mutedChat(DomainEvents.PushRequested e, Instant now) {
+        String key = chatKeyOf(e.type(), e.data());
+        if (key == null) return false;
+        return chatSettings.findById(new com.exiwave.messaging.chatsettings.ChatSetting.Key(e.userId(), key))
+                .map(s -> isMuted(s.getMutedUntil(), now.toEpochMilli())).orElse(false);
+    }
+
+    /** The chat a message push belongs to, in the app's chat-settings key format, or null. */
+    static String chatKeyOf(String type, Map<String, String> data) {
+        if (!"message.new".equals(type) || data == null) return null;
+        String group = data.get("groupId");
+        if ("GROUP".equals(data.get("conversationType")) && group != null && !group.isBlank()) return ("group:" + group).toLowerCase(java.util.Locale.ROOT);
+        String sender = data.get("senderId");
+        return sender == null || sender.isBlank() ? null : ("direct:" + sender).toLowerCase(java.util.Locale.ROOT);
+    }
+
+    /** mutedUntil: epoch ms, -1 = always, null/0 = not muted. */
+    static boolean isMuted(Long mutedUntil, long nowMs) {
+        return mutedUntil != null && (mutedUntil == -1L || mutedUntil > nowMs);
     }
 
     // ------------------------------------------------------------------ dispatch

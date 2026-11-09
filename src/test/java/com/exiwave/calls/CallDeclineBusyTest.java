@@ -30,6 +30,18 @@ class CallDeclineBusyTest {
     }
 
     @Test
+    void ringTokenOnlyMatchesItsOwnCall_andTheBusyTokenAlsoProvesRinging() {
+        java.util.UUID call = java.util.UUID.randomUUID(), callee = java.util.UUID.randomUUID();
+        String ring = CallService.ringToken("pepper", call, callee);
+        assertThat(ring).isNotEqualTo(CallService.busyToken("pepper", call, callee)); // a ring token can't end a call as busy
+        assertThat(CallService.ringTokenMatches("pepper", call, callee, ring)).isTrue();
+        assertThat(CallService.ringTokenMatches("pepper", call, callee, CallService.busyToken("pepper", call, callee))).isTrue();
+        assertThat(CallService.busyTokenMatches("pepper", call, callee, ring)).isFalse();
+        assertThat(CallService.ringTokenMatches("pepper", java.util.UUID.randomUUID(), callee, ring)).isFalse();
+        assertThat(CallService.ringTokenMatches("pepper", call, callee, "")).isFalse();
+    }
+
+    @Test
     void onlyBusyIsAcceptedAsAReason() {
         assertThat(validator.validate(new DeclineRequest("BUSY"))).isEmpty();
         assertThat(validator.validate(new DeclineRequest(null))).isEmpty();
