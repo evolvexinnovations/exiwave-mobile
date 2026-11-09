@@ -141,6 +141,13 @@ public class PricingService {
                 all.stream().filter(p -> p.getCode().equals(EXTRA)).findFirst().map(PricingService::view).orElse(null));
     }
 
+    /** The price editor (super administrators); everyone else reads {@link #pricing()} through /connect/pricing. */
+    @Transactional(readOnly = true)
+    public Pricing adminPricing(AuthenticatedUser me) {
+        access.requireSuperAdmin(me);
+        return pricing();
+    }
+
     /** Super administrators only. Band maximums must keep increasing and the last band stays open-ended. Audited. */
     @Transactional
     public Pricing update(AuthenticatedUser me, String code, UpdatePrice req) {

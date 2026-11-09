@@ -113,8 +113,22 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiError> unexpected(Exception ex, HttpServletRequest req) {
+        if (poolExhausted(ex)) {
+            // Overload, not a bug: every DB connection stayed busy for the whole connection timeout. Answer 503 +
+            // Retry-After so the apps retry in a moment (load test: 1,000 sign-ins at once → 1 % of them).
+            log.warn("db-pool-busy ref={} path={}", ref(req), req.getRequestURI());
+            return ResponseEntity.status(ErrorCode.DEPENDENCY_UNAVAILABLE.status()).header("Retry-After", "2")
+                    .body(ApiError.of(ErrorCode.DEPENDENCY_UNAVAILABLE.name(), "ExiWave is very busy right now. Please try again in a moment.", ref(req)));
+        }
         log.error("unhandled ref={} path={}", ref(req), req.getRequestURI(), ex);
         return body(ErrorCode.INTERNAL_ERROR, "Something went wrong. Please try again.", req);
+    }
+
+    /** True when the cause chain is "no free DB connection within the timeout" (HikariCP). */
+    static boolean poolExhausted(Throwable ex) {
+        for (Throwable t = ex; t != null; t = t.getCause() == t ? null : t.getCause())
+            if (t instanceof java.sql.SQLTransientConnectionException) return true;
+        return false;
     }
 
     private static ResponseEntity<ApiError> body(ErrorCode code, String message, HttpServletRequest req) {

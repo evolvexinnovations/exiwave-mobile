@@ -70,6 +70,11 @@ public class NotificationService implements AccountDataEraser {
 
     // ------------------------------------------------------------------ enqueue
 
+    // Runs on the background pool, not on the request thread: during AFTER_COMMIT the request still holds its DB
+    // connection, so a REQUIRES_NEW here needed a second one at the same time. With more concurrent senders than half
+    // the pool (10 in production), every sender waited for a connection and failed after 5 s (load test: 30 senders →
+    // 65 % HTTP 500). On the pool thread this takes exactly one connection.
+    @org.springframework.scheduling.annotation.Async("backgroundExecutor")
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void onPushRequested(DomainEvents.PushRequested e) {

@@ -82,10 +82,12 @@ public class WorkflowGenerator {
     private final MeterRegistry metrics;
     private final ObjectMapper json;
     private final ConnectRepositories.Members members;
+    private final com.exiwave.connect.catalog.CatalogService catalog;
 
     public WorkflowGenerator(AssistantAnswerer exi, WorkflowService workflows, ConnectRepositories.BusinessAccounts businesses, IndustryCatalogService industries,
                              ConnectAccess access, RateLimiter rateLimiter, AuditService audit, MeterRegistry metrics, ObjectMapper json,
-                             ConnectRepositories.Members members) {
+                             ConnectRepositories.Members members, com.exiwave.connect.catalog.CatalogService catalog) {
+        this.catalog = catalog;
         this.members = members;
         this.exi = exi; this.workflows = workflows; this.businesses = businesses; this.industries = industries; this.access = access;
         this.rateLimiter = rateLimiter; this.audit = audit; this.metrics = metrics; this.json = json;
@@ -134,6 +136,19 @@ public class WorkflowGenerator {
         return finish(me, ctx, biz, bp, "GUIDED", industryLabel(ctx.org()), null);
     }
 
+    private static final java.util.regex.Pattern CATALOG_NOTE = java.util.regex.Pattern.compile("^Add published items(?: in the category \"(.*)\")? to your Product Catalog for .*");
+
+    /** "Add published items…" is only shown while the catalog really has nothing published there. */
+    private List<String> withoutSatisfied(UUID orgId, List<String> notes) {
+        List<String> out = new ArrayList<>();
+        for (String n : notes) {
+            var m = CATALOG_NOTE.matcher(n);
+            if (m.matches() && !catalog.published(orgId, m.group(1), "ANY", 1).isEmpty()) continue;
+            out.add(n);
+        }
+        return out;
+    }
+
     /** Guided setup for the other kinds of workflow. Nothing is saved — same as {@link #compose}. */
     @Transactional(readOnly = true)
     public GenerateResult recipe(AuthenticatedUser me, UUID orgId, RecipeRequest req) {
@@ -160,7 +175,7 @@ public class WorkflowGenerator {
             compiled = BlueprintCompiler.compileReminder(req.time(), req.days(), people, req.title(), req.message(), req.createTask());
             defaultName = req.title() == null || req.title().isBlank() ? "Daily reminder" : req.title().trim();
         }
-        List<String> setUp = new ArrayList<>(compiled.notes());
+        List<String> setUp = new ArrayList<>(withoutSatisfied(ctx.orgId(), compiled.notes()));
         if (req.kind() == RecipeKind.KEYWORD_REPLY && biz == null)
             setUp.add(0, "Create a business account (Business page) and pick it on the first step — that is where customers message you.");
         WorkflowValidator.Result v = workflows.validate(ctx.orgId(), compiled.definition());
@@ -174,7 +189,7 @@ public class WorkflowGenerator {
 
     private GenerateResult finish(AuthenticatedUser me, OrgContext ctx, BusinessAccount biz, Blueprint bp, String source, String industry, String firstNote) {
         BlueprintCompiler.Compiled compiled = BlueprintCompiler.compile(bp, biz == null ? null : biz.getId());
-        List<String> setUp = new ArrayList<>(compiled.notes());
+        List<String> setUp = new ArrayList<>(withoutSatisfied(ctx.orgId(), compiled.notes()));
         if (biz == null) setUp.add(0, "Create a business account (Business page) and pick it on the \"Customer says Hi\" step — that is where customers message you.");
         if (firstNote != null) setUp.add(0, firstNote);
         WorkflowValidator.Result v = workflows.validate(ctx.orgId(), compiled.definition());

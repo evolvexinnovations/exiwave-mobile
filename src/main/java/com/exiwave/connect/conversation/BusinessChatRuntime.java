@@ -115,6 +115,8 @@ public class BusinessChatRuntime {
 
     private final HandoffAlerts handoffAlerts;
     private final OwnerChats ownerChats;
+    @org.springframework.beans.factory.annotation.Autowired @org.springframework.context.annotation.Lazy
+    private com.exiwave.connect.messaging.BusinessMessaging businessMessaging;
     private final ConnectRepositories.ChatPhotos chatPhotos;
 
     public BusinessChatRuntime(ConnectRepositories.BusinessAccounts businesses, ConnectRepositories.Organizations orgs, ConnectRepositories.Workflows workflows,
@@ -282,7 +284,17 @@ public class BusinessChatRuntime {
                 ? ownerChats.photo(agent, customer, body, trust.canAnswer(b), now) : null;
         boolean endAnswer = in != null && in.choice() != null && (OwnerChats.END_YES.equals(in.choice()) || OwnerChats.END_NO.equals(in.choice()))
                 && in.token() != null && in.token().startsWith(OwnerChats.END_TOKEN_PREFIX);
-        if (endAnswer && OwnerChats.END_NO.equals(in.choice())) {
+        String updates = in == null ? null : com.exiwave.connect.messaging.BusinessMessaging.command(in.text());
+        boolean apiButton = in != null && in.choice() != null && in.token() != null && in.token().startsWith(com.exiwave.connect.messaging.BusinessMessaging.TOKEN_PREFIX);
+        if (updates != null) {
+            // "ALLOW UPDATES" / "STOP UPDATES": the customer decides whether the business's own software may message them
+            out.add(ConversationEngine.textBody(businessMessaging.optIn(b, customer, "ALLOW".equals(updates))));
+        } else if (apiButton) {
+            // a tap on buttons the business's software sent: goes to its webhook; the customer gets a short receipt
+            businessMessaging.event(b.getOrgId(), "button.pressed", b, customer,
+                    Map.of("button", in.choice(), "messageId", in.token().substring(com.exiwave.connect.messaging.BusinessMessaging.TOKEN_PREFIX.length())));
+            out.add(ConversationEngine.textBody("Thanks — " + b.getDisplayName() + " got your answer."));
+        } else if (endAnswer && OwnerChats.END_NO.equals(in.choice())) {
             out.addAll(ownerChats.customerContinues(b, customer, now));
         } else if (endAnswer || (in != null && OwnerChats.isEndCommand(in.text()))) {
             // the customer ends the chat — always allowed, always polite
@@ -308,6 +320,8 @@ public class BusinessChatRuntime {
             }
             else out.addAll(route(agent, org, customer, in, now));
         }
+        if (in != null && in.text() != null && updates == null && !apiButton)
+            businessMessaging.event(b.getOrgId(), "message.received", b, customer, Map.of("text", in.text()));
         messenger.send(agent, customer, out);
     }
 

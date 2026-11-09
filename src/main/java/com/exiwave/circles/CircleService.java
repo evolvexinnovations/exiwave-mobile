@@ -139,8 +139,12 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
 
     @Transactional(readOnly = true)
     public List<MemberView> listMembers(AuthenticatedUser me, UUID circleId) {
-        requireActive(circleId, me.userId());
+        CircleMember viewer = requireActive(circleId, me.userId());
         List<CircleMember> ms = members.findByCircleIdAndState(circleId, "ACTIVE");
+        // Owner + moderators manage membership, so they see everyone. An ordinary member sees only the people who run
+        // the community and themselves — never the full list of other members (their names and who belongs).
+        if (!viewer.canModerate())
+            ms = ms.stream().filter(m -> m.getRole() != CircleMember.Role.MEMBER || m.getUserId().equals(me.userId())).toList();
         Map<UUID, UserDtos.PublicProfile> profiles = users.publicProfiles(ms.stream().map(CircleMember::getUserId).toList());
         return ms.stream().map(m -> new MemberView(m.getUserId(), profiles.containsKey(m.getUserId()) ? profiles.get(m.getUserId()).displayName() : "",
                 m.getRole(), m.getState(), m.getJoinedAt())).toList();

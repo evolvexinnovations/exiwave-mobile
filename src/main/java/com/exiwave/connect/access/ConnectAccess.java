@@ -47,13 +47,13 @@ public class ConnectAccess {
         this.audit = audit;
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, noRollbackFor = com.exiwave.common.error.ApiException.class)   // a refusal must not doom the caller's transaction
     public Optional<PlatformRole> platformRole(UUID userId) {
         return admins.findById(userId).map(PlatformAdmin::getRole);
     }
 
     /** Resolves the caller's effective permissions in {@code orgId} and requires {@code needed}. */
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, noRollbackFor = com.exiwave.common.error.ApiException.class)   // a refusal must not doom the caller's transaction
     public OrgContext require(AuthenticatedUser me, UUID orgId, Permission needed) {
         Organization org = orgs.findById(orgId).orElse(null);
         PlatformRole platform = platformRole(me.userId()).orElse(null);
@@ -78,7 +78,7 @@ public class ConnectAccess {
     }
 
     /** Admin Console gate: any platform role. */
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, noRollbackFor = com.exiwave.common.error.ApiException.class)   // a refusal must not doom the caller's transaction
     public PlatformRole requirePlatform(AuthenticatedUser me) {
         return platformRole(me.userId()).orElseGet(() -> {
             audit.record(me.userId(), me.deviceId(), "ADMIN_ACCESS_DENIED", "platform", "console", "DENIED", "no platform role");
@@ -87,7 +87,7 @@ public class ConnectAccess {
     }
 
     /** Destructive / privilege-changing platform operations. */
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, noRollbackFor = com.exiwave.common.error.ApiException.class)   // a refusal must not doom the caller's transaction
     public void requireSuperAdmin(AuthenticatedUser me) {
         if (platformRole(me.userId()).orElse(null) != PlatformRole.SUPER_ADMIN) {
             audit.record(me.userId(), me.deviceId(), "ADMIN_ACCESS_DENIED", "platform", "super-admin", "DENIED", "not super admin");

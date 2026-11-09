@@ -140,8 +140,10 @@ public class GroupVoiceChatService implements AccountDataEraser {
     }
 
     /** Someone left / was removed from the group, or the group was deleted: they are out of its voice chat too. */
-    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    // Joins the group change's transaction (not AFTER_COMMIT + REQUIRES_NEW): a nested transaction needed a second DB
+    // connection per request and starved the pool under load. See GroupEventRelay.
+    @org.springframework.context.event.EventListener
+    @Transactional
     public void onGroupEvent(DomainEvents.GroupEvent e) {
         if ("group.deleted".equals(e.type())) {
             chats.lockActive(e.groupId()).ifPresent(c -> end(c, clock.instant(), "group_deleted"));

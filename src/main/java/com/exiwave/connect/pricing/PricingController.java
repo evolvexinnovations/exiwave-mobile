@@ -20,7 +20,7 @@ public class PricingController {
     public ApiResponse<PricingService.Pricing> pricing() { return ApiResponse.ok(pricing.pricing()); }
 
     @GetMapping("/api/v1/admin/pricing")
-    public ApiResponse<PricingService.Pricing> adminPricing() { return ApiResponse.ok(pricing.pricing()); }
+    public ApiResponse<PricingService.Pricing> adminPricing(@AuthenticationPrincipal AuthenticatedUser me) { return ApiResponse.ok(pricing.adminPricing(me)); }
 
     @PutMapping("/api/v1/admin/pricing/{code}")
     @Operation(summary = "Super administrators: change a price or a band's maximum (audited)")

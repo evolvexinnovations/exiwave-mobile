@@ -50,4 +50,23 @@ class ScheduleRuleTest {
         assertThatThrownBy(() -> ScheduleRule.fromConfig(Map.of("time", "09:00", "days", List.of("someday")))).hasMessageContaining("MON");
         assertThatThrownBy(() -> ScheduleRule.fromConfig(Map.of("time", "09:00", "timeZone", "Mars/Base"))).hasMessageContaining("time zone");
     }
+
+    @Test
+    void edgeInputs_noConfig_blankZone_looseDayLists_andOtherZoneWording() {
+        assertThat(ScheduleRule.fromConfig(null)).isEmpty();
+        assertThat(ScheduleRule.fromConfig(Map.of("time", "  "))).isEmpty();
+        Map<String, Object> blankZone = new HashMap<>(Map.of("time", "09:00", "timeZone", " "));
+        assertThat(ScheduleRule.fromConfig(blankZone).orElseThrow().zone()).isEqualTo(ScheduleRule.INDIA);
+        // a text list with leading spaces / doubled commas, and a blank text = every day
+        assertThat(ScheduleRule.fromConfig(Map.of("time", "09:00", "days", " mon,, wednesday ")).orElseThrow().days())
+                .containsExactly(DayOfWeek.MONDAY, DayOfWeek.WEDNESDAY);
+        assertThat(ScheduleRule.fromConfig(Map.of("time", "09:00", "days", "   ")).orElseThrow().days()).hasSize(7);
+        ScheduleRule dubai = ScheduleRule.fromConfig(Map.of("time", "18:30", "days", List.of("FRI"), "timeZone", "Asia/Dubai")).orElseThrow();
+        assertThat(dubai.describe()).isEqualTo("Fri at 6:30 pm (Asia/Dubai)");
+        assertThat(ScheduleRule.fromConfig(Map.of("time", "07:05")).orElseThrow().describe()).isEqualTo("Every day at 7:05 am (India time)");
+        // exactly at the run time → the next one, a week later for a weekly rule
+        Instant fri = LocalDateTime.parse("2026-11-13T18:30").atZone(ZoneId.of("Asia/Dubai")).toInstant();
+        assertThat(dubai.next(fri)).isEqualTo(fri.plus(Duration.ofDays(7)));
+        assertThat(dubai.next(fri.minusSeconds(1))).isEqualTo(fri);
+    }
 }

@@ -122,4 +122,21 @@ class WorkflowRecipesIT extends AbstractIT {
         assertThat(v.get("validation").get("valid").asBoolean()).isFalse();
         assertThat(v.get("validation").toString()).contains("choose a time");
     }
+
+    @Test
+    void validateRuleThatChecksNothing_isExplained_andCatalogNoteOnlyWhenEmpty() throws Exception {
+        Session owner = signUp();
+        String o = "/api/v1/connect/orgs/" + setUp(owner, true);
+        JsonNode v = ok(postJson(o + "/workflows", owner, Map.of("name", "Rules", "definition", Map.of("nodes", List.of(
+                Map.of("id", "t", "type", "TRIGGER_API", "label", "API", "position", Map.of("x", 0, "y", 0), "config", Map.of()),
+                Map.of("id", "v", "type", "VALIDATE", "label", "Check", "position", Map.of("x", 0, "y", 100), "config", Map.of("rules", List.of(Map.of("field", "input.orderId")))),
+                Map.of("id", "k", "type", "CREATE_REVIEW_TASK", "label", "Task", "position", Map.of("x", 0, "y", 200), "config", Map.of("title", "x"))),
+                "edges", List.of(Map.of("id", "e1", "source", "t", "target", "v", "sourceHandle", "out"), Map.of("id", "e2", "source", "v", "target", "k", "sourceHandle", "valid"))))));
+        assertThat(v.get("validation").toString()).contains("doesn't check anything");
+
+        Map<String, Object> req = Map.of("kind", "KEYWORD_REPLY", "keywords", List.of("show"), "action", Map.of("label", "Our products", "action", "PRODUCTS"));
+        assertThat(ok(postJson(o + "/workflows/recipe", owner, req)).get("toSetUp").toString()).contains("Add published items");
+        ok(postJson(o + "/catalog/items", owner, Map.of("type", "PRODUCT", "name", "Saree", "priceMinor", 99900, "currency", "INR", "status", "PUBLISHED")));
+        assertThat(ok(postJson(o + "/workflows/recipe", owner, req)).get("toSetUp").toString()).doesNotContain("Add published items");
+    }
 }

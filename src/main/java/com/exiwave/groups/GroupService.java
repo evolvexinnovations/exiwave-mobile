@@ -192,8 +192,12 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
 
     @Transactional(readOnly = true)
     public List<MemberView> listMembers(AuthenticatedUser me, UUID groupId) {
-        requireMember(groupId, me.userId());
+        GroupMember viewer = requireMember(groupId, me.userId());
         List<GroupMember> ms = members.findByGroupId(groupId);
+        // A community's announcement group mirrors the whole community, so the same rule applies: only its admins see
+        // every member. Members can't post there (admins only), so their apps never need the others' device keys.
+        if (active(groupId).isCommunityManaged() && !viewer.isAdmin())
+            ms = ms.stream().filter(m -> m.isAdmin() || m.getUserId().equals(me.userId())).toList();
         Map<UUID, UserDtos.PublicProfile> profiles = users.publicProfiles(ms.stream().map(GroupMember::getUserId).toList());
         return ms.stream().map(m -> new MemberView(m.getUserId(), profiles.containsKey(m.getUserId()) ? profiles.get(m.getUserId()).displayName() : "",
                 m.getRole(), m.getJoinedAt())).toList();
@@ -488,13 +492,20 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
             if (existing.get().getRole() != role) {
                 existing.get().setRole(role);
                 members.save(existing.get());
-                emit(groupId, "group.role-changed", actor, userId);
+                emitToAdmins(groupId, "group.role-changed", actor, userId);
             }
             return;
         }
         if (members.countByGroupId(groupId) >= MAX_MEMBERS || members.findByUserId(userId).size() >= MAX_GROUPS_PER_USER) return;
         members.save(new GroupMember(groupId, userId, role, actor, clock.instant()));
-        emit(groupId, "group.member-joined", actor, userId);
+        emitToAdmins(groupId, "group.member-joined", actor, userId);
+    }
+
+    /** Announcement-group membership changes go to its admins and the person concerned only (members don't see who joins). */
+    private void emitToAdmins(UUID groupId, String type, UUID actor, UUID subject) {
+        List<UUID> told = new ArrayList<>(members.findByGroupId(groupId).stream().filter(GroupMember::isAdmin).map(GroupMember::getUserId).toList());
+        if (subject != null && !told.contains(subject)) told.add(subject);
+        events.publishEvent(new DomainEvents.GroupEvent(groupId, type, actor, subject, told));
     }
 
     /** The community was deleted: its announcement group goes with it. */

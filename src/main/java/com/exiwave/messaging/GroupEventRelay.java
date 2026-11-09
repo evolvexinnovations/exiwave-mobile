@@ -2,7 +2,6 @@ package com.exiwave.messaging;
 
 import com.exiwave.common.events.DomainEvents;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
@@ -20,10 +19,12 @@ public class GroupEventRelay {
         this.messaging = messaging;
     }
 
-    // AFTER_COMMIT runs when the business transaction is already committed; without a NEW transaction the
-    // queued "group-event" envelopes were never committed, so offline devices missed membership/settings changes.
-    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    // Runs inside the group change's own transaction (joins it): the "group-event" envelopes commit together with the
+    // change, or not at all. It used to be AFTER_COMMIT + REQUIRES_NEW, which needed a second DB connection while the
+    // request still held its first; with more simultaneous group changes than half the pool, every request waited for
+    // a connection and failed (load test: 40 owners creating groups at once → 75 % HTTP 500, p95 30 s).
+    @org.springframework.context.event.EventListener
+    @Transactional
     public void on(DomainEvents.GroupEvent e) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("groupId", e.groupId().toString());

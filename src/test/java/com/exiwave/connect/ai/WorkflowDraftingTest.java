@@ -60,7 +60,7 @@ class WorkflowDraftingTest {
 
     @Test
     void exiJsonIsParsedLenientlyAndSecretsAreNeverAsked() {
-        WorkflowGenerator g = new WorkflowGenerator(null, null, null, null, null, null, null, null, new ObjectMapper(), null);
+        WorkflowGenerator g = new WorkflowGenerator(null, null, null, null, null, null, null, null, new ObjectMapper(), null, null);
         String reply = "Here you go:\n```json\n{\"name\":\"Bank help\",\"welcome\":\"Namaste {{customer.name}}!\",\"menuTitle\":\"Choose a service\",\"options\":["
                 + "{\"label\":\"Cards\",\"action\":\"SUBMENU\",\"text\":\"Card services\",\"submenu\":[{\"label\":\"Block my card\",\"action\":\"HANDOFF\"},{\"label\":\"Card offers\",\"action\":\"PRODUCTS\",\"category\":\"Cards\"}]},"
                 + "{\"label\":\"Balance\",\"action\":\"lookup\",\"system\":\"core banking\",\"fields\":[{\"variable\":\"accountLast4\",\"question\":\"Last 4 digits of your account?\",\"type\":\"NUMBER\"}]},"

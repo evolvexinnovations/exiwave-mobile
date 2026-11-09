@@ -190,6 +190,13 @@ public final class WorkflowValidator {
         }
         if (t == NodeType.VALIDATE && (!(c.get("rules") instanceof List<?> l) || l.isEmpty()))
             out.add(Issue.error(n.id(), "\"" + label(n) + "\": add at least one rule."));
+        if (t == NodeType.VALIDATE && c.get("rules") instanceof List<?> rules)
+            for (Object r : rules) {
+                // a rule that checks nothing would always pass: say so instead of silently accepting everything
+                if (!(r instanceof Map<?, ?> m) || blank(m.get("field"))) { out.add(Issue.error(n.id(), "\"" + label(n) + "\": every rule needs a field.")); break; }
+                boolean checks = Boolean.TRUE.equals(m.get("required")) || "true".equals(String.valueOf(m.get("required"))) || !blank(m.get("pattern")) || !blank(m.get("maxLength"));
+                if (!checks) { out.add(Issue.error(n.id(), "\"" + label(n) + "\": the rule for " + m.get("field") + " doesn't check anything — tick Required, or add a pattern or a maximum length.")); break; }
+            }
         if (!blank(c.get("businessAccountId")) && t.fields().stream().anyMatch(f -> f.kind().equals("BUSINESS"))) {
             UUID id = uuid(c.get("businessAccountId"));
             if (id == null || !lookups.businessAccountExists(id)) out.add(Issue.error(n.id(), "\"" + label(n) + "\": the selected business account does not exist."));
