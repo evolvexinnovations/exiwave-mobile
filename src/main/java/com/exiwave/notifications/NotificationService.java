@@ -8,6 +8,7 @@ import com.exiwave.identity.Device;
 import com.exiwave.identity.DeviceRepository;
 import com.exiwave.identity.User;
 import com.exiwave.identity.UserRepository;
+import com.exiwave.notifications.push.ExpoPushProvider;
 import com.exiwave.notifications.push.PushProvider;
 import com.exiwave.realtime.PresenceService;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -92,25 +93,28 @@ public class NotificationService implements AccountDataEraser {
                 : devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(e.userId());
         boolean isCall = e.type().startsWith("call.");
         Instant now = clock.instant();
-        if (mutedChat(e, now)) {
-            metrics.counter("exiwave.push.skipped", "reason", "muted").increment();
-            return;
-        }
+        // A muted chat gets no banner, but still a silent wake-up: the phone fetches the message, so the
+        // sender sees "delivered", and the app can still alert for an @mention or a reply to you.
+        boolean muted = mutedChat(e, now);
+        if (muted) metrics.counter("exiwave.push.skipped", "reason", "muted").increment();
+        final DomainEvents.PushRequested p = muted
+                ? new DomainEvents.PushRequested(e.userId(), e.onlyDeviceId(), ExpoPushProvider.SILENT_SYNC_TYPE, e.dedupeKey(), e.data(), e.highPriority(), e.bypassQuietHours())
+                : e;
         for (Device d : targets) {
             if (!d.hasUsablePushToken()) continue;
             // A device with an open socket already received the realtime frame; calls still get a push
             // so the OS can show the call UI even when the socket is dormant in the background.
             // "Customer waiting" has no realtime frame of its own, so it is pushed even to an online device.
-            if (!isCall && !e.type().equals("business.handoff") && !e.type().equals("connect.notify") && presence.isDeviceOnline(d.getId())) {
+            if (!isCall && !p.type().equals("business.handoff") && !p.type().equals("connect.notify") && presence.isDeviceOnline(d.getId())) {
                 metrics.counter("exiwave.push.skipped", "reason", "online").increment();
                 continue;
             }
-            String dedupe = e.dedupeKey() + ":" + d.getId();
+            String dedupe = p.dedupeKey() + ":" + d.getId();
             if (dedupe.length() > 128) dedupe = dedupe.substring(0, 128);
             if (outbox.existsByDedupeKey(dedupe)) continue;
             try {
-                outbox.save(new PushOutbox(e.userId(), d.getId(), e.type(), dedupe, writeData(e.data()), e.highPriority(), now));
-                metrics.counter("exiwave.push.enqueued", "type", e.type()).increment();
+                outbox.save(new PushOutbox(p.userId(), d.getId(), p.type(), dedupe, writeData(p.data()), p.highPriority(), now));
+                metrics.counter("exiwave.push.enqueued", "type", p.type()).increment();
             } catch (DataIntegrityViolationException dup) {
                 metrics.counter("exiwave.push.skipped", "reason", "duplicate").increment();
             }

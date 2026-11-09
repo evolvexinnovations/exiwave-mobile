@@ -35,10 +35,21 @@ public class ExpoPushProvider implements PushProvider {
         this.client = b.build();
     }
 
+    static final int EXPO_MAX_PER_REQUEST = 100;
+    /** Data-only "fetch now" push: no title, body or sound. */
+    public static final String SILENT_SYNC_TYPE = "message.sync";
+
     @Override
     public List<PushResult> send(List<PushMessage> batch) {
         List<Map<String, Object>> body = new ArrayList<>();
+        int[] primaryIndex = new int[batch.size()];
+        int batchIndex = 0;
         for (PushMessage m : batch) {
+            if (SILENT_SYNC_TYPE.equals(m.type())) {            // muted chat: the wake-up alone, no banner
+                primaryIndex[batchIndex++] = body.size();
+                body.add(silentSync(m, false));
+                continue;
+            }
             Map<String, Object> msg = new LinkedHashMap<>();
             msg.put("to", m.token());
             msg.put("title", title(m.type(), m.data()));
@@ -57,19 +68,30 @@ public class ExpoPushProvider implements PushProvider {
             if ("call.cancelled".equals(m.type())) {
                 msg.put("_contentAvailable", true);
             }
+            primaryIndex[batchIndex++] = body.size();
             body.add(msg);
+            Map<String, Object> wake = wakeUp(m);
+            if (wake != null) body.add(wake);
+        }
+        // Expo accepts at most 100 messages per request; the wake-ups can double a batch, so post in chunks.
+        JsonNode[] tickets = new JsonNode[body.size()];
+        boolean[] unreachable = new boolean[body.size()];
+        for (int from = 0; from < body.size(); from += EXPO_MAX_PER_REQUEST) {
+            int to = Math.min(body.size(), from + EXPO_MAX_PER_REQUEST);
+            try {
+                JsonNode res = client.post().contentType(MediaType.APPLICATION_JSON).body(body.subList(from, to)).retrieve().body(JsonNode.class);
+                JsonNode data = res == null ? null : res.get("data");
+                for (int k = from; k < to; k++) tickets[k] = data != null && data.isArray() && k - from < data.size() ? data.get(k - from) : null;
+            } catch (RestClientException e) {
+                log.warn("expo push batch failed: {}", e.getClass().getSimpleName());
+                for (int k = from; k < to; k++) unreachable[k] = true;
+            }
         }
         List<PushResult> results = new ArrayList<>();
-        try {
-            JsonNode res = client.post().contentType(MediaType.APPLICATION_JSON).body(body).retrieve().body(JsonNode.class);
-            JsonNode data = res == null ? null : res.get("data");
-            for (int i = 0; i < batch.size(); i++) {
-                JsonNode ticket = data != null && data.isArray() && i < data.size() ? data.get(i) : null;
-                results.add(toResult(batch.get(i), ticket));
-            }
-        } catch (RestClientException e) {
-            log.warn("expo push batch failed: {}", e.getClass().getSimpleName());
-            for (PushMessage m : batch) results.add(new PushResult(m.outboxId(), Outcome.RETRYABLE_FAILURE, null, "provider_unreachable"));
+        for (int i = 0; i < batch.size(); i++) {
+            int at = primaryIndex[i];
+            results.add(unreachable[at] ? new PushResult(batch.get(i).outboxId(), Outcome.RETRYABLE_FAILURE, null, "provider_unreachable")
+                    : toResult(batch.get(i), tickets[at]));
         }
         return results;
     }
@@ -142,6 +164,34 @@ public class ExpoPushProvider implements PushProvider {
     /** v3: the app gives this channel the ringtone (v2 rang like a message on many phones). */
     static final String CH_CALLS = "calls-v3";
     static final String CH_DEFAULT = "default";
+
+    /**
+     * A silent, data-only companion for a chat-message push. Android only runs the app's background
+     * task for data-only pushes when the app is fully closed (iOS needs content-available), so the
+     * visible "New message" push alone never let the phone fetch the message — the sender kept a
+     * single tick until the app was opened. This wake-up makes the app sync, which acknowledges the
+     * message and turns the sender's tick into "delivered". It carries only ids, never content.
+     */
+    static Map<String, Object> wakeUp(PushMessage m) {
+        return "message.new".equals(m.type()) ? silentSync(m, true) : null;
+    }
+
+    /** `shown`: a visible push for the same message goes out too, so the app must not raise its own banner. */
+    static Map<String, Object> silentSync(PushMessage m, boolean shown) {
+        Map<String, Object> wake = new LinkedHashMap<>();
+        wake.put("to", m.token());
+        wake.put("priority", "high");
+        wake.put("_contentAvailable", true);
+        Map<String, String> data = new LinkedHashMap<>();
+        for (String k : new String[]{"envelopeId", "conversationType", "groupId", "senderId"}) {
+            String v = m.data().get(k);
+            if (v != null) data.put(k, v);
+        }
+        data.put("shown", shown ? "1" : "0");
+        data.put("type", SILENT_SYNC_TYPE);
+        wake.put("data", data);
+        return wake;
+    }
 
     static String channel(String type, Map<String, String> data) {
         if (type.startsWith("call.")) return CH_CALLS;
