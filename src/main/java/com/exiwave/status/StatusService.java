@@ -11,6 +11,8 @@ import com.exiwave.common.security.AuthenticatedUser;
 import com.exiwave.contacts.ContactRepository;
 import com.exiwave.contacts.RelationshipQuery;
 import com.exiwave.identity.DeviceRepository;
+import com.exiwave.identity.User;
+import com.exiwave.identity.UserRepository;
 import com.exiwave.transfer.TransferService;
 import jakarta.validation.constraints.*;
 import org.springframework.context.ApplicationEventPublisher;
@@ -28,6 +30,9 @@ import java.util.*;
  * contacts minus a list (CONTACTS_EXCEPT); blocked users in either direction are never an audience.
  * Content is opaque ciphertext (the client encrypts for the audience with its own protocol) and is
  * deleted at expiry. The server stores who viewed a status for the author only.
+ * <p>
+ * Likes: a viewer may like a status (not their own). The author sees the like count and, per viewer,
+ * whether they liked it; a new like notifies the author (push "status.like" + realtime frame).
  * <p>
  * Media: a photo/video status references one relay transfer (created with purpose "status", bytes
  * client-encrypted; the key travels inside the status ciphertext). On create the transfer is pinned to
@@ -49,11 +54,15 @@ public class StatusService implements AccountDataEraser {
     private final Clock clock;
     private final StatusVisibility visibility;
     private final TransferService transfers;
+    private final StatusRepositories.Likes likes;
+    private final UserRepository users;
 
     public StatusService(StatusRepositories.Posts posts, StatusRepositories.Audiences audiences, StatusRepositories.Views views,
                          ContactRepository contacts, RelationshipQuery relationships, DeviceRepository devices, RateLimiter rateLimiter,
                          AuditService audit, ApplicationEventPublisher events, ExiWaveProperties props, Clock clock,
-                         StatusVisibility visibility, TransferService transfers) {
+                         StatusVisibility visibility, TransferService transfers, StatusRepositories.Likes likes, UserRepository users) {
+        this.likes = likes;
+        this.users = users;
         this.visibility = visibility;
         this.transfers = transfers;
         this.posts = posts;
@@ -77,9 +86,19 @@ public class StatusService implements AccountDataEraser {
             this(contentType, ciphertext, audience, audienceUserIds, ttlSeconds, null);
         }
     }
-    public record StatusItem(UUID id, UUID authorId, String contentType, String ciphertext, Instant createdAt, Instant expiresAt, boolean viewed, UUID mediaTransferId) {}
-    /** The author's view: includes the ciphertext so the author's own devices can render their status (it is their own content). */
-    public record OwnStatus(UUID id, String contentType, String ciphertext, String audience, Instant createdAt, Instant expiresAt, int viewCount, List<UUID> viewers, UUID mediaTransferId) {}
+    /** {@code liked}: whether the caller liked it (added last, so older apps ignore it). */
+    public record StatusItem(UUID id, UUID authorId, String contentType, String ciphertext, Instant createdAt, Instant expiresAt, boolean viewed, UUID mediaTransferId,
+                             boolean liked) {}
+    /**
+     * The author's view: includes the ciphertext so the author's own devices can render their status (it is their own content).
+     * {@code viewers} (ids only) stays for older apps; {@code views} carries when each person viewed it and whether they liked it.
+     */
+    public record OwnStatus(UUID id, String contentType, String ciphertext, String audience, Instant createdAt, Instant expiresAt, int viewCount, List<UUID> viewers, UUID mediaTransferId,
+                            int likeCount, List<ViewEntry> views) {}
+    public record ViewEntry(UUID userId, Instant viewedAt, boolean liked) {}
+    public record LikeResult(boolean liked, long likeCount) {}
+
+    static final String LIKE_TYPE = "status.like";
 
     @Transactional
     public OwnStatus create(AuthenticatedUser me, CreateStatus req) {
@@ -139,25 +158,89 @@ public class StatusService implements AccountDataEraser {
         List<UUID> myContacts = contacts.findByOwnerIdOrderByCreatedAtDesc(me.userId(), PageRequest.of(0, 5000)).getContent()
                 .stream().map(c -> c.getContactUserId()).toList();
         if (myContacts.isEmpty()) return List.of();
-        List<StatusItem> out = new ArrayList<>();
+        List<StatusPost> shown = new ArrayList<>();
         for (StatusPost p : posts.activeByAuthors(myContacts, now, PageRequest.of(0, Math.min(Math.max(limit, 1), 200) * 2))) {
             if (!canView(p, me.userId())) continue;
+            shown.add(p);
+            if (shown.size() >= limit) break;
+        }
+        if (shown.isEmpty()) return List.of();
+        Set<UUID> liked = new HashSet<>(likes.likedAmong(me.userId(), shown.stream().map(StatusPost::getId).toList()));
+        List<StatusItem> out = new ArrayList<>();
+        for (StatusPost p : shown) {
             out.add(new StatusItem(p.getId(), p.getAuthorId(), p.getContentType(), Base64.getEncoder().encodeToString(p.getCiphertext()),
-                    p.getCreatedAt(), p.getExpiresAt(), views.existsById(new StatusView.Key(p.getId(), me.userId())), p.getMediaTransferId()));
-            if (out.size() >= limit) break;
+                    p.getCreatedAt(), p.getExpiresAt(), views.existsById(new StatusView.Key(p.getId(), me.userId())), p.getMediaTransferId(),
+                    liked.contains(p.getId())));
         }
         return out;
     }
 
     @Transactional
     public StatusItem view(AuthenticatedUser me, UUID statusId) {
+        StatusPost p = visibleTo(me, statusId);
+        if (!p.getAuthorId().equals(me.userId())) recordView(p.getId(), me.userId());
+        return new StatusItem(p.getId(), p.getAuthorId(), p.getContentType(), Base64.getEncoder().encodeToString(p.getCiphertext()),
+                p.getCreatedAt(), p.getExpiresAt(), true, p.getMediaTransferId(), likes.existsById(new StatusLike.Key(p.getId(), me.userId())));
+    }
+
+    /**
+     * Like a status I can see (idempotent). Liking also counts as viewing it. Only a new like notifies the author:
+     * a push (generic text — the app shows who from the ids) and a realtime frame to each of the author's devices.
+     */
+    @Transactional
+    public LikeResult like(AuthenticatedUser me, UUID statusId) {
+        rateLimiter.check("status:like:" + me.userId(), 500, Duration.ofDays(1));
+        StatusPost p = likeable(me, statusId);
+        Instant now = clock.instant();
+        recordView(p.getId(), me.userId());
+        boolean added = likes.insertIfAbsent(p.getId(), me.userId(), now) == 1;
+        if (added) notifyLike(p, me.userId());
+        return new LikeResult(true, likes.countByStatusId(p.getId()));
+    }
+
+    /** Take back a like (idempotent). Nobody is notified. */
+    @Transactional
+    public LikeResult unlike(AuthenticatedUser me, UUID statusId) {
+        rateLimiter.check("status:like:" + me.userId(), 500, Duration.ofDays(1));
+        StatusPost p = likeable(me, statusId);
+        likes.deleteLike(p.getId(), me.userId());
+        return new LikeResult(false, likes.countByStatusId(p.getId()));
+    }
+
+    private StatusPost visibleTo(AuthenticatedUser me, UUID statusId) {
         StatusPost p = posts.findById(statusId).filter(x -> x.isVisible(clock.instant())).orElseThrow(() -> ApiException.notFound("Status"));
         if (!canView(p, me.userId())) throw ApiException.notFound("Status");
-        if (!p.getAuthorId().equals(me.userId()) && !views.existsById(new StatusView.Key(statusId, me.userId()))) {
-            views.save(new StatusView(statusId, me.userId(), clock.instant()));
-        }
-        return new StatusItem(p.getId(), p.getAuthorId(), p.getContentType(), Base64.getEncoder().encodeToString(p.getCiphertext()),
-                p.getCreatedAt(), p.getExpiresAt(), true, p.getMediaTransferId());
+        return p;
+    }
+
+    private StatusPost likeable(AuthenticatedUser me, UUID statusId) {
+        StatusPost p = visibleTo(me, statusId);
+        if (p.getAuthorId().equals(me.userId())) throw ApiException.badRequest("You can't like your own status.");
+        return p;
+    }
+
+    private void recordView(UUID statusId, UUID viewerId) {
+        if (!views.existsById(new StatusView.Key(statusId, viewerId))) views.save(new StatusView(statusId, viewerId, clock.instant()));
+    }
+
+    private void notifyLike(StatusPost p, UUID likerId) {
+        UUID author = p.getAuthorId();
+        Map<String, String> pushData = likePushData(p.getId(), likerId);
+        events.publishEvent(new DomainEvents.PushRequested(author, null, LIKE_TYPE, "slike:" + p.getId() + ":" + likerId, pushData, false, false));
+        // In-app frame over the author's own socket: may carry the liker's profile name (the author can see it anyway).
+        Map<String, String> frame = new LinkedHashMap<>(pushData);
+        frame.put("likerName", users.findById(likerId).map(User::getDisplayName).filter(n -> n != null && !n.isBlank()).orElse(""));
+        devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(author).forEach(d ->
+                events.publishEvent(new DomainEvents.RealtimeFrame(author, d.getId(), LIKE_TYPE, frame)));
+    }
+
+    /**
+     * Push data for a like: ids only. Like every other person-to-person push (calls, messages, invites), it carries no
+     * personal name — the text passes through Expo/FCM/APNs and shows on the lock screen; the app resolves the liker
+     * from {@code likerId} against its own contacts.
+     */
+    static Map<String, String> likePushData(UUID statusId, UUID likerId) {
+        return Map.of("statusId", statusId.toString(), "likerId", likerId.toString());
     }
 
     @Transactional
@@ -180,8 +263,20 @@ public class StatusService implements AccountDataEraser {
 
     private OwnStatus own(StatusPost p) {
         List<StatusView> v = views.findByStatusId(p.getId());
+        List<StatusLike> l = likes.findByStatusId(p.getId());
         return new OwnStatus(p.getId(), p.getContentType(), Base64.getEncoder().encodeToString(p.getCiphertext()), p.getAudience(), p.getCreatedAt(), p.getExpiresAt(), v.size(),
-                v.stream().map(StatusView::getViewerId).toList(), p.getMediaTransferId());
+                v.stream().map(StatusView::getViewerId).toList(), p.getMediaTransferId(), l.size(), viewEntries(v, l));
+    }
+
+    /** Viewers (oldest first) with whether each liked; a like whose view row is missing still shows (as viewed when liked). */
+    static List<ViewEntry> viewEntries(List<StatusView> v, List<StatusLike> l) {
+        Map<UUID, Instant> liked = new HashMap<>();
+        l.forEach(x -> liked.put(x.getUserId(), x.getLikedAt()));
+        Map<UUID, ViewEntry> out = new LinkedHashMap<>();
+        v.stream().sorted(Comparator.comparing(StatusView::getViewedAt))
+                .forEach(x -> out.put(x.getViewerId(), new ViewEntry(x.getViewerId(), x.getViewedAt(), liked.containsKey(x.getViewerId()))));
+        liked.forEach((u, at) -> out.putIfAbsent(u, new ViewEntry(u, at, true)));
+        return List.copyOf(out.values());
     }
 
     @Override
@@ -192,5 +287,6 @@ public class StatusService implements AccountDataEraser {
         List<UUID> ids = posts.idsByAuthor(userId);
         if (!ids.isEmpty()) { transfers.releaseStatusMedia(ids); posts.deleteByIds(ids); }
         views.deleteByViewer(userId);
+        likes.deleteByUser(userId);
     }
 }

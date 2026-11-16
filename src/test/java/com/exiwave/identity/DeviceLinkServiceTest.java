@@ -8,6 +8,8 @@ import com.exiwave.identity.DeviceLinkService.ApproveRequest;
 import com.exiwave.identity.DeviceLinkService.ClaimRequest;
 import com.exiwave.identity.DeviceLinkService.ClaimResult;
 import com.exiwave.identity.dto.AuthDtos.AuthResponse;
+import com.exiwave.identity.dto.AuthDtos.DeviceInfo;
+import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -133,5 +135,43 @@ class DeviceLinkServiceTest {
         l.approve(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "r", "a", clock.instant(), clock.instant());
         when(links.findById(l.getId())).thenReturn(Optional.of(l));
         assertThatThrownBy(() -> service.approve(me, new ApproveRequest(l.getId(), "n", null))).isInstanceOf(ApiException.class);
+    }
+
+    // ---- linked web device names ----
+
+    private static final String CHROME_WIN = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+    @Test
+    void start_storesUserAgent_cutTo512() {
+        var saved = ArgumentCaptor.forClass(DeviceLink.class);
+        service.start("ip-hash", CHROME_WIN);
+        service.start("ip-hash", "x".repeat(600));
+        service.start("ip-hash");
+        verify(links, times(3)).save(saved.capture());
+        assertThat(saved.getAllValues().get(0).getUserAgent()).isEqualTo(CHROME_WIN);
+        assertThat(saved.getAllValues().get(1).getUserAgent()).hasSize(512);
+        assertThat(saved.getAllValues().get(2).getUserAgent()).isNull();
+    }
+
+    @Test
+    void approve_namesTheDeviceAfterTheBrowser_forSessionAndResponse() {
+        var l = new DeviceLink("CODE2345", Hashing.sha256Hex("n"), Hashing.sha256Hex("c"), clock.instant(), clock.instant().plus(Duration.ofMinutes(2)), CHROME_WIN);
+        when(links.findById(l.getId())).thenReturn(Optional.of(l));
+        when(auth.openLinkedSession(any(), any(), any())).thenReturn(fakeSession());
+        var approved = service.approve(me, new ApproveRequest(l.getId(), "n", null));
+        assertThat(approved.deviceName()).isEqualTo("Chrome on Windows");
+        var info = ArgumentCaptor.forClass(DeviceInfo.class);
+        verify(auth).openLinkedSession(eq(me.userId()), info.capture(), any());
+        assertThat(info.getValue().name()).isEqualTo("Chrome on Windows");
+        assertThat(info.getValue().platform()).isEqualTo(com.exiwave.identity.Platform.WEB);
+    }
+
+    @Test
+    void approve_withoutUserAgent_fallsBackToWebBrowser() {
+        var l = link("n", "c", clock.instant().plus(Duration.ofMinutes(2)));
+        when(links.findById(l.getId())).thenReturn(Optional.of(l));
+        when(auth.openLinkedSession(any(), any(), any())).thenReturn(fakeSession());
+        assertThat(service.approve(me, new ApproveRequest(l.getId(), "n", null)).deviceName()).isEqualTo("Web browser");
+        assertThat(DeviceLinkService.webDeviceName("curl/8.4.0")).isEqualTo("Web browser");
     }
 }

@@ -25,7 +25,9 @@ public class DeviceLinkController {
     /** Web client begins a link; shows the returned QR payload and code, keeps claimToken secret. */
     @PostMapping("/start")
     public ApiResponse<DeviceLinkService.StartResult> start(HttpServletRequest http) {
-        return ApiResponse.ok(links.start(AuthController.ipHash(http)));
+        String ua = http.getHeader("User-Agent");
+        if (ua != null && ua.length() > 512) ua = ua.substring(0, 512);
+        return ApiResponse.ok(links.start(AuthController.ipHash(http), ua));
     }
 
     /** Primary device approves a scanned/entered link. */

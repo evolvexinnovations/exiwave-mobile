@@ -43,13 +43,16 @@ public class RealtimeRouter {
     private final RedisMessageListenerContainer container;
     private final ObjectMapper mapper;
     private final MeterRegistry metrics;
+    private final org.springframework.context.ApplicationEventPublisher events;
     /** deviceId -> STOMP session id for sockets on this instance. */
     private final Map<UUID, String> localSessions = new ConcurrentHashMap<>();
     private final Map<String, AuthenticatedUser> sessionUsers = new ConcurrentHashMap<>();
     private final AtomicInteger connections = new AtomicInteger();
 
     public RealtimeRouter(SimpMessagingTemplate template, PresenceService presence, StringRedisTemplate redis,
-                          RedisMessageListenerContainer container, ObjectMapper mapper, MeterRegistry metrics) {
+                          RedisMessageListenerContainer container, ObjectMapper mapper, MeterRegistry metrics,
+                          org.springframework.context.ApplicationEventPublisher events) {
+        this.events = events;
         this.template = template;
         this.presence = presence;
         this.redis = redis;
@@ -140,7 +143,11 @@ public class RealtimeRouter {
             localSessions.remove(u.deviceId(), event.getSessionId());
             connections.set(sessionUsers.size());
             presence.releaseConnection(u.userId());
-            if (!localSessions.containsKey(u.deviceId())) presence.markOffline(u.userId(), u.deviceId());
+            if (!localSessions.containsKey(u.deviceId())) {
+                presence.markOffline(u.userId(), u.deviceId());
+                // Messages that reached this device while its socket was open but the app was frozen still wait for it.
+                events.publishEvent(new DomainEvents.DeviceDisconnected(u.userId(), u.deviceId()));
+            }
         }
     }
 

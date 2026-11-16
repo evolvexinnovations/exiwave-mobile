@@ -117,6 +117,7 @@ public class ExpoPushProvider implements PushProvider {
             case "group.added" -> data.getOrDefault("groupName", "").isBlank() ? "Added to a group" : "Added to " + data.get("groupName");
             case "circle.added" -> "Added to a circle";
             case "status.new" -> "New status";
+            case "status.like" -> "Status liked";
             case "channel.post" -> data.getOrDefault("channelName", "").isBlank() ? "Channel update" : data.get("channelName");
             case "circle.event" -> "Circle update";
             case "circle.verification" -> "Community verification";
@@ -134,7 +135,7 @@ public class ExpoPushProvider implements PushProvider {
         };
     }
 
-    private static String bodyFor(String type) {
+    static String bodyFor(String type) {
         return switch (type) {
             case "message.new" -> "You have a new message.";
             case "call.incoming" -> "Someone is calling you.";
@@ -153,6 +154,7 @@ public class ExpoPushProvider implements PushProvider {
             case "connect.notify" -> "You have a new update.";
             case "channel.post" -> "New update from a channel you follow.";
             case "group.voicechat.started" -> "A voice chat started in your group. Tap to join.";
+            case "status.like" -> "Someone liked your status.";
             default -> "Open ExiWave to see what's new.";
         };
     }
@@ -173,7 +175,32 @@ public class ExpoPushProvider implements PushProvider {
      * message and turns the sender's tick into "delivered". It carries only ids, never content.
      */
     static Map<String, Object> wakeUp(PushMessage m) {
-        return "message.new".equals(m.type()) ? silentSync(m, true) : null;
+        if ("message.new".equals(m.type())) return silentSync(m, true);
+        if ("status.like".equals(m.type())) return likeName(m);
+        return null;
+    }
+
+    /** Data-only companion of a status-like push: the app looks the liker up in its own contacts. */
+    public static final String LIKE_NAME_TYPE = "status.like.name";
+
+    /**
+     * The visible "status.like" push can't carry the liker's name (it passes through Expo/FCM and shows on
+     * the lock screen; the server never knows your contact names anyway). This silent companion wakes the
+     * app, which swaps the generic banner for "Neetha liked your status" using the name saved on the phone.
+     */
+    static Map<String, Object> likeName(PushMessage m) {
+        Map<String, Object> wake = new LinkedHashMap<>();
+        wake.put("to", m.token());
+        wake.put("priority", "high");
+        wake.put("_contentAvailable", true);
+        Map<String, String> data = new LinkedHashMap<>();
+        for (String k : new String[]{"statusId", "likerId"}) {
+            String v = m.data().get(k);
+            if (v != null) data.put(k, v);
+        }
+        data.put("type", LIKE_NAME_TYPE);
+        wake.put("data", data);
+        return wake;
     }
 
     /** `shown`: a visible push for the same message goes out too, so the app must not raise its own banner. */

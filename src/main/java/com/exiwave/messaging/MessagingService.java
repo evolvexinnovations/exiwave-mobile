@@ -46,8 +46,17 @@ public class MessagingService implements AccountDataEraser {
     private static final Logger log = LoggerFactory.getLogger(MessagingService.class);
     public static final String DIRECT = "DIRECT";
     public static final String GROUP = "GROUP";
-    private static final String RECEIPT = "receipt";
+    static final String RECEIPT = "receipt";
     private static final Set<String> SYSTEM_CONTENT_TYPES = Set.of(RECEIPT, "group-event");
+    /**
+     * Client control envelopes (the app's CONTROL_TYPES in messageStore.ts): they change an existing message or chat
+     * setting rather than being a new message, so they must never raise a "New message" banner. They still get the
+     * silent wake-up so a closed app applies them and acknowledges the envelope.
+     */
+    /** The data-only wake-up push type (ExpoPushProvider.SILENT_SYNC_TYPE): sent as shown "0", no title/body/sound. */
+    static final String SILENT_SYNC_PUSH = "message.sync";
+    static final Set<String> CONTROL_CONTENT_TYPES = Set.of("reaction", "edit", "delete", "timer", "vote", "resend", "pin",
+            "liveloc", "rsvp", "event-update", "keep", "chatprivacy");
 
     private final MessagingRepositories.Envelopes envelopes;
     private final MessagingRepositories.Deliveries deliveries;
@@ -203,7 +212,7 @@ public class MessagingService implements AccountDataEraser {
             events.publishEvent(new DomainEvents.RealtimeFrame(d.getUserId(), d.getId(), frameType, inbound(env, del)));
             boolean notify = !d.getUserId().equals(env.getSenderId()) && notifyByUser.getOrDefault(d.getUserId(), false);
             if (notify) {
-                events.publishEvent(new DomainEvents.PushRequested(d.getUserId(), d.getId(), "message.new",
+                events.publishEvent(new DomainEvents.PushRequested(d.getUserId(), d.getId(), pushTypeFor(env.getContentType()),
                         "msg:" + env.getId() + ":" + d.getId(),
                         Map.of("envelopeId", env.getId().toString(), "senderId", env.getSenderId().toString(),
                                 "conversationType", env.getConversationType(), "groupId", env.getGroupId() == null ? "" : env.getGroupId().toString()),
@@ -211,6 +220,12 @@ public class MessagingService implements AccountDataEraser {
             }
         }
         return new int[]{queued, skipped};
+    }
+
+    /** Push type for a chat envelope: the visible "message.new", or only the silent wake-up for a control envelope. */
+    static String pushTypeFor(String contentType) {
+        return contentType != null && CONTROL_CONTENT_TYPES.contains(contentType)
+                ? SILENT_SYNC_PUSH : "message.new";
     }
 
     private SendResult duplicate(MessageEnvelope e) {

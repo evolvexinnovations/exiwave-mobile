@@ -41,4 +41,24 @@ public final class StatusRepositories {
         @Modifying @Query("delete from StatusView v where v.viewerId = :viewerId")
         int deleteByViewer(UUID viewerId);
     }
+
+    public interface Likes extends JpaRepository<StatusLike, StatusLike.Key> {
+        List<StatusLike> findByStatusId(UUID statusId);
+        long countByStatusId(UUID statusId);
+
+        /** Race-free like: 1 = a new like, 0 = already liked (concurrent double taps can't hit the primary key). */
+        @Modifying
+        @Query(nativeQuery = true, value = "INSERT INTO status_like (status_id, user_id, liked_at) VALUES (:statusId, :userId, :likedAt) ON CONFLICT DO NOTHING")
+        int insertIfAbsent(UUID statusId, UUID userId, Instant likedAt);
+
+        @Modifying @Query("delete from StatusLike l where l.statusId = :statusId and l.userId = :userId")
+        int deleteLike(UUID statusId, UUID userId);
+
+        /** Of these statuses, the ones the user liked (one query for a whole feed page). */
+        @Query("select l.statusId from StatusLike l where l.userId = :userId and l.statusId in :statusIds")
+        List<UUID> likedAmong(UUID userId, List<UUID> statusIds);
+
+        @Modifying @Query("delete from StatusLike l where l.userId = :userId")
+        int deleteByUser(UUID userId);
+    }
 }

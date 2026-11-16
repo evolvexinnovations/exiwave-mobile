@@ -25,6 +25,9 @@ public final class DomainEvents {
     /** Membership/settings change in a group; messaging turns it into a queued system envelope for members. */
     public record GroupEvent(UUID groupId, String type, UUID actorId, UUID subjectId, java.util.List<UUID> memberIds) {}
 
+    /** A device's last realtime socket closed on this instance (the app was backgrounded, closed or lost network). */
+    public record DeviceDisconnected(UUID userId, UUID deviceId) {}
+
     /** A push notification should be considered for the user (subject to policy + device tokens). */
     public record PushRequested(UUID userId, UUID onlyDeviceId, String type, String dedupeKey, java.util.Map<String, String> data,
                                 boolean highPriority, boolean bypassQuietHours) {}

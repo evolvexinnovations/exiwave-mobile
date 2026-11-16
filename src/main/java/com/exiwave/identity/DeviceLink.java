@@ -29,6 +29,8 @@ public class DeviceLink {
     @Column(name = "created_at", nullable = false) private Instant createdAt;
     @Column(name = "approved_at") private Instant approvedAt;
     @Column(name = "expires_at", nullable = false) private Instant expiresAt;
+    /** The starting browser's User-Agent (≤ 512), used only to name the linked device. */
+    @Column(name = "user_agent", length = 512) private String userAgent;
 
     protected DeviceLink() {}
 
@@ -39,6 +41,11 @@ public class DeviceLink {
         this.claimTokenHash = claimTokenHash;
         this.createdAt = now;
         this.expiresAt = expiresAt;
+    }
+
+    public DeviceLink(String code, String pairingNonceHash, String claimTokenHash, Instant now, Instant expiresAt, String userAgent) {
+        this(code, pairingNonceHash, claimTokenHash, now, expiresAt);
+        this.userAgent = userAgent == null || userAgent.length() <= 512 ? userAgent : userAgent.substring(0, 512);
     }
 
     public UUID getId() { return id; }
@@ -53,6 +60,7 @@ public class DeviceLink {
     public String getIssuedAccessToken() { return issuedAccessToken; }
     public Instant getAccessExpiresAt() { return accessExpiresAt; }
     public Instant getExpiresAt() { return expiresAt; }
+    public String getUserAgent() { return userAgent; }
 
     public boolean isExpired(Instant now) { return now.isAfter(expiresAt); }
 

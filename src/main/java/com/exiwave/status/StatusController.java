@@ -32,6 +32,13 @@ public class StatusController {
     @GetMapping("/{statusId}")
     public ApiResponse<StatusService.StatusItem> view(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID statusId) { return ApiResponse.ok(status.view(me, statusId)); }
 
+    /** Like a contact's status (idempotent; liking also marks it viewed). Not allowed on your own status. */
+    @PostMapping("/{statusId}/like")
+    public ApiResponse<StatusService.LikeResult> like(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID statusId) { return ApiResponse.ok(status.like(me, statusId)); }
+
+    @DeleteMapping("/{statusId}/like")
+    public ApiResponse<StatusService.LikeResult> unlike(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID statusId) { return ApiResponse.ok(status.unlike(me, statusId)); }
+
     @DeleteMapping("/{statusId}")
     public ApiResponse<Void> delete(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID statusId) { status.delete(me, statusId); return ApiResponse.ok(); }
 }

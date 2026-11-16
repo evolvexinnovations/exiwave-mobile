@@ -50,13 +50,17 @@ public class DeviceLinkService {
     public record ClaimResult(String status, AuthResponse session) {}
 
     @Transactional
-    public StartResult start(String clientIpHash) {
+    public StartResult start(String clientIpHash) { return start(clientIpHash, null); }
+
+    /** {@code userAgent}: the web browser's User-Agent (cut to 512), kept only to name the device on approval. */
+    @Transactional
+    public StartResult start(String clientIpHash, String userAgent) {
         rateLimiter.check("link:start:" + clientIpHash, 30, Duration.ofHours(1));
         Instant now = clock.instant();
         String nonce = Hashing.randomToken(18);
         String claimToken = Hashing.randomToken(24);
         String code = newCode();
-        DeviceLink link = links.save(new DeviceLink(code, Hashing.sha256Hex(nonce), Hashing.sha256Hex(claimToken), now, now.plus(TTL)));
+        DeviceLink link = links.save(new DeviceLink(code, Hashing.sha256Hex(nonce), Hashing.sha256Hex(claimToken), now, now.plus(TTL), userAgent));
         String qrPayload = "exiwave-link:" + link.getId() + ":" + nonce;
         return new StartResult(link.getId(), code, qrPayload, claimToken, link.getExpiresAt());
     }
@@ -78,10 +82,19 @@ public class DeviceLinkService {
             throw ApiException.badRequest("This QR code is not valid.");
         }
 
-        AuthResponse session = auth.openLinkedSession(me.userId(), new DeviceInfo("ExiWave Web", Platform.WEB, null), now);
+        String name = webDeviceName(link.getUserAgent());
+        AuthResponse session = auth.openLinkedSession(me.userId(), new DeviceInfo(name, Platform.WEB, null), now);
         link.approve(session.userId(), session.deviceId(), session.sessionId(), session.refreshToken(), session.token(), session.accessTokenExpiresAt(), now);
         links.save(link);
-        return new ApprovedView("APPROVED", "ExiWave Web", session.deviceId());
+        return new ApprovedView("APPROVED", name, session.deviceId());
+    }
+
+    static final String FALLBACK_WEB_NAME = "Web browser";
+
+    /** "Chrome on Windows" from the starting browser, or "Web browser" when it can't be told. */
+    static String webDeviceName(String userAgent) {
+        String n = DeviceNames.fromUserAgent(userAgent);
+        return n == null || n.isBlank() ? FALLBACK_WEB_NAME : n;
     }
 
     /** Polled by the web client; returns the session exactly once after approval. */

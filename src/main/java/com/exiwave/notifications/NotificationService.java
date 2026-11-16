@@ -91,7 +91,6 @@ public class NotificationService implements AccountDataEraser {
         List<Device> targets = e.onlyDeviceId() != null
                 ? devices.findById(e.onlyDeviceId()).filter(Device::isActive).map(List::of).orElse(List.of())
                 : devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(e.userId());
-        boolean isCall = e.type().startsWith("call.");
         Instant now = clock.instant();
         // A muted chat gets no banner, but still a silent wake-up: the phone fetches the message, so the
         // sender sees "delivered", and the app can still alert for an @mention or a reply to you.
@@ -102,23 +101,44 @@ public class NotificationService implements AccountDataEraser {
                 : e;
         for (Device d : targets) {
             if (!d.hasUsablePushToken()) continue;
-            // A device with an open socket already received the realtime frame; calls still get a push
-            // so the OS can show the call UI even when the socket is dormant in the background.
-            // "Customer waiting" has no realtime frame of its own, so it is pushed even to an online device.
-            if (!isCall && !p.type().equals("business.handoff") && !p.type().equals("connect.notify") && presence.isDeviceOnline(d.getId())) {
+            String type = typeForDevice(p.type(), () -> presence.isDeviceOnline(d.getId()));
+            if (type == null) {
                 metrics.counter("exiwave.push.skipped", "reason", "online").increment();
                 continue;
             }
+            if (!type.equals(p.type())) metrics.counter("exiwave.push.downgraded", "reason", "online").increment();
             String dedupe = p.dedupeKey() + ":" + d.getId();
             if (dedupe.length() > 128) dedupe = dedupe.substring(0, 128);
             if (outbox.existsByDedupeKey(dedupe)) continue;
             try {
-                outbox.save(new PushOutbox(p.userId(), d.getId(), p.type(), dedupe, writeData(p.data()), p.highPriority(), now));
-                metrics.counter("exiwave.push.enqueued", "type", p.type()).increment();
+                outbox.save(new PushOutbox(p.userId(), d.getId(), type, dedupe, writeData(p.data()), p.highPriority(), now));
+                metrics.counter("exiwave.push.enqueued", "type", type).increment();
             } catch (DataIntegrityViolationException dup) {
                 metrics.counter("exiwave.push.skipped", "reason", "duplicate").increment();
             }
         }
+    }
+
+    /** Pushed even to a device with an open socket: "customer waiting" and business notices have no realtime frame of their own. */
+    private static final Set<String> PUSHED_WHILE_ONLINE = Set.of("business.handoff", "connect.notify");
+
+    /**
+     * What to queue for one device, given the (already mute-adjusted) push type; null = nothing.
+     * <ul>
+     *   <li>Calls always push, so the OS can show the call UI even when the socket is dormant in the background.</li>
+     *   <li>An offline device gets the push as requested.</li>
+     *   <li>A device the server thinks is online already received the realtime frame, so it gets no banner. But a phone
+     *       whose app was just backgrounded keeps looking online (socket/presence TTL) while the OS has frozen the app,
+     *       so the frame was never handled: a chat message still gets the silent {@code message.sync} wake-up (data only,
+     *       shown "0"), which makes the app sync, acknowledge and turn the sender's tick into "delivered".</li>
+     *   <li>Anything else is skipped for an online device.</li>
+     * </ul>
+     * {@code online} is only asked when it matters (it is a presence lookup).
+     */
+    static String typeForDevice(String type, java.util.function.BooleanSupplier online) {
+        if (type.startsWith("call.") || PUSHED_WHILE_ONLINE.contains(type)) return type;
+        if (!online.getAsBoolean()) return type;
+        return type.startsWith("message.") ? ExpoPushProvider.SILENT_SYNC_TYPE : null;
     }
 
     /**

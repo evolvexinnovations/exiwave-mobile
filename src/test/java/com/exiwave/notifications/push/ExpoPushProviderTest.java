@@ -38,6 +38,20 @@ class ExpoPushProviderTest {
     }
 
     @Test
+    void statusLikeIsAGenericDefaultChannelPush() {
+        Map<String, String> data = Map.of("statusId", "s1", "likerId", "u1");
+        assertThat(ExpoPushProvider.title("status.like", data)).isEqualTo("Status liked");
+        assertThat(ExpoPushProvider.bodyFor("status.like")).isEqualTo("Someone liked your status.");
+        assertThat(ExpoPushProvider.channel("status.like", data)).isEqualTo("default");
+        assertThat(ExpoPushProvider.sound("status.like", data)).isEqualTo("default");
+        // Silent companion: ids only, so the phone can show "Neetha liked your status" from its own contacts.
+        Map<String, Object> wake = ExpoPushProvider.wakeUp(new PushProvider.PushMessage("o3", "tok", "status.like", data, false));
+        assertThat(wake).containsEntry("to", "tok").containsEntry("_contentAvailable", true).containsEntry("priority", "high");
+        assertThat(wake).doesNotContainKeys("title", "body", "sound", "channelId");
+        assertThat(wake.get("data")).isEqualTo(Map.of("type", "status.like.name", "statusId", "s1", "likerId", "u1"));
+    }
+
+    @Test
     void chatMessagePushGetsASilentWakeUpWithIdsOnly() {
         var m = new PushProvider.PushMessage("o1", "tok", "message.new",
                 Map.of("envelopeId", "e1", "senderId", "s1", "conversationType", "DIRECT", "groupId", ""), true);
