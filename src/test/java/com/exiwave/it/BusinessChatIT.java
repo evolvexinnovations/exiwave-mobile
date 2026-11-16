@@ -249,6 +249,9 @@ class BusinessChatIT extends AbstractIT {
         JsonNode detail = ok(getAs(o + "/conversations/" + convId, admin));
         assertThat(detail.get("canReply").asBoolean()).isTrue();
         assertThat(detail.get("messages").get(0).get("text").asText()).isEqualTo("My parcel 4471 is late");
+        // tapping an old Main menu while a person has the chat: a short explanation instead of silence
+        c.tap(bizUser, "__menu", menuToken);
+        assertThat(c.await(bizId, bizUser, 1).get(0).get("text").asText()).contains("menu is paused").contains("end chat");
 
         ok(postJson(o + "/conversations/" + convId + "/reply", admin, Map.of("text", "Sorry about that — it ships today.")));
         // once the team has replied there is no reminder

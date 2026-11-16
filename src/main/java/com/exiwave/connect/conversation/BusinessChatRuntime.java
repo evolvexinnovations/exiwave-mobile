@@ -79,7 +79,7 @@ public class BusinessChatRuntime {
     public static final int MAX_INBOUND_TEXT = 2000;
     static final int PER_CUSTOMER_PER_MINUTE = 20;
     private static final int DRAIN_BUDGET = 200;
-    private static final Set<String> SYSTEM_TYPES = Set.of("receipt", "group-event");
+    private static final Set<String> SYSTEM_TYPES = Set.of("receipt", "group-event", "read-self");
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private final ConnectRepositories.BusinessAccounts businesses;
@@ -367,7 +367,11 @@ public class BusinessChatRuntime {
                 keep(conv, "IN", null, in.text() != null ? in.text() : "[tapped: " + in.choice() + "]", now);
                 conv.setLastInboundAt(now).setExpiresAt(now.plus(HANDOFF_EXPIRY)).setEndAskedAt(null);   // they wrote again: not done yet
                 conversations.save(conv);
-                return List.of(); // a person is handling it
+                // A person is handling it. A tap on Main menu (or "menu") would otherwise look like it did nothing.
+                boolean wantsMenu = ConversationEngine.MAIN_MENU.equals(in.choice()) || (in.text() != null && TriggerMatcher.isMenuCommand(in.text()));
+                if (wantsMenu) return List.of(ConversationEngine.textBody("You're chatting with the " + b.getDisplayName()
+                        + " team right now, so the menu is paused. They'll reply here. Send \"end chat\" to finish this chat and see the menu again."));
+                return List.of();
             }
         }
 

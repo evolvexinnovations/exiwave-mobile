@@ -48,4 +48,24 @@ class TransferAllDevicesIT extends AbstractIT {
         postJson("/api/v1/transfers/" + id + "/complete", rec).andExpect(status(200));
         assertThat(data(getAs("/api/v1/transfers/" + id, rec).andReturn()).get("state").asText()).isEqualTo("COMPLETED");
     }
+
+    /** Sent from my phone, opened on my own ExiWave Web: the recipient finishing first must not delete it (stickers / GIFs said "not ready"). */
+    @Test
+    void sendersOtherDevicesStillGetIt() throws Exception {
+        Session senderPhone = signUp();
+        Session senderWeb = signIn(senderPhone.phone(), null, "WEB");
+        Session rec = signUp();
+        byte[] bytes = "sticker bytes".getBytes();
+        JsonNode t = data(postJson("/api/v1/transfers", senderPhone, Map.of("recipientUserId", rec.userId(), "fileName", "sticker_1.webp", "contentType", "image/webp", "size", bytes.length)).andExpect(status(200)).andReturn());
+        String id = t.get("id").asText();
+        mvc.perform(auth(put("/api/v1/transfers/" + id + "/content").contentType(MediaType.APPLICATION_OCTET_STREAM).content(bytes), senderPhone)).andExpect(status(200));
+
+        // The recipient (one phone) downloads and completes — before the sender's web has fetched it.
+        mvc.perform(auth(get("/api/v1/transfers/" + id + "/content"), rec)).andExpect(status(200));
+        postJson("/api/v1/transfers/" + id + "/complete", rec).andExpect(status(200));
+        assertThat(data(getAs("/api/v1/transfers/" + id, rec).andReturn()).get("state").asText()).isEqualTo("READY");
+
+        byte[] onSenderWeb = mvc.perform(auth(get("/api/v1/transfers/" + id + "/content"), senderWeb)).andExpect(status(200)).andReturn().getResponse().getContentAsByteArray();
+        assertThat(onSenderWeb).isEqualTo(bytes);
+    }
 }

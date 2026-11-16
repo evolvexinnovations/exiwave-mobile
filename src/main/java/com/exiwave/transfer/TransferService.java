@@ -155,6 +155,9 @@ public class TransferService implements AccountDataEraser {
         if (s.getChecksum() != null && !s.getChecksum().equals(digest)) throw ApiException.badRequest("Checksum mismatch.");
         blobs.put(s.getId(), data);
         s.uploaded(data.length, digest);
+        // The uploading device already has the file; the sender's OTHER devices (e.g. a linked ExiWave Web)
+        // still need it, so the relay copy is kept until they fetched it too (see complete()).
+        if (isDirectChat(s)) deviceDownloads.record(s.getId(), me.deviceId(), clock.instant());
         metrics.counter("exiwave.transfer.uploaded").increment();
         metrics.summary("exiwave.transfer.bytes").record(data.length);
         return view(sessions.save(s));
@@ -173,7 +176,7 @@ public class TransferService implements AccountDataEraser {
         byte[] data = blobs.get(sessionId).orElseThrow(() -> ApiException.invalidState("The content is no longer available."));
         s.downloaded();
         sessions.save(s);
-        if (isDirectRecipient(me, s)) deviceDownloads.record(sessionId, me.deviceId(), clock.instant());
+        if (isDirectParty(me, s)) deviceDownloads.record(sessionId, me.deviceId(), clock.instant());
         metrics.counter("exiwave.transfer.downloaded").increment();
         return new Downloaded(s.getFileName(), s.getContentType(), data);
     }
@@ -194,7 +197,10 @@ public class TransferService implements AccountDataEraser {
         }
         if (isDirectRecipient(me, s)) {
             deviceDownloads.record(sessionId, me.deviceId(), clock.instant());
-            if (!deviceDownloads.allDevicesHave(sessionId, me.userId())) return view(s);
+            // Every device of the recipient AND every other device of the sender (their linked web, a second
+            // phone) must have it first — otherwise the sender's own ExiWave Web shows "not ready" for a sticker,
+            // GIF or photo they sent from the phone.
+            if (!deviceDownloads.allDevicesHave(sessionId, me.userId()) || !deviceDownloads.allDevicesHave(sessionId, s.getSenderId())) return view(s);
         }
         blobs.delete(sessionId);
         if (s.getSenderId().equals(me.userId()) && "CREATED".equals(s.getState())) s.cancel(); else s.complete(clock.instant());
@@ -252,6 +258,16 @@ public class TransferService implements AccountDataEraser {
 
     @Override
     public String domain() { return "transfer"; }
+
+    /** A one-to-one chat attachment (not a group's, not status media). */
+    private static boolean isDirectChat(TransferSession s) {
+        return s.getGroupId() == null && !s.isStatusMedia() && s.getRecipientUserId() != null;
+    }
+
+    /** The recipient, or the sender on another of their devices, of a one-to-one chat attachment. */
+    private static boolean isDirectParty(AuthenticatedUser me, TransferSession s) {
+        return isDirectChat(s) && (me.userId().equals(s.getRecipientUserId()) || me.userId().equals(s.getSenderId()));
+    }
 
     private static boolean isDirectRecipient(AuthenticatedUser me, TransferSession s) {
         return s.getGroupId() == null && !s.isStatusMedia() && me.userId().equals(s.getRecipientUserId()) && !me.userId().equals(s.getSenderId());

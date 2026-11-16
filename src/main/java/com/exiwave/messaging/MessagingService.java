@@ -47,7 +47,9 @@ public class MessagingService implements AccountDataEraser {
     public static final String DIRECT = "DIRECT";
     public static final String GROUP = "GROUP";
     static final String RECEIPT = "receipt";
-    private static final Set<String> SYSTEM_CONTENT_TYPES = Set.of(RECEIPT, "group-event");
+    /** "I read these on another device": sent to the reader's OTHER devices so their unread counts clear too. */
+    static final String READ_SELF = "read-self";
+    private static final Set<String> SYSTEM_CONTENT_TYPES = Set.of(RECEIPT, "group-event", READ_SELF);
     /**
      * Client control envelopes (the app's CONTROL_TYPES in messageStore.ts): they change an existing message or chat
      * setting rather than being a new message, so they must never raise a "New message" banner. They still get the
@@ -196,6 +198,24 @@ public class MessagingService implements AccountDataEraser {
         fanOut(env, targets, Map.of(), now, expiresAt, Map.of(), frameType);
     }
 
+    /** A system envelope for my own devices except the one acting (read sync between linked devices). */
+    void sendToMyOtherDevices(UUID userId, UUID exceptDeviceId, String contentType, Map<String, Object> payload, String frameType) {
+        List<Device> targets = devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(userId).stream()
+                .filter(d -> !d.getId().equals(exceptDeviceId)).toList();
+        if (targets.isEmpty()) return;
+        byte[] body;
+        try {
+            body = mapper.writeValueAsBytes(payload);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+        Instant now = clock.instant();
+        Instant expiresAt = now.plus(props.messaging().queueRetention());
+        MessageEnvelope env = envelopes.save(new MessageEnvelope(userId, userId, "sys:" + UUID.randomUUID(), DIRECT, userId, null,
+                contentType, null, body, envelopes.nextSequence(), now, expiresAt));
+        fanOut(env, targets, Map.of(), now, expiresAt, Map.of(), frameType);
+    }
+
     private int[] fanOut(MessageEnvelope env, List<Device> targets, Map<UUID, byte[]> perDevice, Instant now, Instant expiresAt,
                          Map<UUID, Boolean> notifyByUser, String frameType) {
         int queued = 0, skipped = 0;
@@ -253,6 +273,7 @@ public class MessagingService implements AccountDataEraser {
         Instant now = clock.instant();
         int applied = 0;
         Set<UUID> touched = new HashSet<>();
+        List<Map<String, Object>> readHere = new ArrayList<>();
         for (Ack a : req.acks()) {
             if (a.state() == DeliveryState.EXPIRED || a.state() == DeliveryState.DROPPED || a.state() == DeliveryState.QUEUED) continue;
             Optional<MessageDelivery> od = deliveries.findByEnvelopeIdAndRecipientDeviceId(a.envelopeId(), me.deviceId());
@@ -273,8 +294,13 @@ public class MessagingService implements AccountDataEraser {
                 applied++;
                 touched.add(d.getEnvelopeId());
                 notifySender(d, before, now);
+                if (a.state() == DeliveryState.READ) envelopes.findById(d.getEnvelopeId())
+                        .filter(e -> !SYSTEM_CONTENT_TYPES.contains(e.getContentType()) && !e.getSenderId().equals(me.userId()))
+                        .ifPresent(e -> readHere.add(Map.of("envelopeId", e.getId().toString(), "clientMessageId", e.getClientMessageId())));
             }
         }
+        // Read on this device → tell my other devices (phone ↔ ExiWave Web), so the chat stops showing as unread there.
+        if (!readHere.isEmpty()) sendToMyOtherDevices(me.userId(), me.deviceId(), READ_SELF, Map.of("items", readHere), "message.receipt");
         if (!touched.isEmpty()) {
             List<UUID> done = envelopes.findFullyAcknowledged(touched);
             if (!done.isEmpty()) {

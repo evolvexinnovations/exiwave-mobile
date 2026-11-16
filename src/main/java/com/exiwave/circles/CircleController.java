@@ -18,9 +18,41 @@ import java.util.UUID;
 @Tag(name = "Circles", description = "Real-Life Circles: communities with shared updates, tasks and events")
 public class CircleController {
     private final CircleService circles;
+    private final CommunityGroupService communityGroups;
 
-    public CircleController(CircleService circles) {
+    public CircleController(CircleService circles, CommunityGroupService communityGroups) {
         this.circles = circles;
+        this.communityGroups = communityGroups;
+    }
+
+    // ---- groups inside a community
+    public record LinkGroup(@jakarta.validation.constraints.NotNull UUID groupId) {}
+    public record NewGroup(@jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max = 100) String name) {}
+
+    @GetMapping("/{circleId}/groups")
+    public ApiResponse<List<CommunityGroupService.CommunityGroupView>> groups(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID circleId) {
+        return ApiResponse.ok(communityGroups.list(me, circleId));
+    }
+
+    @PostMapping("/{circleId}/groups")
+    public ApiResponse<CommunityGroupService.CommunityGroupView> linkGroup(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID circleId, @Valid @RequestBody LinkGroup req) {
+        return ApiResponse.ok(communityGroups.link(me, circleId, req.groupId()));
+    }
+
+    @PostMapping("/{circleId}/groups/new")
+    public ApiResponse<CommunityGroupService.CommunityGroupView> newGroup(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID circleId, @Valid @RequestBody NewGroup req) {
+        return ApiResponse.ok(communityGroups.createGroup(me, circleId, req.name()));
+    }
+
+    @DeleteMapping("/{circleId}/groups/{groupId}")
+    public ApiResponse<Void> unlinkGroup(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID circleId, @PathVariable UUID groupId) {
+        communityGroups.unlink(me, circleId, groupId);
+        return ApiResponse.ok();
+    }
+
+    @PostMapping("/{circleId}/groups/{groupId}/join")
+    public ApiResponse<CommunityGroupService.CommunityGroupView> joinGroup(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID circleId, @PathVariable UUID groupId) {
+        return ApiResponse.ok(communityGroups.join(me, circleId, groupId));
     }
 
     @PostMapping

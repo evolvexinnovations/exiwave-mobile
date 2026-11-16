@@ -71,7 +71,7 @@ class BusinessCatalogIT extends AbstractIT {
         assertThat(code(postJson("/api/v1/connect/orgs/" + orgId + "/business-accounts", admin, Map.of("handle", "support", "displayName", "X")))).isEqualTo(400);
         assertThat(code(postJson("/api/v1/connect/orgs/" + orgId + "/business-accounts", admin, Map.of("handle", "exiwave-shop", "displayName", "X")))).isEqualTo(400);
 
-        JsonNode b = ok(postJson("/api/v1/connect/orgs/" + orgId + "/business-accounts", admin, Map.of("handle", "@" + h.toUpperCase(), "displayName", "Fashion Hub", "about", "Clothes")));
+        JsonNode b = ok(postJson("/api/v1/connect/orgs/" + orgId + "/business-accounts", admin, Map.of("handle", "@" + h.toUpperCase(), "displayName", "Fashion Hub Bazaar", "about", "Clothes")));
         assertThat(b.get("handle").asText()).isEqualTo(h);
         assertThat(b.get("status").asText()).isEqualTo("ACTIVE");
         assertThat(b.get("verified").asBoolean()).isFalse();
@@ -126,12 +126,12 @@ class BusinessCatalogIT extends AbstractIT {
         JsonNode found = ok(getAs("/api/v1/businesses?q=" + h, customer)).get("items");
         assertThat(found).hasSize(1);
         assertThat(found.get(0).get("userId").asText()).isEqualTo(bizUser.toString());
-        assertThat(ok(getAs("/api/v1/businesses/@" + h, customer)).get("displayName").asText()).isEqualTo("Fashion Hub");
+        assertThat(ok(getAs("/api/v1/businesses/@" + h, customer)).get("displayName").asText()).isEqualTo("Fashion Hub Bazaar");
 
         // pausing hides it; renaming removes the verified badge
         ok(patchJson("/api/v1/connect/orgs/" + orgId + "/business-accounts/" + businessId, admin, Map.of("status", "PAUSED")));
         assertThat(code(getAs("/api/v1/businesses/" + h, customer))).isEqualTo(404);
-        JsonNode renamed = ok(patchJson("/api/v1/connect/orgs/" + orgId + "/business-accounts/" + businessId, admin, Map.of("status", "ACTIVE", "displayName", "Fashion Hub Official")));
+        JsonNode renamed = ok(patchJson("/api/v1/connect/orgs/" + orgId + "/business-accounts/" + businessId, admin, Map.of("status", "ACTIVE", "displayName", "Fashion Hub Bazaar Official")));
         assertThat(renamed.get("verified").asBoolean()).isFalse();
         // an org cannot suspend itself or lift a platform suspension
         assertThat(code(patchJson("/api/v1/connect/orgs/" + orgId + "/business-accounts/" + businessId, admin, Map.of("status", "SUSPENDED")))).isEqualTo(403);

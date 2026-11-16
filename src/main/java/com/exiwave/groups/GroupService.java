@@ -501,6 +501,38 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
         emitToAdmins(groupId, "group.member-joined", actor, userId);
     }
 
+    // ------------------------------------------------------------------ groups inside a community (CommunityGroupService)
+
+    /** A group that can be added to a community: exists, not deleted, not an announcement group. Its name, size and photo. */
+    @Transactional(readOnly = true)
+    public Optional<CommunityGroupInfo> communityGroupInfo(UUID groupId, UUID viewer) {
+        return groups.findById(groupId).filter(g -> !g.isDeleted() && !g.isCommunityManaged())
+                .map(g -> new CommunityGroupInfo(g.getId(), g.getName(), members.countByGroupId(g.getId()),
+                        viewer != null && members.findByGroupIdAndUserId(g.getId(), viewer).isPresent(), g.getAvatarUpdatedAt()));
+    }
+    public record CommunityGroupInfo(UUID groupId, String name, long memberCount, boolean member, Instant avatarUpdatedAt) {}
+
+    /** Whether this person is the group's owner or an admin. */
+    @Transactional(readOnly = true)
+    public boolean isGroupAdmin(UUID groupId, UUID userId) {
+        return members.findByGroupIdAndUserId(groupId, userId).map(GroupMember::isAdmin).orElse(false);
+    }
+
+    /**
+     * A community member joins one of the community's groups (WhatsApp Communities: members can join the
+     * community's groups without an invitation). Same limits as any join; already a member = no-op.
+     */
+    @Transactional
+    public void joinFromCommunity(UUID groupId, UUID userId) {
+        GroupChat g = groups.findById(groupId).filter(x -> !x.isDeleted() && !x.isCommunityManaged())
+                .orElseThrow(() -> ApiException.notFound("Group"));
+        if (members.findByGroupIdAndUserId(groupId, userId).isPresent()) return;
+        if (members.countByGroupId(groupId) >= MAX_MEMBERS) throw ApiException.invalidState("This group is full.");
+        if (members.findByUserId(userId).size() >= MAX_GROUPS_PER_USER) throw ApiException.invalidState("You're in the maximum number of groups.");
+        members.save(new GroupMember(g.getId(), userId, GroupMember.Role.MEMBER, userId, clock.instant()));
+        emit(groupId, "group.member-joined", userId, userId);
+    }
+
     /** Announcement-group membership changes go to its admins and the person concerned only (members don't see who joins). */
     private void emitToAdmins(UUID groupId, String type, UUID actor, UUID subject) {
         List<UUID> told = new ArrayList<>(members.findByGroupId(groupId).stream().filter(GroupMember::isAdmin).map(GroupMember::getUserId).toList());
