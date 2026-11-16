@@ -22,15 +22,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  * sealed replies the customer opens. Covers routing, menus, version pinning, rollback, handoff to a person and back,
  * the reply window for customers who only accept contacts, and what is (not) stored.
  */
-@org.springframework.context.annotation.Import(BusinessChatIT.Pushes.class)
 class BusinessChatIT extends AbstractIT {
-    /** Collects push requests from every thread (chat replies are handled off the request thread). */
-    static class Pushes {
-        final List<com.exiwave.common.events.DomainEvents.PushRequested> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
-        @org.springframework.context.event.EventListener void on(com.exiwave.common.events.DomainEvents.PushRequested e) { seen.add(e); }
-        java.util.stream.Stream<com.exiwave.common.events.DomainEvents.PushRequested> stream(Class<?> ignored) { return seen.stream(); }
+    /** Push requests from every thread and every cached test context (see {@link PushCapture}). */
+    static final class Pushes {
+        java.util.stream.Stream<com.exiwave.common.events.DomainEvents.PushRequested> stream(Class<?> ignored) { return PushCapture.SEEN.stream(); }
     }
-    @Autowired Pushes appEvents;
+    final Pushes appEvents = new Pushes();
     @Autowired com.exiwave.connect.conversation.HandoffAlerts handoffAlerts;
     @Autowired ConnectRepositories.PlatformAdmins platformAdmins;
     @Autowired BusinessChatRuntime runtime;

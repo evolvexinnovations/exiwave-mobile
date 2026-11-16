@@ -29,6 +29,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  */
 @SpringBootTest
 @AutoConfigureMockMvc
+@org.springframework.context.annotation.Import(PushCapture.class)
 @ActiveProfiles("test")
 public abstract class AbstractIT {
     private static PostgreSQLContainer<?> postgres;
