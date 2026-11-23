@@ -22,6 +22,10 @@ public interface ContactRepository extends JpaRepository<Contact, UUID> {
     @Query("select c.contactUserId from Contact c where c.ownerId = :ownerId")
     List<UUID> findContactUserIds(UUID ownerId);
 
+    /** Everyone who has {@code contactUserId} saved (indexed by idx_contact_contact_user). */
+    @Query("select c.ownerId from Contact c where c.contactUserId = :contactUserId")
+    List<UUID> findOwnerIdsByContactUserId(UUID contactUserId);
+
     @Modifying
     @Query("delete from Contact c where c.ownerId = :userId or c.contactUserId = :userId")
     int deleteAllInvolving(UUID userId);

@@ -25,11 +25,20 @@ class GroupReceiptPolicyTest {
     }
 
     @Test
-    void defaultGroup_neverReportsReaders() {
+    void defaultGroup_reportsReadersWithTime_likeWhatsApp() {
         GroupPrivacy defaults = GroupPrivacy.DEFAULTS;
-        assertThat(defaults.reportReads()).isFalse();
-        assertThat(r(groupEnv, DeliveryState.READ, DeliveryState.PERSISTED, true, defaults)).isNull();
-        Map<String, Object> m = r(groupEnv, DeliveryState.READ, DeliveryState.DELIVERED, true, defaults);
+        assertThat(defaults.collectReads()).isTrue();
+        assertThat(defaults.reportReads()).isTrue();
+        assertThat(defaults.readTimestamps()).isTrue();
+        Map<String, Object> m = r(groupEnv, DeliveryState.READ, DeliveryState.PERSISTED, true, defaults);
+        assertThat(m).containsEntry("state", "READ").containsEntry("recipientId", reader.toString()).containsEntry("at", NOW.toString());
+    }
+
+    @Test
+    void groupWithReadsOff_neverReportsReaders() {
+        GroupPrivacy off = gp(false, false, true);
+        assertThat(r(groupEnv, DeliveryState.READ, DeliveryState.PERSISTED, true, off)).isNull();
+        Map<String, Object> m = r(groupEnv, DeliveryState.READ, DeliveryState.DELIVERED, true, off);
         assertThat(m).isNotNull();
         assertThat(m.get("state")).as("downgraded, no reader identity for READ").isEqualTo("PERSISTED");
     }

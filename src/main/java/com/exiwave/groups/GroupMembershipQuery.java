@@ -27,7 +27,8 @@ public interface GroupMembershipQuery {
      */
     record GroupPrivacy(boolean collectReads, boolean reportReads, boolean readTimestamps, boolean deliveryInfo, boolean typing, boolean recording) {
         public static final GroupPrivacy DEFAULTS = new GroupPrivacy(GroupSettingsDefaults.TRACK_READ_RECEIPTS,
-                GroupSettingsDefaults.TRACK_READ_RECEIPTS && GroupSettingsDefaults.SHOW_READ_RECEIPTS, false,
+                GroupSettingsDefaults.TRACK_READ_RECEIPTS && GroupSettingsDefaults.SHOW_READ_RECEIPTS,
+                GroupSettingsDefaults.TRACK_READ_RECEIPTS && GroupSettingsDefaults.SHOW_READ_RECEIPTS && GroupSettingsDefaults.SHOW_READ_TIMESTAMPS,
                 GroupSettingsDefaults.SHOW_DELIVERY_INFO, GroupSettingsDefaults.SHOW_TYPING, GroupSettingsDefaults.SHOW_RECORDING);
         public static final GroupPrivacy CLOSED = new GroupPrivacy(false, false, false, false, false, false);
     }

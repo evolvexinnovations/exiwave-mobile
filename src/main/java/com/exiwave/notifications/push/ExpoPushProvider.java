@@ -108,7 +108,8 @@ public class ExpoPushProvider implements PushProvider {
 
     static String title(String type, Map<String, String> data) {
         return switch (type) {
-            case "message.new" -> "GROUP".equals(data.get("conversationType")) ? "New group message" : "New message";
+            case "message.new" -> "1".equals(data.get("mention")) ? "You were mentioned in a group"
+                    : "GROUP".equals(data.get("conversationType")) ? "New group message" : "New message";
             case "call.incoming" -> "Incoming call";
             case "call.group" -> "Incoming group call";
             case "call.missed" -> "Missed call";

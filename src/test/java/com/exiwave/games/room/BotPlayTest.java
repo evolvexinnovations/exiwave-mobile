@@ -112,6 +112,9 @@ class BotPlayTest {
             int rollsBefore = s.path("rolls").asInt();
             service.tick(v.id(), now);
             ticks++;
+            // 23 Nov: an idle human is away and would be eliminated after five robot turns; alice says "I'm back" so the match runs to the end
+            if (roomStore.get(v.id()).getState() == RoomState.PLAYING && state(v.id()).path("robotTurns").path(String.valueOf(1 - botSeat)).asInt(0) > 0)
+                service.action(aliceAuth, v.id(), new ActionRequest("{\"back\":true}"));
             ObjectNode after = state(v.id());
             if (s.path("turnSeat").asInt() == botSeat && after.path("rolls").asInt() > rollsBefore) botActions++;
             for (JsonNode e : after.withArray("log")) {

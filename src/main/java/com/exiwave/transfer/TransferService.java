@@ -99,7 +99,9 @@ public class TransferService implements AccountDataEraser {
         if (req.forStatus()) {
             // Audience is decided when the status is posted; until then only the uploader can touch it.
         } else if (req.recipientUserId() != null) {
-            if (!authz.authorize(me.userId(), req.recipientUserId(), Channel.MESSAGE).authorized()) throw new ApiException(ErrorCode.COMMUNICATION_NOT_ALLOWED, "You can't send to this person right now.");
+            var decision = authz.authorize(me.userId(), req.recipientUserId(), Channel.MESSAGE);
+            // Says which privacy setting refused it (e.g. "selected contacts only"), never revealing a block (row 117).
+            if (!decision.authorized()) throw com.exiwave.privacy.MessageDenial.exception(decision);
         } else if (!groups.canPost(req.groupId(), me.userId())) {
             throw new ApiException(ErrorCode.PERMISSION_DENIED, "You can't post to this group.");
         }

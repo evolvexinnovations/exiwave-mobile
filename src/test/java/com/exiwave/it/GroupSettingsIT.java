@@ -51,9 +51,10 @@ class GroupSettingsIT extends AbstractIT {
 
         // 1. defaults, read by an ordinary member (read-only)
         JsonNode s = data(getAs("/api/v1/groups/" + groupId + "/settings", member).andExpect(status(200)).andReturn());
-        assertThat(s.get("showReadReceipts").asBoolean()).isFalse();
-        assertThat(s.get("trackReadReceipts").asBoolean()).isFalse();
-        assertThat(s.get("showReadTimestamps").asBoolean()).isFalse();
+        // WhatsApp defaults since 23 Nov 2026: Message info shows who read, and when.
+        assertThat(s.get("showReadReceipts").asBoolean()).isTrue();
+        assertThat(s.get("trackReadReceipts").asBoolean()).isTrue();
+        assertThat(s.get("showReadTimestamps").asBoolean()).isTrue();
         assertThat(s.get("showDeliveryInfo").asBoolean()).isTrue();
         assertThat(s.get("showTypingIndicators").asBoolean()).isTrue();
         assertThat(s.get("whoCanAddMembers").asText()).isEqualTo("ADMINS_ONLY");
@@ -62,13 +63,21 @@ class GroupSettingsIT extends AbstractIT {
         getAs("/api/v1/groups/" + groupId + "/settings", signUp()).andExpect(status(404));
 
         // 2. ordinary members cannot change settings; nothing changes
-        patchJson("/api/v1/groups/" + groupId + "/settings", member, Map.of("showReadReceipts", true)).andExpect(status(403));
-        assertThat(data(getAs("/api/v1/groups/" + groupId + "/settings", owner).andReturn()).get("showReadReceipts").asBoolean()).isFalse();
+        patchJson("/api/v1/groups/" + groupId + "/settings", member, Map.of("trackReadReceipts", false)).andExpect(status(403));
+        assertThat(data(getAs("/api/v1/groups/" + groupId + "/settings", owner).andReturn()).get("showReadReceipts").asBoolean()).isTrue();
         // and with "admins only" adding, a member can't add people
         postJson("/api/v1/groups/" + groupId + "/invites", member, Map.of("userIds", List.of(signUp().userId()))).andExpect(status(403));
 
-        // 3. default group: the sender never learns who READ (only delivery info)
+        // 3. default group: the reader moves to "Read by" (READ with who and when)
         sync(owner); // drain group-join events
+        sendAndRead(owner, reader, groupId, "m0");
+        JsonNode read0 = receipts(owner).stream().filter(x -> "READ".equals(x.get("state").asText())).findFirst().orElseThrow();
+        assertThat(read0.get("recipientId").asText()).isEqualTo(reader.userId().toString());
+        assertThat(read0.has("at")).isTrue();
+
+        // 3b. the owner turns read receipts off: the sender never learns who READ (only delivery info)
+        patchJson("/api/v1/groups/" + groupId + "/settings", owner, Map.of("trackReadReceipts", false, "showReadTimestamps", false)).andExpect(status(200));
+        sync(owner);
         sendAndRead(owner, reader, groupId, "m1");
         List<JsonNode> r1 = receipts(owner);
         assertThat(r1).isNotEmpty();

@@ -31,7 +31,16 @@ public final class MessagingDtos {
                                    @Size(max = 2048) String header,
                                    @NotBlank String ciphertext,
                                    @Size(max = 500) Map<UUID, @NotBlank String> deviceCiphertexts,
-                                   @Min(60) @Max(604800) Integer ttlSeconds) {}
+                                   @Min(60) @Max(604800) Integer ttlSeconds,
+                                   /* @mentions (ids only, never text): those members get a "mention" push. Optional. */
+                                   @Size(max = 256) List<UUID> mentions,
+                                   Boolean mentionAll) {
+        /** Pre-mention shape (older callers and tests). */
+        public SendGroupRequest(UUID groupId, String clientMessageId, String contentType, String header, String ciphertext,
+                                Map<UUID, String> deviceCiphertexts, Integer ttlSeconds) {
+            this(groupId, clientMessageId, contentType, header, ciphertext, deviceCiphertexts, ttlSeconds, null, null);
+        }
+    }
 
     /** Outcome per recipient device; a sender learns only counts, never another user's device list. */
     public record SendResult(UUID envelopeId, String clientMessageId, long sequence, Instant acceptedAt, Instant expiresAt,

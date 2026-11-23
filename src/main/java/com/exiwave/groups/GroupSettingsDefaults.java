@@ -1,9 +1,10 @@
 package com.exiwave.groups;
 
 /**
- * Centralised defaults for group settings (documented in docs/group-settings.md). New groups start
- * private: nobody can see who read a message, read receipts are not even collected, timestamps are
- * hidden. Delivery information and typing/recording indicators are on. Only admins add members.
+ * Centralised defaults for group settings (documented in docs/group-settings.md). Since the 23 Nov 2026
+ * tester round (row 81) new groups behave like WhatsApp: Message info shows who read a message and when
+ * ("Delivered to" → "Read by"). Admins can still turn read receipts off per group, and a member's personal
+ * read-receipt setting still wins. Delivery information and typing/recording indicators are on. Only admins add members.
  *
  * <p>Distinctions (deliberate):
  * <ul>
@@ -18,9 +19,9 @@ package com.exiwave.groups;
 public final class GroupSettingsDefaults {
     private GroupSettingsDefaults() {}
 
-    public static final boolean SHOW_READ_RECEIPTS = false;
-    public static final boolean TRACK_READ_RECEIPTS = false;
-    public static final boolean SHOW_READ_TIMESTAMPS = false;
+    public static final boolean SHOW_READ_RECEIPTS = true;
+    public static final boolean TRACK_READ_RECEIPTS = true;
+    public static final boolean SHOW_READ_TIMESTAMPS = true;
     public static final boolean SHOW_DELIVERY_INFO = true;
     public static final boolean SHOW_TYPING = true;
     public static final boolean SHOW_RECORDING = true;

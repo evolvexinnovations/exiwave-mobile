@@ -66,6 +66,22 @@ public class AvatarService implements AccountDataEraser {
         users.findById(me.userId()).ifPresent(u -> { u.clearAvatar(clock.instant()); users.save(u); });
     }
 
+    /** Strong ETag for a photo version: changes whenever the photo is replaced. */
+    public static String etagFor(Instant updatedAt) {
+        return "\"a" + (updatedAt == null ? 0 : updatedAt.toEpochMilli()) + "\"";
+    }
+
+    /** True when the client's If-None-Match already names this version (also accepts a weak W/ form or a list). */
+    public static boolean notModified(String ifNoneMatch, String etag) {
+        if (ifNoneMatch == null || ifNoneMatch.isBlank() || etag == null) return false;
+        for (String part : ifNoneMatch.split(",")) {
+            String p = part.trim();
+            if (p.startsWith("W/")) p = p.substring(2);
+            if (p.equals(etag) || p.equals("*")) return true;
+        }
+        return false;
+    }
+
     @Override public String domain() { return "avatar"; }
 
     @Override

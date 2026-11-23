@@ -53,7 +53,8 @@ class GroupReadCollectionTest {
         when(envelopes.save(any(MessageEnvelope.class))).thenAnswer(i -> i.getArgument(0));
         when(envelopes.findFullyAcknowledged(any())).thenReturn(List.of());
         when(deliveries.findByEnvelopeIdAndRecipientDeviceId(env.getId(), readerDevice)).thenReturn(Optional.of(d));
-        when(groups.privacy(groupId)).thenReturn(GroupMembershipQuery.GroupPrivacy.DEFAULTS);
+        // A group whose admins turned read receipts off (new groups have them on since 23 Nov 2026).
+        when(groups.privacy(groupId)).thenReturn(new GroupMembershipQuery.GroupPrivacy(false, false, false, true, true, true));
         PolicySnapshot snap = mock(PolicySnapshot.class);
         when(snap.readReceiptsEnabled()).thenReturn(true);
         when(policies.snapshot(reader)).thenReturn(snap);

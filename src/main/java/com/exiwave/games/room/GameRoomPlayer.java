@@ -57,6 +57,8 @@ public class GameRoomPlayer {
     public void setConnected(boolean connected) { this.connected = connected; }
     public void leave(Instant now) { this.leftAt = now; this.connected = false; this.ready = false; }
     public void rejoin(int seat, Integer team, Instant now) { this.seat = seat; this.team = team; this.leftAt = null; this.connected = true; this.ready = false; this.joinedAt = now; }
+    /** Lobby colour change (Ludo): the seat is the colour. */
+    public void moveSeat(int seat, Integer team) { this.seat = seat; this.team = team; }
     public void setLastNonce(String nonce) { this.lastNonce = nonce; }
     public void result(int rank, int score, int ratingDelta) { this.resultRank = rank; this.score = score; this.ratingDelta = ratingDelta; }
 }

@@ -16,7 +16,6 @@ import org.springframework.web.bind.annotation.*;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
@@ -30,8 +29,11 @@ public class UserController {
     private final AvatarService avatars;
     private final UsernameService usernames;
     private final AuthService auth;
+    private final com.exiwave.contacts.ProfileUpdateFanout profileFanout;
 
-    public UserController(UserService users, AccountLifecycleService lifecycle, AvatarService avatars, UsernameService usernames, AuthService auth) {
+    public UserController(UserService users, AccountLifecycleService lifecycle, AvatarService avatars, UsernameService usernames, AuthService auth,
+                          com.exiwave.contacts.ProfileUpdateFanout profileFanout) {
+        this.profileFanout = profileFanout;
         this.usernames = usernames;
         this.auth = auth;
         this.users = users;
@@ -47,6 +49,8 @@ public class UserController {
             byte[] data = in.readNBytes((int) AvatarService.MAX_BYTES + 1);
             if (data.length > AvatarService.MAX_BYTES) throw new ApiException(ErrorCode.PAYLOAD_TOO_LARGE, "Profile photos must be under 1 MB.");
             Instant at = avatars.setAvatar(me, req.getContentType(), data);
+            // Saved (the service's transaction has committed): people who saved me see the new photo now.
+            profileFanout.profileChanged(me.userId(), at);
             return ApiResponse.ok(Map.of("avatarUpdatedAt", at));
         }
     }
@@ -54,15 +58,25 @@ public class UserController {
     @DeleteMapping("/me/avatar")
     public ApiResponse<Void> deleteAvatar(@AuthenticationPrincipal AuthenticatedUser me) {
         avatars.deleteAvatar(me);
+        profileFanout.profileChanged(me.userId(), null);
         return ApiResponse.ok();
     }
 
     @GetMapping("/{id}/avatar")
-    public ResponseEntity<byte[]> getAvatar(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) {
+    public ResponseEntity<byte[]> getAvatar(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id,
+                                            @RequestHeader(value = "If-None-Match", required = false) String ifNoneMatch) {
         AvatarService.AvatarImage img = avatars.getAvatar(id, me == null ? null : me.userId());
+        // Revalidate every time (ETag = the photo's timestamp). A 1-hour max-age made Android's HTTP cache
+        // keep showing the OLD photo after someone changed it (rows 48–49); a 304 keeps it cheap.
+        String etag = AvatarService.etagFor(img.updatedAt());
+        if (AvatarService.notModified(ifNoneMatch, etag)) {
+            return ResponseEntity.status(org.springframework.http.HttpStatus.NOT_MODIFIED).eTag(etag)
+                    .cacheControl(CacheControl.noCache().cachePrivate()).build();
+        }
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType(img.contentType()))
-                .cacheControl(CacheControl.maxAge(Duration.ofHours(1)).cachePrivate())
+                .eTag(etag)
+                .cacheControl(CacheControl.noCache().cachePrivate())
                 .body(img.data());
     }
 

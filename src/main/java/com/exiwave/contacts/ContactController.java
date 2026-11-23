@@ -19,10 +19,12 @@ import java.util.UUID;
 public class ContactController {
     private final ContactService contacts;
     private final UserService users;
+    private final CommonGroupsService commonGroups;
 
-    public ContactController(ContactService contacts, UserService users) {
+    public ContactController(ContactService contacts, UserService users, CommonGroupsService commonGroups) {
         this.contacts = contacts;
         this.users = users;
+        this.commonGroups = commonGroups;
     }
 
     @PostMapping("/discover")
@@ -51,6 +53,12 @@ public class ContactController {
     @GetMapping("/profile/{userId}")
     public ApiResponse<UserDtos.PublicProfile> profile(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID userId) {
         return ApiResponse.ok(users.publicProfile(userId, me == null ? null : me.userId()));
+    }
+
+    /** Groups you and this person are both in (unknown-sender card: "Evolve X Innovations" / "No common groups"). */
+    @GetMapping("/{userId}/common-groups")
+    public ApiResponse<java.util.Map<String, java.util.List<CommonGroupsService.CommonGroup>>> commonGroups(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID userId) {
+        return ApiResponse.ok(java.util.Map.of("groups", commonGroups.between(me.userId(), userId)));
     }
 
     @GetMapping("/blocks")

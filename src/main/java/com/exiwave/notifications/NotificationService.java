@@ -94,7 +94,8 @@ public class NotificationService implements AccountDataEraser {
         Instant now = clock.instant();
         // A muted chat gets no banner, but still a silent wake-up: the phone fetches the message, so the
         // sender sees "delivered", and the app can still alert for an @mention or a reply to you.
-        boolean muted = mutedChat(e, now);
+        // An @mention of this person still rings in a muted group (WhatsApp).
+        boolean muted = !(e.data() != null && "1".equals(e.data().get("mention"))) && mutedChat(e, now);
         if (muted) metrics.counter("exiwave.push.skipped", "reason", "muted").increment();
         final DomainEvents.PushRequested p = muted
                 ? new DomainEvents.PushRequested(e.userId(), e.onlyDeviceId(), ExpoPushProvider.SILENT_SYNC_TYPE, e.dedupeKey(), e.data(), e.highPriority(), e.bypassQuietHours())

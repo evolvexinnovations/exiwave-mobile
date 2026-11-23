@@ -78,8 +78,11 @@ public class RoomService implements AccountDataEraser {
         List<GameRoomPlayer> seated() { return players.stream().filter(p -> !p.hasLeft()).toList(); }
         List<GameRoomPlayer> seatedHumans() { return players.stream().filter(p -> !p.hasLeft() && !p.isBot()).toList(); }
         boolean casual() { return room.getMaxPlayers() < 2 || players.stream().anyMatch(GameRoomPlayer::isBot); }
-        /** Everyone to frame: humans at the table (bots have no devices). */
-        List<UUID> humanIds() { return players.stream().filter(p -> !p.isBot()).map(GameRoomPlayer::getUserId).toList(); }
+        /**
+         * Everyone to frame: humans still at the table (bots have no devices). Players who left are not framed any more,
+         * so a match they walked out of never comes back into their "Continue playing" (tester round 23 Nov).
+         */
+        List<UUID> humanIds() { return players.stream().filter(p -> !p.isBot() && !p.hasLeft()).map(GameRoomPlayer::getUserId).toList(); }
         List<UUID> pendingInviteeIds() { return invites.stream().filter(GameRoomInvite::isPending).map(GameRoomInvite::getUserId).toList(); }
     }
 
@@ -249,7 +252,39 @@ public class RoomService implements AccountDataEraser {
         players.save(p);
         ctx.room.touch(clock.instant().plus(LOBBY_TTL));
         rooms.save(ctx.room);
-        frame(ctx, "ready", ctx.humanIds());
+        // Tester round 23 Nov: the game starts by itself once everyone needed is ready (host included) and nobody is still invited.
+        if (ready && readyToAutoStart(ctx)) startNow(ctx, clock.instant());
+        else frame(ctx, "ready", ctx.humanIds());
+        return view(ctx, me.userId());
+    }
+
+    /** Every seated player (host too) is ready, enough seats are taken (or bots fill them) and no invite is still open. */
+    boolean readyToAutoStart(Ctx ctx) {
+        List<GameRoomPlayer> seated = ctx.seated();
+        if (seated.isEmpty() || !seated.stream().allMatch(GameRoomPlayer::isReady)) return false;
+        if (seated.size() < ctx.room.getMinPlayers() && !ctx.room.isFillWithBots()) return false;
+        Set<UUID> seatedIds = seated.stream().map(GameRoomPlayer::getUserId).collect(Collectors.toSet());
+        if (ctx.invites.stream().anyMatch(i -> i.isPending() && !seatedIds.contains(i.getUserId()))) return false;
+        return startBlocker(ctx) == null;
+    }
+
+    /**
+     * Ludo lobby colour pick (tester round 23 Nov): the colour IS the seat (0 red, 1 green, 2 yellow, 3 blue — the board
+     * corners). A colour someone else holds can't be taken (409); the unique (room, seat) index backs this up under races.
+     */
+    @Transactional
+    public RoomView color(AuthenticatedUser me, UUID roomId, int seat) {
+        Ctx ctx = openLobby(roomId);
+        if (ctx.room.getGame() != GameType.LUDO) throw ApiException.badRequest("Only Ludo has colours to pick.");
+        if (seat < 0 || seat > 3) throw ApiException.badRequest("Pick one of the four colours.");
+        GameRoomPlayer p = seatedPlayer(ctx, me.userId());
+        if (p.getSeat() == seat) return view(ctx, me.userId());
+        if (ctx.seated().stream().anyMatch(o -> o.getSeat() == seat)) throw ApiException.invalidState("That colour is already taken.");
+        p.moveSeat(seat, teamFor(ctx.room.getMode(), seat));
+        players.save(p);
+        ctx.room.touch(clock.instant().plus(LOBBY_TTL));
+        rooms.save(ctx.room);
+        frame(ctx, "state", ctx.humanIds());
         return view(ctx, me.userId());
     }
 
@@ -495,6 +530,8 @@ public class RoomService implements AccountDataEraser {
         for (GameRoom r : found) {
             List<GameRoomPlayer> ps = byRoom.getOrDefault(r.getId(), List.of()).stream().sorted(Comparator.comparingInt(GameRoomPlayer::getSeat)).toList();
             GameRoomPlayer mine = ps.stream().filter(p -> p.getUserId().equals(me.userId())).findFirst().orElse(null);
+            // A match I walked out of is gone from my lists (Continue playing / My games); it stays in my rating history.
+            if (mine != null && mine.hasLeft()) continue;
             out.add(new RoomSummary(r.getId(), r.getGame().name(), r.getMode().name(), r.getVisibility().name(), r.getHostId(), r.getState().name(),
                     (int) ps.stream().filter(p -> !p.hasLeft()).count(), r.getMaxPlayers(), r.getCreatedAt(), r.getStartedAt(), r.getFinishedAt(),
                     ps.stream().map(GameRoomPlayer::getUserId).toList(),
@@ -590,7 +627,8 @@ public class RoomService implements AccountDataEraser {
         ctx.room.abandon(now);
         rooms.save(ctx.room);
         active.remove(ctx.room.getId());
-        List<UUID> to = new ArrayList<>(ctx.humanIds());
+        // everyone, leavers included: "abandoned" only ever takes the room OFF a list (all of the leaver's devices too)
+        List<UUID> to = new ArrayList<>(ctx.players.stream().filter(p -> !p.isBot()).map(GameRoomPlayer::getUserId).toList());
         for (GameRoomInvite i : ctx.invites) {
             if (i.isPending()) { i.setState(InviteState.EXPIRED); invites.save(i); }
             to.add(i.getUserId());

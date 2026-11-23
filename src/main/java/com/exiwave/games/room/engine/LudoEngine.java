@@ -1,6 +1,7 @@
 package com.exiwave.games.room.engine;
 
 import com.exiwave.common.error.ApiException;
+import com.exiwave.common.security.BotUsers;
 import com.exiwave.games.GameType;
 import com.exiwave.games.engine.Json;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -23,6 +24,12 @@ import java.util.*;
  * and auto-moves (home-in &gt; capture &gt; leave base &gt; furthest). Players who left are skipped and
  * their tokens frozen; when one active player remains the match ends. Finishing order is the ranking;
  * score by place: 10/6/3/1.
+ * <p>Away and the robot (tester round 23 Nov): a human whose turn times out is marked <em>away</em> and a robot
+ * plays that turn for them; while away, their later turns are played by the robot after only
+ * {@value #AWAY_TURN_SECONDS}s. After {@value #MAX_ROBOT_TURNS} robot turns in a row the player is
+ * <em>eliminated</em>: their tokens leave the board, they are skipped like a leaver and ranked last. Any action of
+ * their own (or {@code {"back":true}}, accepted at any time) clears away and resets the count. Computer players
+ * ({@link BotUsers}) are never marked away. When only computer players remain the match ends.
  * <p>Payloads: {@code {"roll":true}} in phase ROLL, {@code {"token":0..3}} in phase MOVE. Dice come from
  * {@code SplittableRandom(seed)} — the n-th roll is reproducible for a seed (see {@link #dice}).
  */
@@ -32,6 +39,10 @@ public class LudoEngine implements RoomEngine {
     public static final int HOME = 57;
     public static final int TURN_SECONDS = 30;
     public static final int[] PLACE_POINTS = {10, 6, 3, 1};
+    /** Robot turns an away player gets before elimination. */
+    public static final int MAX_ROBOT_TURNS = 5;
+    /** How long the robot waits before playing an away player's turn (they can still tap "I'm back"). */
+    public static final int AWAY_TURN_SECONDS = 4;
     static final int LOG_SIZE = 10;
     private static final Set<Integer> SAFE = Set.of(0, 13, 26, 39, 8, 21, 34, 47);
 
@@ -58,8 +69,10 @@ public class LudoEngine implements RoomEngine {
         ArrayNode seatArr = s.putArray("seats");
         ObjectNode teams = s.putObject("teams");
         ObjectNode tokens = s.putObject("tokens");
+        ArrayNode bots = s.putArray("bots");
         for (Seat seat : seats) {
             seatArr.add(seat.seat());
+            if (BotUsers.isBot(seat.userId())) bots.add(seat.seat());
             if (m.equals("TEAM")) teams.put(String.valueOf(seat.seat()), seat.seat() % 2);
             else if (seat.team() != null) teams.put(String.valueOf(seat.seat()), seat.team());
             ArrayNode t = tokens.putArray(String.valueOf(seat.seat()));
@@ -74,6 +87,9 @@ public class LudoEngine implements RoomEngine {
         s.put("turnEndsAt", now.plusSeconds(TURN_SECONDS).toEpochMilli());
         s.putArray("finished");
         s.putArray("left");
+        s.putArray("away");
+        s.putObject("robotTurns");
+        s.putArray("eliminated");
         s.putArray("log");
         return Json.write(s);
     }
@@ -84,9 +100,15 @@ public class LudoEngine implements RoomEngine {
     public String apply(String state, int seat, String payloadJson, Instant now) {
         ObjectNode s = Json.read(state);
         if (isDone(s)) throw ApiException.invalidState("The match is over.");
+        if (contains(s.withArray("eliminated"), seat)) throw ApiException.invalidState("You were eliminated from this match.");
         if (contains(s.withArray("left"), seat)) throw ApiException.invalidState("You left this match.");
-        if (s.path("turnSeat").asInt() != seat) throw ApiException.invalidState("Not your turn.");
         ObjectNode p = Json.read(payloadJson);
+        if (p.path("back").asBoolean(false)) {
+            if (!comeBack(s, seat, now)) return state;
+            return Json.write(s);
+        }
+        if (s.path("turnSeat").asInt() != seat) throw ApiException.invalidState("Not your turn.");
+        comeBack(s, seat, now);
         String phase = s.path("phase").asText();
         if (p.path("roll").asBoolean(false)) {
             if (!phase.equals("ROLL")) throw ApiException.invalidState("Move a token first.");
@@ -107,13 +129,55 @@ public class LudoEngine implements RoomEngine {
         ObjectNode s = Json.read(state);
         if (isDone(s) || now.toEpochMilli() < s.path("turnEndsAt").asLong()) return state;
         int seat = s.path("turnSeat").asInt();
-        log(s, "timeout", seat, null);
+        boolean bot = contains(s.withArray("bots"), seat);
+        int robot = 0;
+        if (bot) {
+            log(s, "timeout", seat, null);
+        } else {
+            // A human ran out of time: they are away and the robot plays this turn for them (chance n of 5).
+            if (!contains(s.withArray("away"), seat)) { s.withArray("away").add(seat); log(s, "away", seat, null); }
+            robot = s.withObject("robotTurns").path(String.valueOf(seat)).asInt(0) + 1;
+            s.withObject("robotTurns").put(String.valueOf(seat), robot);
+            log(s, "robot", seat, robot);
+        }
         // Auto-play the whole turn chain (extra turns included) so an idle player can't stall the table.
         for (int guard = 0; guard < 12 && !isDone(s) && s.path("turnSeat").asInt() == seat; guard++) {
             if (s.path("phase").asText().equals("ROLL")) roll(s, now);
             else move(s, seat, bestToken(s, seat, s.path("dice").asInt(), s.withArray("legalTokens")), now);
         }
+        if (!bot && robot >= MAX_ROBOT_TURNS && !isDone(s) && !contains(s.withArray("finished"), seat)) eliminate(s, seat, now);
         return Json.write(s);
+    }
+
+    /** The player is active again: no longer away, the robot count starts over. Returns whether anything changed. */
+    private boolean comeBack(ObjectNode s, int seat, Instant now) {
+        ArrayNode away = s.withArray("away");
+        boolean was = contains(away, seat);
+        if (was) {
+            for (int i = away.size() - 1; i >= 0; i--) if (away.get(i).asInt() == seat) away.remove(i);
+            log(s, "back", seat, null);
+            if (s.path("turnSeat").asInt() == seat) s.put("turnEndsAt", now.plusSeconds(TURN_SECONDS).toEpochMilli());
+        }
+        boolean counted = s.withObject("robotTurns").path(String.valueOf(seat)).asInt(0) > 0;
+        if (counted) s.withObject("robotTurns").remove(String.valueOf(seat));
+        return was || counted;
+    }
+
+    /** Five robot turns used up: the seat is out — tokens removed from the board, skipped from now on, ranked with the leavers. */
+    private void eliminate(ObjectNode s, int seat, Instant now) {
+        if (contains(s.withArray("eliminated"), seat)) return;
+        s.withArray("eliminated").add(seat);
+        if (!contains(s.withArray("left"), seat)) s.withArray("left").add(seat);
+        ArrayNode away = s.withArray("away");
+        for (int i = away.size() - 1; i >= 0; i--) if (away.get(i).asInt() == seat) away.remove(i);
+        s.withObject("tokens").putArray(String.valueOf(seat));
+        log(s, "eliminated", seat, null);
+        if (!checkEnd(s) && s.path("turnSeat").asInt() == seat) nextTurn(s, now);
+    }
+
+    /** Turn length for a seat: short while the robot is standing in for an away player. */
+    private static int turnSeconds(ObjectNode s, int seat) {
+        return contains(s.withArray("away"), seat) ? AWAY_TURN_SECONDS : TURN_SECONDS;
     }
 
     @Override
@@ -139,6 +203,7 @@ public class LudoEngine implements RoomEngine {
         s.remove("seed");
         s.remove("rolls");
         s.put("mySeat", seat);
+        s.put("maxRobotTurns", MAX_ROBOT_TURNS);
         return s;
     }
 
@@ -180,7 +245,7 @@ public class LudoEngine implements RoomEngine {
         ArrayNode arr = s.putArray("legalTokens");
         legal.forEach(arr::add);
         s.put("phase", "MOVE");
-        s.put("turnEndsAt", now.plusSeconds(TURN_SECONDS).toEpochMilli());
+        s.put("turnEndsAt", now.plusSeconds(turnSeconds(s, seat)).toEpochMilli());
     }
 
     private void move(ObjectNode s, int seat, int token, Instant now) {
@@ -302,6 +367,9 @@ public class LudoEngine implements RoomEngine {
         } else {
             over = active.size() <= 1;
         }
+        // Nobody human is left at the table (everyone else left or was eliminated): computer players don't play on alone.
+        List<Integer> bots = ints(s.withArray("bots"));
+        if (!bots.isEmpty() && active.stream().allMatch(bots::contains)) over = true;
         if (!over) return false;
         // ranking: finished in order, then remaining active by progress, then leavers (last out first)
         List<Integer> ranking = new ArrayList<>(finished);
@@ -347,7 +415,7 @@ public class LudoEngine implements RoomEngine {
         s.put("phase", "ROLL");
         s.putNull("dice");
         s.putArray("legalTokens");
-        s.put("turnEndsAt", now.plusSeconds(TURN_SECONDS).toEpochMilli());
+        s.put("turnEndsAt", now.plusSeconds(turnSeconds(s, s.path("turnSeat").asInt())).toEpochMilli());
     }
 
     // ------------------------------------------------------------------ helpers

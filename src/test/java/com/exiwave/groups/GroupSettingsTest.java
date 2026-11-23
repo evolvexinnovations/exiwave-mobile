@@ -55,11 +55,11 @@ class GroupSettingsTest {
     }
 
     @Test
-    void newGroup_hasPrivateDefaults() {
+    void newGroup_hasWhatsAppDefaults() {
         GroupSettingsView v = service.settings(u(member), g.getId());
-        assertThat(v.showReadReceipts()).isFalse();
-        assertThat(v.trackReadReceipts()).isFalse();
-        assertThat(v.showReadTimestamps()).isFalse();
+        assertThat(v.showReadReceipts()).isTrue();
+        assertThat(v.trackReadReceipts()).isTrue();
+        assertThat(v.showReadTimestamps()).isTrue();
         assertThat(v.showDeliveryInfo()).isTrue();
         assertThat(v.showTypingIndicators()).isTrue();
         assertThat(v.showRecordingIndicators()).isTrue();
@@ -69,17 +69,17 @@ class GroupSettingsTest {
         assertThat(v.lastSeenPolicy()).isEqualTo("PERSONAL");
         assertThat(v.canEdit()).isFalse();
         GroupMembershipQuery.GroupPrivacy p = service.privacy(g.getId());
-        assertThat(p.collectReads()).isFalse();
-        assertThat(p.reportReads()).isFalse();
-        assertThat(p.readTimestamps()).isFalse();
+        assertThat(p.collectReads()).isTrue();
+        assertThat(p.reportReads()).isTrue();
+        assertThat(p.readTimestamps()).isTrue();
         assertThat(p.deliveryInfo()).isTrue();
     }
 
     @Test
     void ordinaryMember_cannotChangeSettings_andNothingChanges() {
-        assertThatThrownBy(() -> service.updateSettings(u(member), g.getId(), new UpdateGroupSettings(true, true, true, null, false, null, null, null)))
+        assertThatThrownBy(() -> service.updateSettings(u(member), g.getId(), new UpdateGroupSettings(false, false, false, null, false, null, null, null)))
                 .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.PERMISSION_DENIED));
-        assertThat(g.isShowReadReceipts()).isFalse();
+        assertThat(g.isShowReadReceipts()).isTrue();
         assertThat(g.isShowTyping()).isTrue();
         verify(groups, never()).save(any());
         verifyNoInteractions(audit);
@@ -119,13 +119,15 @@ class GroupSettingsTest {
 
     @Test
     void noOpUpdate_doesNotAuditOrEmit() {
-        service.updateSettings(u(owner), g.getId(), new UpdateGroupSettings(false, false, false, true, true, true, Audience.ALL_MEMBERS, Audience.ADMINS_ONLY));
+        service.updateSettings(u(owner), g.getId(), new UpdateGroupSettings(true, true, true, true, true, true, Audience.ALL_MEMBERS, Audience.ADMINS_ONLY));
         verifyNoInteractions(audit);
         verify(events, never()).publishEvent(any(Object.class));
     }
 
     @Test
     void showingReaders_turnsOnTracking_andStoppingTracking_hidesReaders() {
+        // From a group whose admin had turned everything off.
+        g.applySettings(false, false, false, null, null, null, null, null, owner, clock.instant());
         service.updateSettings(u(owner), g.getId(), new UpdateGroupSettings(true, null, null, null, null, null, null, null));
         assertThat(g.isShowReadReceipts()).isTrue();
         assertThat(g.isTrackReadReceipts()).isTrue();
@@ -147,7 +149,7 @@ class GroupSettingsTest {
     void contradictoryRequest_isRejected() {
         assertThatThrownBy(() -> service.updateSettings(u(owner), g.getId(), new UpdateGroupSettings(true, false, null, null, null, null, null, null)))
                 .isInstanceOf(ApiException.class);
-        assertThat(g.isShowReadReceipts()).isFalse();
+        assertThat(g.isShowReadReceipts()).as("unchanged (on by default)").isTrue();
     }
 
     @Test

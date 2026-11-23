@@ -109,7 +109,8 @@ public class MessagingService implements AccountDataEraser {
         Decision decision = authz.authorize(me.userId(), req.recipientUserId(), Channel.MESSAGE);
         if (!decision.authorized()) {
             metrics.counter("exiwave.messaging.rejected", "reason", decision.reason().name()).increment();
-            throw new ApiException(ErrorCode.COMMUNICATION_NOT_ALLOWED, "You can't message this person right now.");
+            // details.reason lets the app explain WHICH privacy setting refused it (never a block).
+            throw MessageDenial.exception(decision);
         }
         byte[] shared = decode(req.ciphertext());
         Map<UUID, byte[]> perDevice = decodeMap(req.deviceCiphertexts());
@@ -176,7 +177,8 @@ public class MessagingService implements AccountDataEraser {
         List<Device> targets = recipients.isEmpty() ? new ArrayList<>() : new ArrayList<>(devices.findActiveByUserIds(recipients));
         devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(me.userId()).stream()
                 .filter(d -> !d.getId().equals(me.deviceId())).forEach(targets::add);
-        int[] counts = fanOut(env, targets, perDevice, now, expiresAt, notify, "message.new");
+        Set<UUID> mentioned = mentionedRecipients(req.mentions(), req.mentionAll(), recipients, req.contentType());
+        int[] counts = fanOut(env, targets, perDevice, now, expiresAt, notify, "message.new", mentioned);
         metrics.counter("exiwave.messaging.accepted", "type", "group").increment();
         return new SendResult(env.getId(), env.getClientMessageId(), env.getSequence(), now, expiresAt, counts[0], counts[1], false);
     }
@@ -218,6 +220,36 @@ public class MessagingService implements AccountDataEraser {
 
     private int[] fanOut(MessageEnvelope env, List<Device> targets, Map<UUID, byte[]> perDevice, Instant now, Instant expiresAt,
                          Map<UUID, Boolean> notifyByUser, String frameType) {
+        return fanOut(env, targets, perDevice, now, expiresAt, notifyByUser, frameType, Set.of());
+    }
+
+    /**
+     * Group @mentions (row 127): which recipients get a "mention" push. The ids come from the sender's app next to
+     * the encrypted message (the server can't read the text); only real recipients of this message count, and
+     * control envelopes never mention anyone. {@code mentionAll} ("@All") mentions every recipient.
+     */
+    static Set<UUID> mentionedRecipients(List<UUID> mentions, Boolean mentionAll, List<UUID> recipients, String contentType) {
+        if (contentType != null && CONTROL_CONTENT_TYPES.contains(contentType)) return Set.of();
+        if (Boolean.TRUE.equals(mentionAll)) return new HashSet<>(recipients);
+        if (mentions == null || mentions.isEmpty()) return Set.of();
+        Set<UUID> out = new HashSet<>(mentions);
+        out.retainAll(new HashSet<>(recipients));
+        return out;
+    }
+
+    /** Push data for a chat envelope; {@code mention=1} marks an @mention of this person (shown even in a muted chat). */
+    static Map<String, String> pushData(MessageEnvelope env, boolean mention) {
+        Map<String, String> data = new LinkedHashMap<>();
+        data.put("envelopeId", env.getId().toString());
+        data.put("senderId", env.getSenderId().toString());
+        data.put("conversationType", env.getConversationType());
+        data.put("groupId", env.getGroupId() == null ? "" : env.getGroupId().toString());
+        if (mention) data.put("mention", "1");
+        return data;
+    }
+
+    private int[] fanOut(MessageEnvelope env, List<Device> targets, Map<UUID, byte[]> perDevice, Instant now, Instant expiresAt,
+                         Map<UUID, Boolean> notifyByUser, String frameType, Set<UUID> mentioned) {
         int queued = 0, skipped = 0;
         int cap = props.messaging().maxPendingPerRecipientDevice();
         for (Device d : targets) {
@@ -234,8 +266,7 @@ public class MessagingService implements AccountDataEraser {
             if (notify) {
                 events.publishEvent(new DomainEvents.PushRequested(d.getUserId(), d.getId(), pushTypeFor(env.getContentType()),
                         "msg:" + env.getId() + ":" + d.getId(),
-                        Map.of("envelopeId", env.getId().toString(), "senderId", env.getSenderId().toString(),
-                                "conversationType", env.getConversationType(), "groupId", env.getGroupId() == null ? "" : env.getGroupId().toString()),
+                        pushData(env, mentioned.contains(d.getUserId())),
                         true, false));
             }
         }
@@ -369,7 +400,7 @@ public class MessagingService implements AccountDataEraser {
             return deviceService.fetchKeyBundles(userId, me.deviceId());
         }
         Decision decision = authz.authorize(me.userId(), userId, Channel.MESSAGE);
-        if (!decision.authorized()) throw new ApiException(ErrorCode.COMMUNICATION_NOT_ALLOWED, "You can't message this person right now.");
+        if (!decision.authorized()) throw MessageDenial.exception(decision);
         return deviceService.fetchKeyBundles(userId);
     }
 

@@ -28,6 +28,8 @@ public class RoomController {
     @PostMapping("/rooms/{id}/decline") public ApiResponse<RoomView> decline(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) { return ApiResponse.ok(rooms.decline(me, id)); }
     @PostMapping("/rooms/{id}/leave") public ApiResponse<RoomView> leave(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) { return ApiResponse.ok(rooms.leave(me, id)); }
     @PostMapping("/rooms/{id}/ready") public ApiResponse<RoomView> ready(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id, @Valid @RequestBody ReadyRequest req) { return ApiResponse.ok(rooms.ready(me, id, req.ready())); }
+    /** Ludo lobby: pick a free colour (seat 0 red, 1 green, 2 yellow, 3 blue); 409 when someone else has it. */
+    @PostMapping("/rooms/{id}/color") public ApiResponse<RoomView> color(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id, @Valid @RequestBody ColorRequest req) { return ApiResponse.ok(rooms.color(me, id, req.seat())); }
     @PostMapping("/rooms/{id}/start") public ApiResponse<RoomView> start(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) { return ApiResponse.ok(rooms.start(me, id)); }
     @PostMapping("/rooms/{id}/action") public ApiResponse<RoomView> action(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id, @Valid @RequestBody ActionRequest req) { return ApiResponse.ok(rooms.action(me, id, req)); }
     @PostMapping("/rooms/{id}/rematch") public ApiResponse<RoomView> rematch(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) { return ApiResponse.ok(rooms.rematch(me, id)); }

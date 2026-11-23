@@ -723,4 +723,99 @@ class RoomServiceTest {
         service.leave(carolAuth, solo.id());
         assertThatThrownBy(() -> service.rematch(carolAuth, solo.id())).hasMessageContaining("finished");  // abandoned, not finished
     }
+
+    // ------------------------------------------------------------------ tester round 23 Nov
+
+    @Test
+    void ludoColoursAreUniqueAndPickedInTheLobby() {
+        RoomView v = ludoRoom(bob, carol);
+        service.join(bobAuth, v.id());
+        assertThat(service.get(bobAuth, v.id()).mySeat()).isEqualTo(1);
+        // bob takes blue (seat 3); alice can't take it any more, carol joining gets a free colour
+        assertThat(service.color(bobAuth, v.id(), 3).mySeat()).isEqualTo(3);
+        assertThatThrownBy(() -> service.color(aliceAuth, v.id(), 3)).hasMessageContaining("taken");
+        assertThat(service.color(aliceAuth, v.id(), 2).mySeat()).isEqualTo(2);
+        assertThat(service.join(carolAuth, v.id()).mySeat()).isZero();
+        assertThatThrownBy(() -> service.color(carolAuth, v.id(), 2)).hasMessageContaining("taken");
+        assertThatThrownBy(() -> service.color(carolAuth, v.id(), 4)).isInstanceOf(ApiException.class);
+        assertThatThrownBy(() -> service.color(daveAuth, v.id(), 1)).hasMessageContaining("not in this room");
+        RoomView seen = service.get(aliceAuth, v.id());
+        assertThat(seen.players()).extracting(RoomPlayerView::seat).containsExactlyInAnyOrder(0, 2, 3);
+        // everyone ready (host included) and nobody still invited: the match starts by itself, seats = colours
+        service.ready(bobAuth, v.id(), true);
+        service.ready(carolAuth, v.id(), true);
+        assertThat(roomStore.get(v.id()).getState()).isEqualTo(RoomState.LOBBY);
+        RoomView started = service.ready(aliceAuth, v.id(), true);
+        assertThat(started.state()).isEqualTo("PLAYING");
+        JsonNode m = Json.MAPPER.valueToTree(started.match());
+        assertThat(m.get("seats").toString()).isEqualTo("[0,2,3]");
+        assertThat(m.get("turnSeat").asInt()).isZero();
+        assertThatThrownBy(() -> service.color(aliceAuth, v.id(), 1)).hasMessageContaining("no longer open");
+        // only the player whose turn it is may roll
+        assertThatThrownBy(() -> service.action(bobAuth, v.id(), new ActionRequest("{\"roll\":true}"))).hasMessageContaining("Not your turn");
+        // chess has no colours to pick
+        RoomView chess = service.create(aliceAuth, new CreateRoom("CHESS", null, null, 2, List.of(dave)));
+        assertThatThrownBy(() -> service.color(aliceAuth, chess.id(), 1)).hasMessageContaining("Ludo");
+    }
+
+    @Test
+    void autoStartWaitsForPendingInvitesAndTheHost() {
+        RoomView v = ludoRoom(bob, carol);
+        service.join(bobAuth, v.id());
+        service.ready(aliceAuth, v.id(), true);
+        service.ready(bobAuth, v.id(), true);
+        assertThat(roomStore.get(v.id()).getState()).as("carol is still invited").isEqualTo(RoomState.LOBBY);
+        service.decline(carolAuth, v.id());
+        service.ready(bobAuth, v.id(), false);
+        assertThat(service.ready(bobAuth, v.id(), true).state()).isEqualTo("PLAYING");
+    }
+
+    @Test
+    void aLeaverNoLongerSeesTheMatchAndIsNotFramedWhileTheOthersPlayOn() {
+        RoomView x = service.create(aliceAuth, new CreateRoom("LUDO", null, null, null, List.of(bob, dave)));
+        service.join(bobAuth, x.id()); service.join(daveAuth, x.id());
+        service.ready(bobAuth, x.id(), true); service.ready(daveAuth, x.id(), true);
+        service.start(aliceAuth, x.id());
+        clearInvocations(events);
+        RoomView gone = service.leave(bobAuth, x.id());
+        assertThat(gone.state()).isEqualTo("PLAYING");
+        assertThat(frames()).extracting(DomainEvents.RealtimeFrame::userId).containsOnly(alice, dave);
+        assertThat(service.list(bobAuth, "active", 0)).isEmpty();
+        assertThat(service.list(aliceAuth, "active", 0)).singleElement().satisfies(r -> assertThat(r.state()).isEqualTo("PLAYING"));
+        assertThat(service.list(daveAuth, "active", 0)).hasSize(1);
+        clearInvocations(events);
+        service.tick(x.id(), t0.plusSeconds(31));       // the game goes on for the others
+        assertThat(frames()).extracting(DomainEvents.RealtimeFrame::userId).doesNotContain(bob).isNotEmpty();
+        service.leave(daveAuth, x.id());
+        assertThat(service.list(bobAuth, "finished", 0)).isEmpty();
+        assertThat(service.list(aliceAuth, "finished", 0)).hasSize(1);
+    }
+
+    @Test
+    void anIdlePlayerIsPlayedByTheRobotFiveTimesThenEliminated() {
+        RoomView x = service.create(aliceAuth, new CreateRoom("LUDO", null, null, null, List.of(bob, dave)));
+        service.join(bobAuth, x.id()); service.join(daveAuth, x.id());
+        service.ready(bobAuth, x.id(), true); service.ready(daveAuth, x.id(), true);
+        service.start(aliceAuth, x.id());
+        Instant now = t0;
+        boolean sawAway = false;
+        for (int i = 0; i < 400 && roomStore.get(x.id()).getState() == RoomState.PLAYING; i++) {
+            JsonNode s = Json.read(roomStore.get(x.id()).getStateJson());
+            if (s.withArray("eliminated").size() > 0) break;
+            if (s.withArray("away").size() > 0) sawAway = true;
+            now = Instant.ofEpochMilli(s.path("turnEndsAt").asLong());
+            service.tick(x.id(), now);
+        }
+        JsonNode s = Json.read(roomStore.get(x.id()).getStateJson());
+        assertThat(sawAway).isTrue();
+        assertThat(s.withArray("eliminated").size()).isPositive();
+        int out = s.withArray("eliminated").get(0).asInt();
+        assertThat(s.get("tokens").get(String.valueOf(out)).size()).isZero();
+        assertThat(s.path("robotTurns").path(String.valueOf(out)).asInt()).isEqualTo(LudoEngine.MAX_ROBOT_TURNS);
+        // the eliminated player still follows the match (and will see the final ranking) but can't act
+        UUID outUser = roomStore.get(x.id()) == null ? null : playerStore.values().stream().filter(p -> p.getRoomId().equals(x.id()) && p.getSeat() == out).findFirst().orElseThrow().getUserId();
+        AuthenticatedUser outAuth = outUser.equals(alice) ? aliceAuth : outUser.equals(bob) ? bobAuth : daveAuth;
+        assertThat(service.get(outAuth, x.id()).myTurn()).isFalse();
+        assertThatThrownBy(() -> service.action(outAuth, x.id(), new ActionRequest("{\"roll\":true}"))).hasMessageContaining("eliminated");
+    }
 }

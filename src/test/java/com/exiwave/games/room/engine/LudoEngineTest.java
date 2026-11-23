@@ -182,7 +182,7 @@ class LudoEngineTest {
         assertThat(engine.tick(s, t0.plusSeconds(29))).isSameAs(s);
         String after = engine.tick(s, t0.plusSeconds(31));
         assertThat(after).isNotEqualTo(s);
-        assertThat(logTypes(after)).contains("timeout", "roll");
+        assertThat(logTypes(after)).contains("away", "robot", "roll");   // a human timing out is away; the robot plays (23 Nov)
         assertThat(node(after).get("rolls").asInt()).isGreaterThan(0);
         // the idle player's whole turn chain is played: the turn now belongs to seat 1 (or the game went on)
         assertThat(node(after).get("turnSeat").asInt()).isEqualTo(1);
@@ -288,6 +288,9 @@ class LudoEngineTest {
         assertThat(v.has("rolls")).isFalse();
         assertThat(v.get("mySeat").asInt()).isEqualTo(1);
         assertThat(v.withArray("log").size()).isLessThanOrEqualTo(LudoEngine.LOG_SIZE);
-        assertThat(v.get("tokens").get("0")).hasSize(4);
+        assertThat(v.get("tokens").get("1")).hasSize(4);
+        // seat 0 idled through five robot turns and was eliminated (tokens taken off the board)
+        assertThat(v.get("eliminated").toString()).isEqualTo("[0]");
+        assertThat(v.get("tokens").get("0").size()).isZero();
     }
 }

@@ -25,6 +25,8 @@ public final class RoomDtos {
     public record SoloRequest(@NotBlank @Pattern(regexp = "(?i)[A-Z_]{2,16}") String game, String mode, @Min(0) @Max(3) Integer bots, String difficulty) {}
     public record InviteRequest(@NotEmpty @Size(max = 6) List<UUID> userIds) {}
     public record ReadyRequest(boolean ready) {}
+    /** Ludo colour = seat: 0 red, 1 green, 2 yellow, 3 blue. */
+    public record ColorRequest(@Min(0) @Max(3) int seat) {}
     /** Engine action as a JSON object string; may carry a "nonce" so a retried request is not applied twice. */
     public record ActionRequest(@NotBlank @Size(max = 4000) String payload) {}
     /** Body of the retired {@code POST /queue}; kept so the endpoint can answer 410 instead of 400. */

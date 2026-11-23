@@ -14,7 +14,9 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -34,6 +36,8 @@ import java.util.Optional;
 public class MediaSearch {
     private static final Logger log = LoggerFactory.getLogger(MediaSearch.class);
     static final int MAX_QUERY = 120;
+    /** How many results the in-chat player gets: the first plays, the rest are "related songs" and the fallback when a video can't be embedded. */
+    static final int MAX_RESULTS = 8;
 
     public record Video(String id, String title, String channel) {}
     public record Track(String id, String title, String artist) {}
@@ -76,23 +80,28 @@ public class MediaSearch {
 
     /** Top Spotify track for the query (app-only token, cached until shortly before it expires). */
     public Optional<Track> topSpotifyTrack(String query) {
+        return spotifyTracks(query).stream().findFirst();
+    }
+
+    /** Top Spotify tracks for the query (at most {@link #MAX_RESULTS}); empty when not configured or on failure. */
+    public List<Track> spotifyTracks(String query) {
         String q = clean(query);
-        if (q.isEmpty() || !spotifyLookupEnabled()) return Optional.empty();
+        if (q.isEmpty() || !spotifyLookupEnabled()) return List.of();
         try {
             String token = spotifyToken();
-            if (token == null) return Optional.empty();
-            URI uri = URI.create(spotifyApi + "?type=track&limit=1&market=IN&q=" + enc(q));
+            if (token == null) return List.of();
+            URI uri = URI.create(spotifyApi + "?type=track&limit=" + MAX_RESULTS + "&market=IN&q=" + enc(q));
             HttpResponse<String> r = http.send(HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(4))
                     .header("Authorization", "Bearer " + token).GET().build(), HttpResponse.BodyHandlers.ofString());
-            if (r.statusCode() == 401) { spotifyToken = null; return Optional.empty(); }
-            if (r.statusCode() != 200) { log.warn("Spotify search returned HTTP {}", r.statusCode()); return Optional.empty(); }
-            return parseSpotify(mapper.readTree(r.body()));
+            if (r.statusCode() == 401) { spotifyToken = null; return List.of(); }
+            if (r.statusCode() != 200) { log.warn("Spotify search returned HTTP {}", r.statusCode()); return List.of(); }
+            return parseSpotifyAll(mapper.readTree(r.body()));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return Optional.empty();
+            return List.of();
         } catch (Exception e) {
             log.warn("Spotify search failed: {}", e.getClass().getSimpleName());
-            return Optional.empty();
+            return List.of();
         }
     }
 
@@ -117,14 +126,20 @@ public class MediaSearch {
     }
 
     static Optional<Track> parseSpotify(JsonNode root) {
+        return parseSpotifyAll(root).stream().findFirst();
+    }
+
+    static List<Track> parseSpotifyAll(JsonNode root) {
+        List<Track> out = new ArrayList<>();
         for (JsonNode item : root.path("tracks").path("items")) {
             String id = item.path("id").asText("");
             if (!id.matches("[A-Za-z0-9]{10,40}")) continue;
             StringBuilder artists = new StringBuilder();
             for (JsonNode a : item.path("artists")) { if (artists.length() > 0) artists.append(", "); artists.append(a.path("name").asText("")); }
-            return Optional.of(new Track(id, item.path("name").asText(""), artists.toString()));
+            out.add(new Track(id, item.path("name").asText(""), artists.toString()));
+            if (out.size() >= MAX_RESULTS) break;
         }
-        return Optional.empty();
+        return out;
     }
 
     static String clean(String q) {
@@ -136,31 +151,42 @@ public class MediaSearch {
 
     /** Top embeddable YouTube video for the query, when a key is configured. */
     public Optional<Video> topYoutubeVideo(String query) {
+        return youtubeVideos(query).stream().findFirst();
+    }
+
+    /** Top embeddable YouTube videos for the query (at most {@link #MAX_RESULTS}); empty without a key or on failure. */
+    public List<Video> youtubeVideos(String query) {
         String q = clean(query);
-        if (q.isEmpty() || youtubeKey.isEmpty()) return Optional.empty();
+        if (q.isEmpty() || youtubeKey.isEmpty()) return List.of();
         try {
-            URI uri = URI.create("https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=1&videoEmbeddable=true&safeSearch=moderate&q="
+            URI uri = URI.create("https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=" + MAX_RESULTS + "&videoEmbeddable=true&videoSyndicated=true&safeSearch=moderate&q="
                     + enc(q) + "&key=" + enc(youtubeKey));
             HttpResponse<String> r = http.send(HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(4)).GET().build(), HttpResponse.BodyHandlers.ofString());
-            if (r.statusCode() != 200) { log.warn("YouTube search returned HTTP {}", r.statusCode()); return Optional.empty(); }
-            return parseYoutube(mapper.readTree(r.body()));
+            if (r.statusCode() != 200) { log.warn("YouTube search returned HTTP {}", r.statusCode()); return List.of(); }
+            return parseYoutubeAll(mapper.readTree(r.body()));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return Optional.empty();
+            return List.of();
         } catch (Exception e) {
             log.warn("YouTube search failed: {}", e.getClass().getSimpleName());
-            return Optional.empty();
+            return List.of();
         }
     }
 
     static Optional<Video> parseYoutube(JsonNode root) {
+        return parseYoutubeAll(root).stream().findFirst();
+    }
+
+    static List<Video> parseYoutubeAll(JsonNode root) {
+        List<Video> out = new ArrayList<>();
         for (JsonNode item : root.path("items")) {
             String id = item.path("id").path("videoId").asText("");
             if (id.matches("[A-Za-z0-9_-]{6,20}")) {
-                return Optional.of(new Video(id, item.path("snippet").path("title").asText(""), item.path("snippet").path("channelTitle").asText("")));
+                out.add(new Video(id, item.path("snippet").path("title").asText(""), item.path("snippet").path("channelTitle").asText("")));
+                if (out.size() >= MAX_RESULTS) break;
             }
         }
-        return Optional.empty();
+        return out;
     }
 
     /** Data for the app's in-Exi player (action {@code youtube.handoff} / {@code spotify.handoff}). */
@@ -169,13 +195,16 @@ public class MediaSearch {
         Map<String, Object> d = new LinkedHashMap<>();
         d.put("query", q);
         if ("spotify".equals(service)) {
-            Optional<Track> t = topSpotifyTrack(q);
+            List<Track> all = spotifyTracks(q);
+            Optional<Track> t = all.stream().findFirst();
             if (t.isPresent()) {
                 d.put("trackId", t.get().id());
                 d.put("title", t.get().title());
                 d.put("artist", t.get().artist());
                 d.put("uri", "spotify:track:" + t.get().id());
                 d.put("url", "https://open.spotify.com/track/" + t.get().id());
+                // The rest play in the same in-chat player (skip / "related songs").
+                d.put("tracks", all.stream().map(x -> Map.of("trackId", x.id(), "title", x.title(), "artist", x.artist())).toList());
             } else {
                 d.put("uri", "spotify:search:" + enc(q));
                 d.put("url", "https://open.spotify.com/search/" + enc(q));
@@ -183,12 +212,15 @@ public class MediaSearch {
             d.put("note", "Plays in ExiWave's Spotify player; hold to open the Spotify app.");
             return d;
         }
-        Optional<Video> v = topYoutubeVideo(q);
+        List<Video> vids = youtubeVideos(q);
+        Optional<Video> v = vids.stream().findFirst();
         if (v.isPresent()) {
             d.put("videoId", v.get().id());
             d.put("title", v.get().title());
             d.put("channel", v.get().channel());
             d.put("url", "https://m.youtube.com/watch?v=" + v.get().id());
+            // Related songs for the in-chat player, and the fallback when the owner blocked embedding of one.
+            d.put("videos", vids.stream().map(x -> Map.of("videoId", x.id(), "title", x.title(), "channel", x.channel())).toList());
         } else {
             d.put("url", "https://m.youtube.com/results?search_query=" + enc(q));
         }
