@@ -28,6 +28,10 @@ class CallAndAssistantIT extends AbstractIT {
         assertThat(accepted.get("state").asText()).isEqualTo("ACCEPTED");
         postJson("/api/v1/calls/" + id + "/signal", b, Map.of("kind", "answer", "payload", "sdp-answer")).andExpect(status(200));
         postJson("/api/v1/calls/" + id + "/signal", b, Map.of("kind", "screen-share", "payload", "on")).andExpect(status(200));
+        // TC-128: "on hold" (a SIM call took over) is relayed like any other signal; unknown kinds are still refused.
+        postJson("/api/v1/calls/" + id + "/signal", b, Map.of("kind", "hold", "payload", "{\"on\":true}")).andExpect(status(200));
+        postJson("/api/v1/calls/" + id + "/signal", b, Map.of("kind", "hold", "payload", "{\"on\":false}")).andExpect(status(200));
+        postJson("/api/v1/calls/" + id + "/signal", b, Map.of("kind", "not-a-kind", "payload", "x")).andExpect(status(400));
         JsonNode connected = data(postJson("/api/v1/calls/" + id + "/connected", a).andExpect(status(200)).andReturn());
         assertThat(connected.get("state").asText()).isEqualTo("CONNECTED");
         assertThat(connected.get("screenShare").asBoolean()).isTrue();

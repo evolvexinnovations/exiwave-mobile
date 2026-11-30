@@ -282,6 +282,7 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
         GroupMember m = requireMember(groupId, me.userId());
         if (g.isCommunityManaged()) throw ApiException.invalidState("Leave the community to stop getting its announcements. You can mute them instead.");
         List<GroupMember> all = members.findByGroupId(groupId);
+        UUID newOwner = null;
         if (m.getRole() == GroupMember.Role.OWNER) {
             // Hand ownership to the longest-standing admin, else member; delete when empty.
             Optional<GroupMember> next = all.stream().filter(x -> !x.getUserId().equals(me.userId()))
@@ -295,11 +296,14 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
             }
             next.get().setRole(GroupMember.Role.OWNER);
             members.save(next.get());
+            newOwner = next.get().getUserId();
         }
         members.delete(m);
         // WhatsApp: leaving is quiet — only the admins (and your own devices) are told, not every member.
         List<UUID> told = new ArrayList<>(members.findByGroupId(groupId).stream().filter(GroupMember::isAdmin).map(GroupMember::getUserId).toList());
         told.add(me.userId());
+        // The member who just became owner (when the owner left) must learn it too, even if they weren't an admin.
+        if (newOwner != null && !told.contains(newOwner)) told.add(newOwner);
         events.publishEvent(new DomainEvents.GroupEvent(groupId, "group.member-left", me.userId(), me.userId(), told));
     }
 

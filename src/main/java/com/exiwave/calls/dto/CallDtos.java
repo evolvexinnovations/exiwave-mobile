@@ -44,8 +44,8 @@ public final class CallDtos {
                                 @jakarta.validation.constraints.PositiveOrZero @jakarta.validation.constraints.Max(1_000) Integer reconnects,
                                 @jakarta.validation.constraints.PositiveOrZero @jakarta.validation.constraints.Max(600_000) Long setupMs) {}
 
-    /** Opaque signalling payload (SDP offer/answer, ICE candidate, screen-share toggle); relayed, never parsed. */
-    public record Signal(@NotBlank @Pattern(regexp = "offer|answer|ice-candidate|screen-share|renegotiate|mute") String kind,
+    /** Opaque signalling payload (SDP offer/answer, ICE candidate, screen-share toggle, hold on/off during a SIM call — TC-128); relayed, never parsed. */
+    public record Signal(@NotBlank @Pattern(regexp = "offer|answer|ice-candidate|screen-share|renegotiate|mute|hold") String kind,
                          @NotNull @Size(max = 65536) String payload) {}
 
     public record IceServer(List<String> urls, String username, String credential) {}
