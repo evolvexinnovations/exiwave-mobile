@@ -30,9 +30,18 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * Database-backed workflow engine (no extra infrastructure — see ADR-C03). Queued executions are claimed
  * with {@code FOR UPDATE SKIP LOCKED}, so several ECS tasks can run workers safely. Guarantees:
- * bounded concurrency per instance, a hard execution deadline, a cap on node runs, DAG-only graphs
- * (validated on publish), bounded per-node retries for transient failures, per-node timeouts,
- * cooperative cancellation, and recovery of executions orphaned by a crashed instance.
+ * bounded concurrency per instance, a fair share per organization, a hard execution deadline, a cap on node runs,
+ * DAG-only graphs (validated on publish), bounded per-node retries for transient failures, per-node timeouts,
+ * cooperative cancellation, a checkpoint after every step, and resumption of executions whose instance died.
+ *
+ * <p>Latency: a newly queued execution wakes the dispatcher right after its transaction commits, and a worker that
+ * finishes claims the next one at once. The poll interval is only a safety net (measured before this change: with
+ * 2 workers and a 1 s poll, at most 2 executions could start per second, so 40 runs fired together took 9.7 s at p50).</p>
+ *
+ * <p>Resuming after a restart never repeats a step whose effect is uncertain: before a step with side effects
+ * (email, SMS, notification, writing API call, record or order update) runs, the checkpoint names it as in flight.
+ * If the instance dies then, the execution fails with INTERRUPTED_UNCERTAIN and waits for a person to check and
+ * Resume it; pure steps (conditions, transforms, lookups) are simply run again.</p>
  */
 @Component
 public class ExecutionEngine {
@@ -56,6 +65,10 @@ public class ExecutionEngine {
     private final ExecutorService pool;
     private final ExecutorService nodePool;
     private final AtomicLong processed = new AtomicLong();
+    private final ExecutorService kicker = Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r, "exi-wf-kick"); t.setDaemon(true); return t; });
+    private final java.util.concurrent.atomic.AtomicBoolean kickPending = new java.util.concurrent.atomic.AtomicBoolean();
+    private static final int MAX_RESUMES = 3;
+    private static final int MAX_CHECKPOINT_CHARS = 64_000;
 
     public ExecutionEngine(ConnectProperties props, ConnectRepositories.Executions executions, ConnectRepositories.NodeExecutions nodeRuns,
                            ConnectRepositories.Workflows workflows, ConnectRepositories.Versions versions, ConnectRepositories.Requests requests,
@@ -73,7 +86,8 @@ public class ExecutionEngine {
         this.tx = new TransactionTemplate(txm);
         this.clock = clock;
         this.metrics = metrics;
-        this.instanceId = core.realtime().instanceId();
+        // one id per JVM start: a restarted container counts as a different (dead) owner for its old executions
+        this.instanceId = cut(core.realtime().instanceId(), 48) + "-" + UUID.randomUUID().toString().substring(0, 8);
         int workers = Math.max(1, props.engine().workers());
         this.slots = new Semaphore(workers);
         this.pool = Executors.newFixedThreadPool(workers, r -> { Thread t = new Thread(r, "exi-wf-" + UUID.randomUUID().toString().substring(0, 4)); t.setDaemon(true); return t; });
@@ -82,8 +96,25 @@ public class ExecutionEngine {
 
     @PreDestroy
     void stop() {
+        kicker.shutdown();
         pool.shutdown();
         nodePool.shutdown();
+    }
+
+    /** A new execution was queued (or a waiting one became due): look for work now instead of at the next poll. */
+    @org.springframework.transaction.event.TransactionalEventListener(phase = org.springframework.transaction.event.TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    public void onQueued(ExecutionQueued e) { kick(); }
+
+    /** Published by {@link ExecutionService} whenever an execution enters QUEUED. */
+    public record ExecutionQueued(UUID executionId) {}
+
+    void kick() {
+        if (!props.engine().enabled() || !kickPending.compareAndSet(false, true)) return;
+        try {
+            kicker.execute(() -> { kickPending.set(false); dispatch(); });
+        } catch (RejectedExecutionException e) {
+            kickPending.set(false);
+        }
     }
 
     // ---------------------------------------------------------------- scheduling loops
@@ -109,19 +140,20 @@ public class ExecutionEngine {
                 } finally {
                     processed.incrementAndGet();
                     slots.release();
+                    kick(); // claim the next queued execution right away (continuous drain)
                 }
             });
         }
     }
 
-    /** Claims the oldest queued execution (SKIP LOCKED) and marks it RUNNING. */
+    /** Claims the oldest due queued execution of an organization below its running share (SKIP LOCKED), marks it RUNNING and owned by this instance. */
     UUID claim() {
         return tx.execute(s -> {
-            List<UUID> ids = executions.claimNextQueued();
+            List<UUID> ids = executions.claimNextFair(clock.instant(), props.engine().maxRunningPerOrg());
             if (ids.isEmpty()) return null;
             WorkflowExecution e = executions.findById(ids.get(0)).orElse(null);
             if (e == null) return null;
-            e.setStatus(ExecutionStatus.RUNNING).setStartedAt(clock.instant());
+            e.setStatus(ExecutionStatus.RUNNING).setStartedAt(clock.instant()).setClaimedBy(instanceId).setResumeAt(null);
             executions.save(e);
             return e.getId();
         });
@@ -158,17 +190,43 @@ public class ExecutionEngine {
         }
     }
 
-    /** Executions left RUNNING by a crashed/redeployed instance are closed as TIMED_OUT. */
-    @Scheduled(fixedDelayString = "PT60S", initialDelayString = "PT30S")
+    /**
+     * Executions owned by an instance that stopped sending heartbeats (crashed or redeployed) go back to the queue and
+     * continue from their last checkpoint (at most {@value #MAX_RESUMES} times). Executions without an owner (started
+     * before checkpoints existed) and still RUNNING long after their deadline are closed as TIMED_OUT, as before.
+     */
+    @Scheduled(fixedDelayString = "PT20S", initialDelayString = "PT30S")
     public void recover() {
-        Instant cutoff = clock.instant().minus(props.engine().maxExecutionTime()).minus(Duration.ofMinutes(2));
+        if (!props.engine().enabled()) return;
+        Instant now = clock.instant();
         try {
+            List<String> alive = new ArrayList<>(heartbeats.aliveSince(now.minus(Duration.ofSeconds(60))));
+            alive.add(instanceId);
+            for (WorkflowExecution e : executions.findRunningOwnedByOthers(alive)) {
+                Boolean requeued = tx.execute(s -> executions.findById(e.getId()).filter(x -> x.getStatus() == ExecutionStatus.RUNNING && x.getClaimedBy() != null && !alive.contains(x.getClaimedBy())).map(x -> {
+                    if (x.getResumeCount() >= MAX_RESUMES) return false;
+                    x.setStatus(ExecutionStatus.QUEUED).setClaimedBy(null).setResumeCount(x.getResumeCount() + 1);
+                    executions.save(x);
+                    return true;
+                }).orElse(null));
+                if (Boolean.FALSE.equals(requeued))
+                    finish(e.getId(), ExecutionStatus.FAILED, null, "RESUME_LIMIT", "The server running this execution stopped " + MAX_RESUMES + " times; it was not resumed again.", e.getNodeCount());
+                if (Boolean.TRUE.equals(requeued)) {
+                    log.warn("execution {} resumed: its instance {} stopped", e.getId(), e.getClaimedBy());
+                    metrics.counter("exiwave.connect.execution.resumed").increment();
+                }
+            }
+            if (!alive.isEmpty()) kick();
+            Instant cutoff = now.minus(props.engine().maxExecutionTime()).minus(Duration.ofMinutes(2));
             for (WorkflowExecution e : executions.findStuckRunning(cutoff))
-                finish(e.getId(), ExecutionStatus.TIMED_OUT, null, "INTERRUPTED", "The execution was interrupted (server restarted) and did not finish.", e.getNodeCount());
+                if (e.getClaimedBy() == null)
+                    finish(e.getId(), ExecutionStatus.TIMED_OUT, null, "INTERRUPTED", "The execution was interrupted (server restarted) and did not finish.", e.getNodeCount());
         } catch (RuntimeException ex) {
-            log.warn("recovery sweep failed: {}", ex.getClass().getSimpleName());
+            log.warn("recovery sweep failed: {}", ex.toString());
         }
     }
+
+
 
     @Scheduled(fixedDelayString = "PT15S", initialDelayString = "PT2S")
     public void heartbeat() {
@@ -179,6 +237,7 @@ public class ExecutionEngine {
                 EngineHeartbeat hb = heartbeats.findById(instanceId).orElseGet(() -> new EngineHeartbeat(instanceId, now));
                 hb.beat(now, processed.get());
                 heartbeats.save(hb);
+                heartbeats.deleteOlderThan(now.minus(Duration.ofDays(1)));
             });
         } catch (RuntimeException e) {
             log.debug("heartbeat failed: {}", e.getClass().getSimpleName());
@@ -186,10 +245,42 @@ public class ExecutionEngine {
     }
 
     // ---------------------------------------------------------------- execution
+    /** Steps whose effect leaves ExiWave and can't be undone or safely repeated. */
+    static boolean hasSideEffects(NodeType type, Node node) {
+        return switch (type) {
+            case SEND_EMAIL, SEND_SMS, SEND_NOTIFICATION, UPDATE_RECORD, ORDER_UPDATE -> true;
+            case CALL_API -> {
+                String m = node.cfg().get("method") == null ? "GET" : String.valueOf(node.cfg().get("method")).toUpperCase(Locale.ROOT);
+                yield !(m.equals("GET") || m.equals("HEAD"));
+            }
+            default -> false; // logic, lookups; tickets, review tasks and alerts are idempotent per execution + step
+        };
+    }
+
+    /** What the engine needs to continue an execution: saved after every step. */
+    record Checkpoint(List<String> queue, List<String> visited, int seq, Map<String, Object> vars, String inFlight) {
+        String json() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("v", 1); m.put("queue", queue); m.put("visited", visited); m.put("seq", seq); m.put("vars", vars); m.put("inFlight", inFlight);
+            String s = Json.write(m);
+            return s.length() <= MAX_CHECKPOINT_CHARS ? s : Json.write(Map.of("v", 1, "tooLarge", true, "seq", seq));
+        }
+        @SuppressWarnings("unchecked")
+        static Checkpoint parse(String json) {
+            if (json == null || json.isBlank()) return null;
+            Map<String, Object> m = Json.map(json);
+            if (Boolean.TRUE.equals(m.get("tooLarge"))) return new Checkpoint(null, null, ((Number) m.getOrDefault("seq", 0)).intValue(), null, null);
+            return new Checkpoint((List<String>) m.getOrDefault("queue", List.of()), (List<String>) m.getOrDefault("visited", List.of()),
+                    ((Number) m.getOrDefault("seq", 0)).intValue(), (Map<String, Object>) m.getOrDefault("vars", Map.of()), (String) m.get("inFlight"));
+        }
+    }
+
     void run(UUID id) {
         WorkflowExecution ex = executions.findById(id).orElse(null);
         if (ex == null || ex.getStatus() != ExecutionStatus.RUNNING) return;
         MDC.put("executionId", id.toString());
+        MDC.put("orgId", String.valueOf(ex.getOrgId()));
+        MDC.put("workflowId", String.valueOf(ex.getWorkflowId()));
         try {
             long t0 = System.nanoTime();
             String defJson = ex.getVersionId() != null ? versions.findById(ex.getVersionId()).map(WorkflowVersion::getDefinition).orElse(null) : ex.getDefinition();
@@ -204,9 +295,39 @@ public class ExecutionEngine {
             Map<String, List<Edge>> outgoing = new HashMap<>();
             for (Edge e : def.edges()) outgoing.computeIfAbsent(e.source(), k -> new ArrayList<>()).add(e);
 
-            Deque<String> queue = new ArrayDeque<>(List.of(trigger.id()));
-            Set<String> visited = new HashSet<>();
-            int seq = 0;
+            Deque<String> queue;
+            Set<String> visited;
+            int seq;
+            Checkpoint cp = Checkpoint.parse(ex.getCheckpoint());
+            if (cp == null) {
+                queue = new ArrayDeque<>(List.of(trigger.id()));
+                visited = new LinkedHashSet<>();
+                seq = 0;
+            } else {
+                // continue an interrupted (or manually resumed) execution from its last checkpoint
+                if (cp.queue() == null) { finish(id, ExecutionStatus.FAILED, ctx, "RESUME_UNSAFE", "The execution's saved state was too large to continue it safely. Use Retry to start it again.", cp.seq()); return; }
+                if (cp.inFlight() != null) {
+                    Node n = def.node(cp.inFlight());
+                    String label = n == null || n.label() == null || n.label().isBlank() ? cp.inFlight() : n.label();
+                    finish(id, ExecutionStatus.FAILED, ctx, "INTERRUPTED_UNCERTAIN", "The server stopped while step \"" + label
+                            + "\" was running, so ExiWave can't tell whether it finished (an email, message or update may already have gone out). Check it, then use Resume to run that step again.", cp.seq());
+                    return;
+                }
+                queue = new ArrayDeque<>(cp.queue());
+                visited = new LinkedHashSet<>(cp.visited());
+                seq = cp.seq();
+                ctx.userVars().putAll(cp.vars());
+                for (NodeExecution r : nodeRuns.findByExecutionIdOrderBySeq(id)) {
+                    if (!visited.contains(r.getNodeId())) continue;
+                    Object out = r.getOutput() == null ? null : Json.any(r.getOutput());
+                    if (out instanceof Map<?, ?> m && Boolean.TRUE.equals(m.get("truncated"))) {
+                        finish(id, ExecutionStatus.FAILED, ctx, "RESUME_UNSAFE", "Step \"" + r.getLabel() + "\" produced more data than is kept, so the execution can't continue from where it stopped. Use Retry to start it again.", seq);
+                        return;
+                    }
+                    ctx.nodeOutput(r.getNodeId(), out);
+                }
+                log.info("execution {} continues from step {} (resume {})", id, seq, ex.getResumeCount());
+            }
             Object lastOutput = null;
             while (!queue.isEmpty()) {
                 if (clock.instant().isAfter(deadline)) {
@@ -227,24 +348,38 @@ public class ExecutionEngine {
                 NodeType type = node == null ? null : NodeType.parse(node.type()).orElse(null);
                 if (type == null) { finish(id, ExecutionStatus.FAILED, ctx, "INVALID_DEFINITION", "Unknown step " + nodeId + ".", seq); return; }
 
+                if (hasSideEffects(type, node) && !ex.isTestRun()) {
+                    // in flight: if this instance dies now, the step is not repeated blindly
+                    List<String> q = new ArrayList<>(queue); q.add(0, nodeId);
+                    List<String> v = new ArrayList<>(visited); v.remove(nodeId);
+                    checkpoint(id, new Checkpoint(q, v, seq, ctx.userVars(), nodeId), seq);
+                }
                 Step step = runNode(node, type, ctx, deadline);
                 seq++;
                 Object output = step.failure != null ? failureOutput(step.failure) : step.result.output();
-                nodeRuns.save(NodeExecution.create().setExecutionId(id).setNodeId(node.id()).setNodeType(type.name()).setLabel(cut(node.label(), 120))
-                        .setStatus(step.failure == null ? NodeRunStatus.SUCCEEDED : NodeRunStatus.FAILED).setAttempts(step.attempts)
-                        .setPort(step.failure == null ? step.result.port() : "error").setOutput(capJson(output)).setError(step.failure == null ? null : cut(step.failure.getMessage(), 500))
-                        .setStartedAt(step.started).setFinishedAt(step.finished).setDurationMs(Duration.between(step.started, step.finished).toMillis()).setSeq(seq));
-                ctx.nodeOutput(node.id(), output);
-                metrics.counter("exiwave.connect.node", "type", type.name(), "outcome", step.failure == null ? "ok" : "failed").increment();
-
                 String port = step.failure == null ? step.result.port() : "error";
                 List<Edge> next = outgoing.getOrDefault(node.id(), List.of()).stream().filter(e -> e.port().equals(port)).toList();
-                if (step.failure != null && next.isEmpty()) {
+                next.forEach(e -> queue.add(e.target()));
+                NodeExecution run = NodeExecution.create().setExecutionId(id).setNodeId(node.id()).setNodeType(type.name()).setLabel(cut(node.label(), 120))
+                        .setStatus(step.failure == null ? NodeRunStatus.SUCCEEDED : NodeRunStatus.FAILED).setAttempts(step.attempts)
+                        .setPort(port).setOutput(capJson(output)).setError(step.failure == null ? null : cut(step.failure.code() + ": " + step.failure.getMessage(), 500))
+                        .setStartedAt(step.started).setFinishedAt(step.finished).setDurationMs(Duration.between(step.started, step.finished).toMillis()).setSeq(seq);
+                ctx.nodeOutput(node.id(), output);
+                boolean failedHere = step.failure != null && next.isEmpty();
+                // the step's record and the checkpoint after it are written together
+                Checkpoint after = failedHere
+                        ? new Checkpoint(prepend(nodeId, queue), without(visited, nodeId), seq, ctx.userVars(), null) // Resume re-runs the failed step
+                        : new Checkpoint(new ArrayList<>(queue), new ArrayList<>(visited), seq, ctx.userVars(), null);
+                final int seqNow = seq;
+                tx.executeWithoutResult(s -> { nodeRuns.save(run); executions.saveCheckpoint(id, after.json(), seqNow); });
+                metrics.counter("exiwave.connect.node", "type", type.name(), "outcome", step.failure == null ? "ok" : "failed").increment();
+                log.debug("step {} ({}) -> {} in {} ms", node.id(), type, port, run.getDurationMs());
+
+                if (failedHere) {
                     String label = node.label() == null || node.label().isBlank() ? type.label() : node.label();
                     finish(id, ExecutionStatus.FAILED, ctx, step.failure.code(), "Step \"" + label + "\" failed: " + step.failure.getMessage(), seq);
                     return;
                 }
-                next.forEach(e -> queue.add(e.target()));
                 lastOutput = output;
             }
             Map<String, Object> out = new LinkedHashMap<>();
@@ -254,7 +389,16 @@ public class ExecutionEngine {
             metrics.timer("exiwave.connect.execution").record(Duration.ofNanos(System.nanoTime() - t0));
         } finally {
             MDC.remove("executionId");
+            MDC.remove("orgId");
+            MDC.remove("workflowId");
         }
+    }
+
+    private static List<String> prepend(String first, Collection<String> rest) { List<String> l = new ArrayList<>(); l.add(first); l.addAll(rest); return l; }
+    private static List<String> without(Collection<String> c, String x) { List<String> l = new ArrayList<>(c); l.remove(x); return l; }
+
+    private void checkpoint(UUID id, Checkpoint cp, int nodes) {
+        tx.executeWithoutResult(s -> executions.saveCheckpoint(id, cp.json(), nodes));
     }
 
     private record Step(NodeHandlers.NodeResult result, NodeFailure failure, int attempts, Instant started, Instant finished) {}

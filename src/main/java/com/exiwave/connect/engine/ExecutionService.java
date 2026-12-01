@@ -54,10 +54,17 @@ public class ExecutionService {
     private final ConnectRepositories.Conversations conversations;
     private final com.exiwave.connect.trust.TrustGate trustGate;
 
+    private final org.springframework.context.ApplicationEventPublisher events;
+
+    /** Wakes the engine right after the transaction commits (see {@link ExecutionEngine#onQueued}). */
+    private void queued(WorkflowExecution e) { events.publishEvent(new ExecutionEngine.ExecutionQueued(e.getId())); }
+
     public ExecutionService(ConnectRepositories.Executions executions, ConnectRepositories.NodeExecutions nodeRuns, ConnectRepositories.Workflows workflows,
                             ConnectRepositories.Versions versions, ConnectRepositories.Organizations orgs, ConnectRepositories.Requests requests,
                             ConnectAccess access, WorkflowService workflowService, UserDirectory directory, ConnectProperties props, AuditService audit, Clock clock,
-                            ConnectRepositories.Conversations conversations, com.exiwave.connect.trust.TrustGate trustGate) {
+                            ConnectRepositories.Conversations conversations, com.exiwave.connect.trust.TrustGate trustGate,
+                            org.springframework.context.ApplicationEventPublisher events) {
+        this.events = events;
         this.trustGate = trustGate;
         this.executions = executions;
         this.nodeRuns = nodeRuns;
@@ -103,6 +110,7 @@ public class ExecutionService {
                 .setTriggerType(def.trigger().type()).setStatus(ExecutionStatus.QUEUED).setTestRun(true)
                 .setInput(Json.write(input, MAX_INPUT_CHARS, "Input")).setDefinition(w.getDraftDefinition()).setTriggeredBy(me.userId()).setCreatedAt(now);
         executions.save(e);
+        queued(e);
         return view(e, w.getName(), directory.ref(me.userId()));
     }
 
@@ -135,7 +143,9 @@ public class ExecutionService {
                 .setTriggerType(trigger).setStatus(ExecutionStatus.QUEUED).setTestRun(false).setIdempotencyKey(key)
                 .setInput(Json.write(input == null ? Map.of() : input, MAX_INPUT_CHARS, "Input")).setTriggeredBy(triggeredBy).setCreatedAt(clock.instant());
         try {
-            return executions.saveAndFlush(e);
+            WorkflowExecution saved = executions.saveAndFlush(e);
+            queued(saved);
+            return saved;
         } catch (DataIntegrityViolationException race) {
             return executions.findByWorkflowIdAndIdempotencyKey(w.getId(), key).orElseThrow(() -> race);
         }
@@ -171,12 +181,47 @@ public class ExecutionService {
                 .setTriggerType(old.getTriggerType()).setStatus(ExecutionStatus.QUEUED).setTestRun(false).setInput(old.getInput())
                 .setTriggeredBy(me.userId()).setRetryOf(old.getId()).setCreatedAt(clock.instant());
         executions.save(e);
+        queued(e);
         requests.findByExecutionId(old.getId()).ifPresent(r -> {
             r.setExecutionId(e.getId()).setStatus(RequestStatus.SUBMITTED).setStatusNote("Reprocessing").setUpdatedAt(clock.instant());
             requests.save(r);
         });
         audit.recordOrg(orgId, me.userId(), me.deviceId(), "EXECUTION_RETRIED", "execution", old.getId().toString(), "SUCCESS", "new " + e.getId());
         return view(e, w.getName(), directory.ref(me.userId()));
+    }
+
+    /**
+     * Continue a failed or timed-out execution from the step that stopped it, keeping everything before it (unlike
+     * Retry, which starts the whole workflow again and would repeat earlier emails or updates). Needs a checkpoint,
+     * so executions from before checkpoints existed can only be retried.
+     */
+    @Transactional
+    public ExecutionView resume(AuthenticatedUser me, UUID orgId, UUID executionId) {
+        OrgContext ctx = access.require(me, orgId, Permission.EXECUTION_MANAGE);
+        WorkflowExecution e = executions.findByIdAndOrgId(executionId, ctx.orgId()).orElseThrow(() -> ApiException.notFound("Execution"));
+        if (!(e.getStatus() == ExecutionStatus.FAILED || e.getStatus() == ExecutionStatus.TIMED_OUT))
+            throw ApiException.invalidState("Only failed or timed-out executions can be resumed.");
+        if (e.isTestRun()) throw ApiException.invalidState("Run the test again from the editor instead.");
+        if (NodeType.parse(e.getTriggerType()).map(NodeType::isConversationTrigger).orElse(false))
+            throw ApiException.invalidState("A business chat can't be resumed; the customer starts a new one by messaging the business.");
+        if (e.getCheckpoint() == null || e.getCheckpoint().contains("\"tooLarge\":true"))
+            throw ApiException.invalidState("This execution has no saved progress to continue from. Use Retry to run it again from the start.");
+        if (executions.findAll(spec(ctx.orgId(), new Filter(e.getWorkflowId(), null, null, null, null, true, null))).stream().anyMatch(x -> e.getId().equals(x.getRetryOf())))
+            throw ApiException.invalidState("This execution was already retried.");
+        Workflow w = workflows.findByIdAndOrgId(e.getWorkflowId(), ctx.orgId()).orElseThrow(() -> ApiException.notFound("Workflow"));
+        if (w.getStatus() == WorkflowStatus.DISABLED || w.getStatus() == WorkflowStatus.ARCHIVED) throw ApiException.invalidState("The workflow is disabled.");
+        backpressure(ctx.orgId());
+        // the person checked the uncertain step: run it again
+        Map<String, Object> cp = new LinkedHashMap<>(Json.map(e.getCheckpoint()));
+        cp.put("inFlight", null);
+        String before = e.getErrorCode();
+        e.setCheckpoint(Json.write(cp)).setStatus(ExecutionStatus.QUEUED).setErrorCode(null).setErrorMessage(null).setFinishedAt(null)
+                .setDurationMs(null).setClaimedBy(null).setStartedAt(null).setOutput(null);
+        executions.save(e);
+        queued(e);
+        audit.recordOrg(orgId, me.userId(), me.deviceId(), "EXECUTION_RESUMED", "execution", e.getId().toString(), "SUCCESS", "after " + before);
+        Workflow wf = w;
+        return view(e, wf.getName(), directory.ref(me.userId()));
     }
 
     @Transactional
@@ -198,7 +243,12 @@ public class ExecutionService {
     }
 
     // ---------------------------------------------------------------- reading
-    public record Filter(UUID workflowId, ExecutionStatus status, Instant from, Instant to, String trigger, Boolean includeTests) {}
+    /** {@code attention}: failed or timed-out runs nobody has retried or resumed yet (the "needs attention" / dead-letter list). */
+    public record Filter(UUID workflowId, ExecutionStatus status, Instant from, Instant to, String trigger, Boolean includeTests, Boolean attention) {
+        public Filter(UUID workflowId, ExecutionStatus status, Instant from, Instant to, String trigger, Boolean includeTests) {
+            this(workflowId, status, from, to, trigger, includeTests, null);
+        }
+    }
 
     @Transactional(readOnly = true)
     public PageResponse<ExecutionView> list(AuthenticatedUser me, UUID orgId, Filter f, int page, int size) {
@@ -269,6 +319,13 @@ public class ExecutionService {
                 if (f.to() != null) p.add(cb.lessThan(r.get("createdAt"), f.to()));
                 if (f.trigger() != null && !f.trigger().isBlank()) p.add(cb.equal(r.get("triggerType"), f.trigger()));
                 if (!Boolean.TRUE.equals(f.includeTests())) p.add(cb.isFalse(r.get("testRun")));
+                if (Boolean.TRUE.equals(f.attention())) {
+                    p.add(r.get("status").in(ExecutionStatus.FAILED, ExecutionStatus.TIMED_OUT));
+                    var sub = q.subquery(UUID.class);
+                    var later = sub.from(WorkflowExecution.class);
+                    sub.select(later.get("id")).where(cb.equal(later.get("retryOf"), r.get("id")));
+                    p.add(cb.not(cb.exists(sub)));
+                }
             }
             return cb.and(p.toArray(new jakarta.persistence.criteria.Predicate[0]));
         };

@@ -118,8 +118,9 @@ public class ConnectController {
     public ApiResponse<PageResponse<ExecutionView>> executions(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @RequestParam(required = false) UUID workflowId,
                                                                @RequestParam(required = false) ExecutionStatus status, @RequestParam(required = false) Instant from, @RequestParam(required = false) Instant to,
                                                                @RequestParam(required = false) String trigger, @RequestParam(defaultValue = "false") boolean includeTests,
+                                                               @RequestParam(defaultValue = "false") boolean attention,
                                                                @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "25") int size) {
-        return ApiResponse.ok(executions.list(me, orgId, new ExecutionService.Filter(workflowId, status, from, to, trigger, includeTests), page, size));
+        return ApiResponse.ok(executions.list(me, orgId, new ExecutionService.Filter(workflowId, status, from, to, trigger, includeTests, attention ? Boolean.TRUE : null), page, size));
     }
     @GetMapping(value = "/orgs/{orgId}/executions/export", produces = "text/csv")
     public ResponseEntity<String> export(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @RequestParam(required = false) UUID workflowId,
@@ -129,6 +130,7 @@ public class ConnectController {
     }
     @GetMapping("/orgs/{orgId}/executions/{id}") public ApiResponse<ExecutionDetail> execution(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID id) { return ApiResponse.ok(executions.get(me, orgId, id)); }
     @PostMapping("/orgs/{orgId}/executions/{id}/retry") public ApiResponse<ExecutionView> retry(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID id) { return ApiResponse.ok(executions.retry(me, orgId, id)); }
+    @PostMapping("/orgs/{orgId}/executions/{id}/resume") public ApiResponse<ExecutionView> resume(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID id) { return ApiResponse.ok(executions.resume(me, orgId, id)); }
     @PostMapping("/orgs/{orgId}/executions/{id}/cancel") public ApiResponse<ExecutionView> cancel(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID id) { return ApiResponse.ok(executions.cancel(me, orgId, id)); }
 
     // ---- connectors

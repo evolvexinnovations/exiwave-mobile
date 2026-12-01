@@ -26,7 +26,13 @@ import java.util.regex.Pattern;
  * carries a numbered plain-text fallback in {@code text}, so clients that don't render the rich kind still work.</p>
  */
 public final class ConversationEngine {
-    public static final int MAX_STEPS_PER_TURN = 60;
+    /**
+     * Automatic steps between two pauses are bounded by the workflow itself: loops are refused on publish and a chat
+     * follows one path, so a turn can visit each step at most once (at most 500 steps, the workflow size cap). The
+     * engine enforces exactly that (a step reached twice in one turn = a corrupted definition) plus a wall-clock
+     * budget, because the customer is waiting for the reply. The old fixed cap of 60 steps ended valid workflows.
+     */
+    public static final long DEFAULT_TURN_BUDGET_MS = 30_000;
     public static final int MAX_TURNS = 200;
     public static final int MAX_TEXT = 4096;
     public static final String MAIN_MENU = "__menu";
@@ -59,7 +65,13 @@ public final class ConversationEngine {
         public static Inbound choice(String id, String token) { return new Inbound(null, id, token); }
     }
 
-    public record Trace(String nodeId, String type, String port, Object output, String note) {}
+    /** One step of a turn. {@code ms} = how long an action step took (-1 when not measured); {@code code} = failure code. */
+    public record Trace(String nodeId, String type, String port, Object output, String note, long ms, String code) {
+        public Trace(String nodeId, String type, String port, Object output, String note) { this(nodeId, type, port, output, note, -1, null); }
+    }
+
+    /** Why a turn failed: shown in the run history (the customer only gets a polite message). */
+    public record Failure(String code, String nodeId, String message) {}
 
     public record Turn(List<Map<String, Object>> replies, State state, List<Trace> trace) {}
 
@@ -74,6 +86,10 @@ public final class ConversationEngine {
     private Map<String, Object> vars = new LinkedHashMap<>();
     private Map<String, Object> nodes = new LinkedHashMap<>();
     private int steps;
+    private final Set<String> seenThisTurn = new HashSet<>();
+    private Failure failure;
+    private long turnBudgetNanos = DEFAULT_TURN_BUDGET_MS * 1_000_000L;
+    private long turnStarted;
 
     public ConversationEngine(WorkflowDefinition def, Effects fx, Map<String, Object> customer, Map<String, Object> business) {
         this.def = def;
@@ -82,13 +98,22 @@ public final class ConversationEngine {
         this.business = business == null ? Map.of() : business;
     }
 
+    /** Wall-clock budget for the automatic steps of one turn (the customer is waiting). */
+    public ConversationEngine turnBudget(java.time.Duration d) {
+        if (d != null && !d.isNegative() && !d.isZero()) turnBudgetNanos = d.toNanos();
+        return this;
+    }
+
+    /** Why the last turn failed, or null. */
+    public Failure failure() { return failure; }
+
     // ------------------------------------------------------------------ entry points
 
     /** First turn: the trigger matched; {@code triggerInput} becomes {{input.*}}. */
     public Turn start(Map<String, Object> triggerInput) {
         reset();
         Node trigger = def.trigger();
-        if (trigger == null) return end(Status.FAILED, "This workflow has no trigger.");
+        if (trigger == null) { failure = new Failure("NO_TRIGGER", null, "The workflow has no trigger."); return end(Status.FAILED, "This workflow has no trigger."); }
         input = triggerInput == null ? new LinkedHashMap<>() : new LinkedHashMap<>(triggerInput);
         nodes.put(trigger.id(), Map.of("output", input));
         trace.add(new Trace(trigger.id(), trigger.type(), "out", input, null));
@@ -107,7 +132,7 @@ public final class ConversationEngine {
         if (MAIN_MENU.equals(in.choice())) return new Turn(List.of(), withStatus(st, Status.RESTART), List.of());
         Node wait = def.node(st.waitingNode());
         NodeType t = wait == null ? null : NodeType.parse(wait.type()).orElse(null);
-        if (t == null) return end(Status.FAILED, "This conversation was updated. Say Hi to start again.");
+        if (t == null) { failure = new Failure("WAITING_STEP_GONE", st.waitingNode(), "The step this chat was waiting on no longer exists in its workflow version."); return end(Status.FAILED, "This conversation was updated. Say Hi to start again."); }
 
         // A tap on an older menu: show the current one again instead of acting on stale options.
         if (in.choice() != null && in.token() != null && !in.token().equals(st.token())) {
@@ -149,8 +174,14 @@ public final class ConversationEngine {
         Deque<String> queue = new ArrayDeque<>();
         start.forEach(e -> queue.add(e.target()));
         while (!queue.isEmpty()) {
-            if (++steps > MAX_STEPS_PER_TURN) return end(Status.FAILED, "Sorry, something went wrong. Please try again later.");
-            Node n = def.node(queue.poll());
+            String nextId = queue.poll();
+            ++steps;
+            if (!seenThisTurn.add(nextId) || steps > def.nodes().size() + 1)
+                return fail("STEP_LOOP", nextId, "Step \"" + labelOf(nextId) + "\" was reached twice while answering one message. Publish the workflow again so it is re-checked.");
+            if (System.nanoTime() - turnStarted > turnBudgetNanos)
+                return fail("TURN_TIME_BUDGET", nextId, "The automatic steps after the customer's message took longer than "
+                        + (turnBudgetNanos / 1_000_000_000L) + " s, so the chat stopped before \"" + labelOf(nextId) + "\". Check slow Call API or order steps.");
+            Node n = def.node(nextId);
             NodeType t = n == null ? null : NodeType.parse(n.type()).orElse(null);
             if (t == null) continue;
             Map<String, Object> ctx = ctx();
@@ -232,16 +263,21 @@ public final class ConversationEngine {
                 default -> {
                     if (t.isTrigger()) continue;
                     NodeResult r;
+                    long t0 = System.nanoTime();
                     try {
                         r = fx.run(n, t, ctx, vars);
                     } catch (NodeFailure f) {
-                        trace.add(new Trace(n.id(), n.type(), "error", Map.of("code", f.code(), "message", f.getMessage()), "failed"));
-                        nodes.put(n.id(), Map.of("output", Map.of("error", f.getMessage())));
+                        long ms = (System.nanoTime() - t0) / 1_000_000L;
+                        trace.add(new Trace(n.id(), n.type(), "error", Map.of("code", f.code(), "message", f.getMessage()), "failed", ms, f.code()));
+                        nodes.put(n.id(), Map.of("output", Map.of("error", f.getMessage(), "code", f.code())));
                         List<Edge> err = next(n.id(), "error");
                         if (!err.isEmpty()) { err.forEach(e -> queue.add(e.target())); continue; }
-                        return end(Status.FAILED, "Sorry, something went wrong. Please try again later.");
+                        return fail(f.code(), n.id(), "Step \"" + labelOf(n.id()) + "\" failed: " + f.getMessage() + " (no error branch is connected).");
                     }
-                    out(n, r.port(), r.output(), queue);
+                    long ms = (System.nanoTime() - t0) / 1_000_000L;
+                    nodes.put(n.id(), Map.of("output", r.output() == null ? Map.of() : r.output()));
+                    trace.add(new Trace(n.id(), n.type(), r.port(), r.output(), null, ms, null));
+                    next(n.id(), r.port()).forEach(e -> queue.add(e.target()));
                 }
             }
         }
@@ -263,6 +299,17 @@ public final class ConversationEngine {
 
     private Turn endWith(int turns, Status status, boolean quiet) {
         return new Turn(replies, new State(status, null, null, 0, input, vars, nodes, turns, null, null), trace);
+    }
+
+    private Turn fail(String code, String nodeId, String message) {
+        failure = new Failure(code, nodeId, message);
+        return end(Status.FAILED, "Sorry, something went wrong. Please try again later.");
+    }
+
+    private String labelOf(String nodeId) {
+        Node n = nodeId == null ? null : def.node(nodeId);
+        if (n == null) return String.valueOf(nodeId);
+        return n.label() == null || n.label().isBlank() ? n.type() : n.label();
     }
 
     private Turn end(Status status, String message) {
@@ -477,7 +524,7 @@ public final class ConversationEngine {
         return c;
     }
 
-    private void reset() { replies.clear(); trace.clear(); steps = 0; }
+    private void reset() { replies.clear(); trace.clear(); steps = 0; seenThisTurn.clear(); failure = null; turnStarted = System.nanoTime(); }
 
     private static State withStatus(State s, Status status) {
         return new State(status, s.waitingNode(), s.token(), s.attempts(), s.input(), s.vars(), s.nodes(), s.turns(), s.prompt(), s.items());

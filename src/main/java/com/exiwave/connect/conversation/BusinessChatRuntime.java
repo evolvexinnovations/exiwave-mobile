@@ -8,6 +8,7 @@ import com.exiwave.connect.catalog.CatalogService;
 import com.exiwave.connect.domain.*;
 import com.exiwave.connect.domain.ConnectEnums.*;
 import com.exiwave.connect.engine.ExecutionContext;
+import com.exiwave.connect.engine.NodeFailure;
 import com.exiwave.connect.engine.NodeHandlers;
 import com.exiwave.connect.engine.NodeHandlers.NodeResult;
 import com.exiwave.connect.integration.SecretCipher;
@@ -392,7 +393,9 @@ public class BusinessChatRuntime {
             }
             Workflow w = workflows.findById(conv.getWorkflowId()).orElse(null);
             LiveEffects fx = new LiveEffects(ex, w == null ? "" : w.getName(), b, customer);
-            ConversationEngine.Turn turn = new ConversationEngine(p.def(), fx, customerOf(customer), businessOf(b)).resume(st, in);
+            ConversationEngine eng = new ConversationEngine(p.def(), fx, customerOf(customer), businessOf(b)).turnBudget(props.engine().chatTurnBudget());
+            ConversationEngine.Turn turn = eng.resume(st, in);
+            fx.failure = eng.failure();
             if (turn.state() != null && turn.state().status() == ConversationEngine.Status.RESTART) {
                 finish(conv, ex, ConversationStatus.ENDED, "MENU", ExecutionStatus.SUCCEEDED, null, null, now);
                 return entry(c, in);
@@ -467,7 +470,9 @@ public class BusinessChatRuntime {
                 .setVersionNo(p.versionNo()).setTriggerType(p.def().trigger().type()).setStatus(ExecutionStatus.RUNNING).setTestRun(false)
                 .setInput(Json.write(recorded)).setTriggeredBy(c.customer()).setCreatedAt(now).setStartedAt(now));
         LiveEffects fx = new LiveEffects(ex, w.getName(), b, c.customer());
-        ConversationEngine.Turn turn = new ConversationEngine(p.def(), fx, customerOf(c.customer()), businessOf(b)).start(input);
+        ConversationEngine eng = new ConversationEngine(p.def(), fx, customerOf(c.customer()), businessOf(b)).turnBudget(props.engine().chatTurnBudget());
+        ConversationEngine.Turn turn = eng.start(input);
+        fx.failure = eng.failure();
         Conversation conv = Conversation.create().setOrgId(w.getOrgId()).setBusinessAccountId(b.getId()).setCustomerUserId(c.customer())
                 .setWorkflowId(w.getId()).setVersionId(p.versionId()).setVersionNo(p.versionNo()).setExecutionId(ex.getId())
                 .setStatus(ConversationStatus.ACTIVE).setStartedAt(now).setLastInboundAt(now).setExpiresAt(now.plus(IDLE_EXPIRY));
@@ -483,10 +488,18 @@ public class BusinessChatRuntime {
             Node n = def.node(t.nodeId());
             boolean failed = "error".equals(t.port()) && "failed".equals(t.note());
             String port = t.port() != null ? t.port() : t.note() != null && t.note().startsWith("waiting") ? "waiting" : null;
+            long ms = Math.max(0, t.ms());
+            String error = null;
+            if (failed) {
+                Object msg = t.output() instanceof Map<?, ?> m ? m.get("message") : null;
+                error = (t.code() == null ? "" : t.code() + ": ") + (msg == null ? "The step failed." : msg);
+            }
+            Integer attempts = fx.attempts.get(t.nodeId());
             nodeRuns.save(NodeExecution.create().setExecutionId(ex.getId()).setNodeId(t.nodeId()).setNodeType(t.type())
-                    .setLabel(n == null ? null : cut(n.label(), 120)).setStatus(failed ? NodeRunStatus.FAILED : NodeRunStatus.SUCCEEDED).setAttempts(1)
-                    .setPort(cut(port, 16)).setError(failed ? "The step failed." : null)
-                    .setStartedAt(now).setFinishedAt(now).setDurationMs(0).setSeq(seq++));
+                    .setLabel(n == null ? null : cut(n.label(), 120)).setStatus(failed ? NodeRunStatus.FAILED : NodeRunStatus.SUCCEEDED)
+                    .setAttempts(attempts == null ? 1 : attempts)
+                    .setPort(cut(port, 16)).setError(cut(error, 500)).setOutput(t.ms() >= 0 && t.output() != null ? stepSummary(t.output()) : null)
+                    .setStartedAt(now).setFinishedAt(now.plusMillis(ms)).setDurationMs(ms).setSeq(seq++));
         }
         ConversationEngine.State st = turn.state();
         if (!turn.replies().isEmpty()) conv.setLastOutboundAt(now);
@@ -508,7 +521,14 @@ public class BusinessChatRuntime {
                 metrics.counter("exiwave.connect.chat.handoff").increment();
             }
             case ENDED, RESTART -> finish(conv, ex, ConversationStatus.ENDED, "COMPLETED", ExecutionStatus.SUCCEEDED, null, null, now);
-            case FAILED -> finish(conv, ex, ConversationStatus.FAILED, "ERROR", ExecutionStatus.FAILED, "CHAT_STEP_FAILED", "A step of the chat failed; the customer was told to try again later.", now);
+            case FAILED -> {
+                ConversationEngine.Failure f = fx.failure;
+                String code = f == null ? "CHAT_STEP_FAILED" : cut(f.code(), 64);
+                String msg = f == null ? "A step of the chat failed; the customer was told to try again later."
+                        : f.message() + " The customer was told to try again later.";
+                metrics.counter("exiwave.connect.chat.turn_failed", "code", code).increment();
+                finish(conv, ex, ConversationStatus.FAILED, "ERROR", ExecutionStatus.FAILED, code, msg, now);
+            }
         }
     }
 
@@ -656,13 +676,32 @@ public class BusinessChatRuntime {
         private final BusinessAccount business;
         private final UUID customer;
         UUID handoffTask;
+        ConversationEngine.Failure failure;
+        final Map<String, Integer> attempts = new HashMap<>();
 
         LiveEffects(WorkflowExecution ex, String workflowName, BusinessAccount business, UUID customer) {
             this.ex = ex; this.workflowName = workflowName; this.business = business; this.customer = customer;
         }
 
+        /**
+         * Runs an action step. A step's own retry policy applies to transient failures (network, 5xx, timeouts), but the
+         * customer is waiting: at most 3 attempts and 2 s of backoff in a chat, and never past the turn budget.
+         */
         @Override public NodeResult run(Node node, NodeType type, Map<String, Object> ctx, Map<String, Object> vars) {
-            return handlers.execute(node, type, ExecutionContext.conversation(ex, workflowName, ctx, vars, clock.instant().plus(props.engine().maxExecutionTime())));
+            int max = node.retry() == null ? 1 : Math.max(1, Math.min(node.retry().maxAttempts(), 3));
+            long backoff = node.retry() == null ? 0 : Math.max(0, Math.min(node.retry().backoffMs(), 2000));
+            NodeFailure last = null;
+            for (int attempt = 1; attempt <= max; attempt++) {
+                attempts.put(node.id(), attempt);
+                try {
+                    return handlers.execute(node, type, ExecutionContext.conversation(ex, workflowName, ctx, vars, clock.instant().plus(props.engine().maxExecutionTime())));
+                } catch (NodeFailure f) {
+                    last = f;
+                    if (!f.retryable() || attempt == max) throw f;
+                    try { Thread.sleep(Math.min(backoff * (1L << (attempt - 1)), 2000)); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw f; }
+                }
+            }
+            throw last;
         }
         @Override public List<Map<String, Object>> catalog(String category, String type, int limit) { return catalog.published(business.getOrgId(), category, type, limit); }
         @Override public Map<String, Object> catalogItem(String id) { return catalog.publishedItem(business.getOrgId(), id); }
@@ -684,6 +723,22 @@ public class BusinessChatRuntime {
             List<String> domains = orgs.findById(business.getOrgId()).map(Organization::getAllowedLinkDomains).orElse(List.of());
             return com.exiwave.connect.support.LinkPolicy.allowedOrNull(url, domains);
         }
+    }
+
+    /** What a step produced, for the run history: key names and sizes only (chat answers stay out of the history). */
+    static String stepSummary(Object output) {
+        if (!(output instanceof Map<?, ?> m)) return null;
+        Map<String, Object> s = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> e : m.entrySet()) {
+            Object v = e.getValue();
+            String k = String.valueOf(e.getKey());
+            if (k.equals("code") || k.equals("status") || k.equals("found") || k.equals("statusCode") || v instanceof Boolean) s.put(k, v);
+            else if (v instanceof List<?> l) s.put(k, "list of " + l.size());
+            else if (v instanceof Map<?, ?> mm) s.put(k, "object with " + mm.size() + " fields");
+            else s.put(k, v == null ? null : "value");
+            if (s.size() >= 20) break;
+        }
+        return Json.write(s);
     }
 
     private Map<String, Object> customerOf(UUID id) {

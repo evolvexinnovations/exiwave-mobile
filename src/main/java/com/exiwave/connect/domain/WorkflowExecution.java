@@ -32,6 +32,10 @@ public class WorkflowExecution {
     @Column(name = "duration_ms") private Long durationMs;
     @Column(name = "node_count", nullable = false) private int nodeCount;
     @Column(name = "definition", columnDefinition = "text") private String definition;
+    @Column(name = "claimed_by", length = 64) private String claimedBy;
+    @Column(name = "resume_count", nullable = false) private int resumeCount;
+    @Column(name = "checkpoint", columnDefinition = "text") private String checkpoint;
+    @Column(name = "resume_at") private Instant resumeAt;
 
     protected WorkflowExecution() {}
     /** New row with a random id; callers set the remaining fields. */
@@ -80,4 +84,12 @@ public class WorkflowExecution {
     public WorkflowExecution setNodeCount(int v) { this.nodeCount = v; return this; }
     public String getDefinition() { return definition; }
     public WorkflowExecution setDefinition(String v) { this.definition = v; return this; }
+    public String getClaimedBy() { return claimedBy; }
+    public WorkflowExecution setClaimedBy(String v) { this.claimedBy = v; return this; }
+    public int getResumeCount() { return resumeCount; }
+    public WorkflowExecution setResumeCount(int v) { this.resumeCount = v; return this; }
+    public String getCheckpoint() { return checkpoint; }
+    public WorkflowExecution setCheckpoint(String v) { this.checkpoint = v; return this; }
+    public Instant getResumeAt() { return resumeAt; }
+    public WorkflowExecution setResumeAt(Instant v) { this.resumeAt = v; return this; }
 }

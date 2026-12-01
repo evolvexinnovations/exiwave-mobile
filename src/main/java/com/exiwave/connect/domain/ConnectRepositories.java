@@ -97,6 +97,19 @@ public final class ConnectRepositories {
         long countByStatus(ExecutionStatus status);
         @Query(value = "select id from workflow_execution where status = 'QUEUED' order by created_at limit 1 for update skip locked", nativeQuery = true)
         List<UUID> claimNextQueued();
+        /**
+         * Oldest queued execution whose time has come ({@code resume_at}) and whose organization is below its share of
+         * running executions, so one busy organization cannot hold every worker. SKIP LOCKED: safe across instances.
+         */
+        @Query(value = "select e.id from workflow_execution e where e.status = 'QUEUED' and (e.resume_at is null or e.resume_at <= :now) "
+                + "and (select count(*) from workflow_execution r where r.org_id = e.org_id and r.status = 'RUNNING') < :perOrg "
+                + "order by coalesce(e.resume_at, e.created_at) limit 1 for update skip locked", nativeQuery = true)
+        List<UUID> claimNextFair(Instant now, int perOrg);
+        @Query("select e from WorkflowExecution e where e.status = com.exiwave.connect.domain.ConnectEnums.ExecutionStatus.RUNNING and e.claimedBy is not null and e.claimedBy not in :alive")
+        List<WorkflowExecution> findRunningOwnedByOthers(Collection<String> alive);
+        /** Saves a checkpoint without touching status or the cancel flag (they may change concurrently). */
+        @Modifying @Query("update WorkflowExecution e set e.checkpoint = :cp, e.nodeCount = :nodes where e.id = :id")
+        int saveCheckpoint(UUID id, String cp, int nodes);
         @Query("select e from WorkflowExecution e where e.status = com.exiwave.connect.domain.ConnectEnums.ExecutionStatus.RUNNING and e.startedAt < :before")
         List<WorkflowExecution> findStuckRunning(Instant before);
         @Query("select min(e.createdAt) from WorkflowExecution e where e.status = com.exiwave.connect.domain.ConnectEnums.ExecutionStatus.QUEUED")
@@ -152,7 +165,12 @@ public final class ConnectRepositories {
         long countByStatus(CredentialStatus status);
     }
 
-    public interface Heartbeats extends JpaRepository<EngineHeartbeat, String> {}
+    public interface Heartbeats extends JpaRepository<EngineHeartbeat, String> {
+        @Query("select h.instanceId from EngineHeartbeat h where h.beatAt > :since")
+        List<String> aliveSince(Instant since);
+        @Modifying @Query("delete from EngineHeartbeat h where h.beatAt < :before")
+        int deleteOlderThan(Instant before);
+    }
 
     public interface BusinessAccounts extends JpaRepository<BusinessAccount, UUID>, JpaSpecificationExecutor<BusinessAccount> {
         List<BusinessAccount> findByOrgIdOrderByDisplayNameAsc(UUID orgId);

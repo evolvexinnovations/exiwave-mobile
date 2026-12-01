@@ -153,8 +153,40 @@ public final class WorkflowValidator {
             Map<String, Integer> perPort = new HashMap<>();
             for (Edge e : def.edges()) if (perPort.merge(e.source() + "\u0000" + e.port(), 1, Integer::sum) == 2)
                 out.add(Issue.error(e.source(), "\"" + label(byId.getOrDefault(e.source(), new Node(e.source(), null, null, null, null, null, null))) + "\": in a chat flow each output connects to one step (the conversation follows a single path)."));
+            // The customer waits while the steps after a message run: many calls to outside systems in a row make the reply slow.
+            Map<String, Integer> memo = new HashMap<>();
+            for (Node n : nodes) {
+                NodeType t = NodeType.parse(n.type()).orElse(null);
+                if (t == null || !(t.isTrigger() || t.waitsForInput())) continue;
+                int calls = 0;
+                for (Edge e : outgoing.getOrDefault(n.id(), List.of())) calls = Math.max(calls, externalCallsUntilPause(e.target(), byId, outgoing, memo, 0));
+                if (calls > MAX_CALLS_BEFORE_REPLY)
+                    out.add(Issue.warning(n.id(), "After \"" + label(n) + "\" up to " + calls + " steps call outside systems before the customer gets a reply. "
+                            + "Each can take seconds, and a chat stops after 30 s: ask a question or send a message in between, or move some calls to a background workflow."));
+            }
         }
         return new Result(out);
+    }
+
+    static final int MAX_CALLS_BEFORE_REPLY = 5;
+
+    private static boolean callsOutside(NodeType t) {
+        return switch (t) { case CALL_API, ORDER_LOOKUP, ORDER_UPDATE, SEND_EMAIL, SEND_SMS -> true; default -> false; };
+    }
+
+    /** Most outside calls on any path from {@code id} until the conversation pauses (a question/menu) or ends. DAG: memoised. */
+    private static int externalCallsUntilPause(String id, Map<String, Node> byId, Map<String, List<Edge>> outgoing, Map<String, Integer> memo, int depth) {
+        if (depth > 600) return 0;
+        Integer known = memo.get(id);
+        if (known != null) return known;
+        Node n = byId.get(id);
+        NodeType t = n == null ? null : NodeType.parse(n.type()).orElse(null);
+        if (t == null || t.waitsForInput()) { memo.put(id, 0); return 0; }
+        int best = 0;
+        for (Edge e : outgoing.getOrDefault(id, List.of())) best = Math.max(best, externalCallsUntilPause(e.target(), byId, outgoing, memo, depth + 1));
+        int v = best + (callsOutside(t) ? 1 : 0);
+        memo.put(id, v);
+        return v;
     }
 
     private static void config(Node n, NodeType t, List<Edge> outs, Lookups lookups, int maxAttempts, long maxBackoff, List<Issue> out) {
