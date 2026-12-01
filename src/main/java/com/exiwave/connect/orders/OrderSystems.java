@@ -135,6 +135,41 @@ public class OrderSystems {
         return l;
     }
 
+    /** What the wizard's "Look it up in my system" shows after a try: every field the system answered with, or why it couldn't. */
+    public record TryResult(boolean ok, Integer status, Map<String, String> fields, String error) {}
+
+    /**
+     * "Look it up in my system": asks the connected system once with a sample answer, the way the chat will
+     * ({@code path} like {@code /accounts/{answer}}; the answer is URL-encoded), and returns the fields it sent back.
+     */
+    public TryResult tryLookup(AuthenticatedUser me, UUID orgId, UUID connectorId, String path, String answer) {
+        OrgContext ctx = access.require(me, orgId, Permission.CONNECTOR_MANAGE);
+        Connector c = connectors.findByIdAndOrgId(connectorId, ctx.orgId()).orElseThrow(() -> ApiException.notFound("Connector"));
+        String p = lookupPath(path);
+        String a = answer == null ? "" : answer.trim();
+        if (a.isEmpty() || a.length() > 100) throw ApiException.badRequest("Type a sample answer (what a customer would send).");
+        CallResult r = call(c, "GET", p.replace("{answer}", enc(a)), null, null, null);
+        audit.recordOrg(orgId, me.userId(), me.deviceId(), "LOOKUP_TRIED", "connector", connectorId.toString(), r.ok() ? "SUCCESS" : "FAILURE", null);
+        if (!r.ok()) {
+            String why = r.status() != null && r.status() == 404 ? "Your system says it has nothing for “" + a + "”. Try an answer that exists, or check the address."
+                    : plainError(Kind.CUSTOM, r);
+            return new TryResult(false, r.status(), Map.of(), why);
+        }
+        Map<String, String> f = flatten(r.body());
+        if (f.isEmpty()) return new TryResult(false, r.status(), Map.of(), "Your system answered, but not with details we can read (it needs to send JSON).");
+        return new TryResult(true, r.status(), f, null);
+    }
+
+    /** The lookup address: starts with "/", contains {answer} once, no full URLs (the connector holds the web address). */
+    public static String lookupPath(String path) {
+        String p = path == null ? "" : path.trim();
+        if (!p.startsWith("/")) p = "/" + p;
+        if (p.length() > 300 || p.contains("://") || p.contains("..") || p.contains(" ")) throw ApiException.badRequest("Write the address like /accounts/{answer}.");
+        int i = p.indexOf("{answer}");
+        if (i < 0 || p.indexOf("{answer}", i + 1) >= 0) throw ApiException.badRequest("Put {answer} once where the customer's answer goes, e.g. /accounts/{answer}.");
+        return p;
+    }
+
     /** "Other software": which fields hold the status, the tracking link and the expected date (picked from a test). */
     public ConnectorView saveFields(AuthenticatedUser me, UUID orgId, UUID connectorId, FieldMap f) {
         OrgContext ctx = access.require(me, orgId, Permission.CONNECTOR_MANAGE);

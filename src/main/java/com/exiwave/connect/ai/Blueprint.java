@@ -44,12 +44,18 @@ public record Blueprint(String name, String welcome, String menuTitle, List<Opti
      * @param category PRODUCTS: catalog category filter (optional)
      * @param system   LOOKUP: which system to ask, in the owner's words (e.g. "hospital management software")
      * @param submenu  SUBMENU options (one level, no further submenus)
-     * @param connectorId ORDER_STATUS / RETURN: the connected order system (an HTTP connector of this organization)
+     * @param connectorId ORDER_STATUS / RETURN: the connected order system; LOOKUP: the connected system to ask (HTTP connectors of this organization)
+     * @param lookupPath LOOKUP: the address to ask, with {answer} where the customer's answer goes (e.g. /accounts/{answer})
+     * @param reply    LOOKUP: what the customer is told, with {field.path} for values from the answer (e.g. "Balance: ₹{balance}")
      */
     public record Option(String label, String description, Action action, String text, List<Field> fields, String category, String system, List<Option> submenu,
-                         String connectorId) {
+                         String connectorId, String lookupPath, String reply) {
         public Option(String label, String description, Action action, String text, List<Field> fields, String category, String system, List<Option> submenu) {
-            this(label, description, action, text, fields, category, system, submenu, null);
+            this(label, description, action, text, fields, category, system, submenu, null, null, null);
+        }
+        public Option(String label, String description, Action action, String text, List<Field> fields, String category, String system, List<Option> submenu,
+                      String connectorId) {
+            this(label, description, action, text, fields, category, system, submenu, connectorId, null, null);
         }
     }
 

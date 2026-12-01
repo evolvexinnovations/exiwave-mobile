@@ -31,7 +31,7 @@ public class BusinessAnalytics {
     public record Point(String bucket, Map<String, Long> values) {}
     public record Conversations(long started, long automatedOnly, long handedOver, Double handoverRate, Double avgTurns, Map<String, Long> byStatus,
                                 long shopInquiries, List<Point> trend) {}
-    public record Support(long handedOver, long resolved, long open, long unassignedOpen, Double avgFirstResponseMins, Double medianFirstResponseMins,
+    public record Support(long handedOver, long resolved, long expired, long open, long unassignedOpen, Double avgFirstResponseMins, Double medianFirstResponseMins,
                           Double avgResolutionMins, Double firstResponseSlaMetPct, long firstResponseBreaches, long resolutionBreaches, long escalations,
                           Map<String, Long> byDepartment, List<Point> trend) {}
     public record Agent(UserRef user, long assigned, long resolved, long replies, long notes, Double avgFirstResponseMins, long breaches) {}
@@ -42,6 +42,10 @@ public class BusinessAnalytics {
                            Long attributedRevenueMinor, String revenueNote) {}
     public record Report(Instant from, Instant to, String granularity, UUID departmentId, UUID agentId, UUID workflowId,
                          Conversations conversations, Support support, List<Agent> agents, Workflows workflows, Commerce commerce) {}
+
+    /** Closed by the team or ended by the customer. Expired (the customer went quiet) and failed chats are not "resolved". */
+    static final String RESOLVED = "('CLOSED','ENDED')";
+    static final String CHAT_TRIGGERS = "('TRIGGER_GREETING','TRIGGER_KEYWORD','TRIGGER_MESSAGE','TRIGGER_MENU_SELECTION')";
 
     private final NamedParameterJdbcTemplate jdbc;
     private final ConnectAccess access;
@@ -93,7 +97,7 @@ public class BusinessAnalytics {
         long started = num(m.get("started")), handed = num(m.get("handed"));
         Map<String, Long> byStatus = new TreeMap<>();
         jdbc.query("select c.status, count(*) from connect_conversation c where " + range + " group by 1", p, rs -> { byStatus.put(rs.getString(1), rs.getLong(2)); });
-        List<Point> trend = trend("select date_trunc(:g, c.started_at) b, count(*) started, count(*) filter (where c.handoff_at is not null) handed "
+        List<Point> trend = trend("select to_char(date_trunc(:g, c.started_at at time zone 'UTC'), 'YYYY-MM-DD') b, count(*) started, count(*) filter (where c.handoff_at is not null) handed "
                 + "from connect_conversation c where " + range + " group by 1 order by 1", p, "started", "handed");
         return new Conversations(started, num(m.get("automated")), handed, started == 0 ? null : round(100.0 * handed / started),
                 m.get("turns") == null ? null : round(((Number) m.get("turns")).doubleValue()), byStatus, num(m.get("shop")), trend);
@@ -104,10 +108,10 @@ public class BusinessAnalytics {
     private Support support(MapSqlParameterSource p, String cw) {
         String range = cw + " and c.handoff_at is not null and c.handoff_at >= :f and c.handoff_at < :t";
         Map<String, Object> m = jdbc.queryForMap("select count(*) handed, "
-                + "count(*) filter (where c.status not in ('ACTIVE','HANDOFF')) resolved, "
+                + "count(*) filter (where c.status in " + RESOLVED + ") resolved, count(*) filter (where c.status in ('EXPIRED','FAILED')) expired, "
                 + "avg(extract(epoch from c.first_response_at - c.handoff_at) / 60.0) filter (where c.first_response_at is not null) afr, "
                 + "percentile_cont(0.5) within group (order by extract(epoch from c.first_response_at - c.handoff_at) / 60.0) filter (where c.first_response_at is not null) mfr, "
-                + "avg(extract(epoch from c.ended_at - c.handoff_at) / 60.0) filter (where c.status not in ('ACTIVE','HANDOFF') and c.ended_at is not null) ares, "
+                + "avg(extract(epoch from c.ended_at - c.handoff_at) / 60.0) filter (where c.status in " + RESOLVED + " and c.ended_at is not null) ares, "
                 + "count(*) filter (where c.sla_first_due_at is not null and c.first_response_at is not null) measured, "
                 + "count(*) filter (where c.sla_first_due_at is not null and c.first_response_at is not null and c.first_response_at <= c.sla_first_due_at) met, "
                 + "count(*) filter (where c.sla_first_breached_at is not null) fb, count(*) filter (where c.sla_resolution_breached_at is not null) rb, "
@@ -119,10 +123,10 @@ public class BusinessAnalytics {
         Map<String, Long> byDept = new LinkedHashMap<>();
         jdbc.query("select coalesce(d.name, 'No department'), count(*) from connect_conversation c left join connect_department d on d.id = c.department_id where "
                 + range + " group by 1 order by 2 desc", p, rs -> { byDept.put(rs.getString(1), rs.getLong(2)); });
-        List<Point> trend = trend("select date_trunc(:g, c.handoff_at) b, count(*) handed, count(*) filter (where c.status not in ('ACTIVE','HANDOFF')) resolved, "
+        List<Point> trend = trend("select to_char(date_trunc(:g, c.handoff_at at time zone 'UTC'), 'YYYY-MM-DD') b, count(*) handed, count(*) filter (where c.status in " + RESOLVED + ") resolved, "
                 + "count(*) filter (where c.sla_first_breached_at is not null or c.sla_resolution_breached_at is not null) breached "
                 + "from connect_conversation c where " + range + " group by 1 order by 1", p, "handed", "resolved", "breached");
-        return new Support(num(m.get("handed")), num(m.get("resolved")), num(now.get("open")), num(now.get("unassigned")), dbl(m.get("afr")), dbl(m.get("mfr")),
+        return new Support(num(m.get("handed")), num(m.get("resolved")), num(m.get("expired")), num(now.get("open")), num(now.get("unassigned")), dbl(m.get("afr")), dbl(m.get("mfr")),
                 dbl(m.get("ares")), measured == 0 ? null : round(100.0 * num(m.get("met")) / measured), num(m.get("fb")), num(m.get("rb")), num(m.get("esc")), byDept, trend);
     }
 
@@ -132,7 +136,7 @@ public class BusinessAnalytics {
         String range = cw + " and c.handoff_at is not null and c.handoff_at >= :f and c.handoff_at < :t";
         Map<UUID, long[]> counts = new LinkedHashMap<>();
         Map<UUID, Double> frt = new HashMap<>();
-        jdbc.query("select c.assignee_user_id, count(*), count(*) filter (where c.status not in ('ACTIVE','HANDOFF')), "
+        jdbc.query("select c.assignee_user_id, count(*), count(*) filter (where c.status in " + RESOLVED + "), "
                 + "count(*) filter (where c.sla_first_breached_at is not null or c.sla_resolution_breached_at is not null), "
                 + "avg(extract(epoch from c.first_response_at - c.handoff_at) / 60.0) filter (where c.first_response_at is not null) "
                 + "from connect_conversation c where " + range + " and c.assignee_user_id is not null group by 1 order by 2 desc limit 100", p, rs -> {
@@ -159,7 +163,8 @@ public class BusinessAnalytics {
 
     private Workflows workflows(MapSqlParameterSource p, UUID workflowId) {
         String wf = workflowId == null ? "" : " and e.workflow_id = :wf";
-        String range = "e.org_id = :o and e.test_run = false and e.created_at >= :f and e.created_at < :t" + wf;
+        // Background runs only: a chat's run lasts as long as the chat, so it would distort durations (chats are counted under Conversations).
+        String range = "e.org_id = :o and e.test_run = false and e.created_at >= :f and e.created_at < :t and e.trigger_type not in " + CHAT_TRIGGERS + wf;
         Map<String, Object> m = jdbc.queryForMap("select count(*) runs, count(*) filter (where e.status = 'SUCCEEDED') ok, "
                 + "count(*) filter (where e.status in ('FAILED','TIMED_OUT')) bad, avg(e.duration_ms) filter (where e.duration_ms is not null) dur "
                 + "from workflow_execution e where " + range, p);
@@ -177,7 +182,7 @@ public class BusinessAnalytics {
             UUID id = rs.getObject(1, UUID.class);
             return new WorkflowStat(id, rs.getString(2), rs.getLong(3), s, fl, s + fl == 0 ? null : round(100.0 * s / (s + fl)), avg, rs.getLong(7), chats.getOrDefault(id, 0L));
         });
-        List<Point> trend = trend("select date_trunc(:g, e.created_at) b, count(*) runs, count(*) filter (where e.status = 'SUCCEEDED') succeeded, "
+        List<Point> trend = trend("select to_char(date_trunc(:g, e.created_at at time zone 'UTC'), 'YYYY-MM-DD') b, count(*) runs, count(*) filter (where e.status = 'SUCCEEDED') succeeded, "
                 + "count(*) filter (where e.status in ('FAILED','TIMED_OUT')) failed from workflow_execution e where " + range + " group by 1 order by 1", p, "runs", "succeeded", "failed");
         return new Workflows(num(m.get("runs")), ok, bad, ok + bad == 0 ? null : round(100.0 * ok / (ok + bad)), dbl(m.get("dur")), top, trend);
     }
@@ -197,11 +202,30 @@ public class BusinessAnalytics {
     // ------------------------------------------------------------------ helpers
 
     private List<Point> trend(String sql, MapSqlParameterSource p, String... cols) {
-        return jdbc.query(sql, p, (rs, i) -> {
+        Map<String, Map<String, Long>> got = new HashMap<>();
+        jdbc.query(sql, p, rs -> {
             Map<String, Long> v = new LinkedHashMap<>();
             for (int k = 0; k < cols.length; k++) v.put(cols[k], rs.getLong(k + 2));
-            return new Point(rs.getTimestamp(1).toInstant().atZone(ZoneOffset.UTC).toLocalDate().toString(), v);
+            got.put(rs.getString(1), v);
         });
+        Instant f = ((Timestamp) p.getValue("f")).toInstant(), t = ((Timestamp) p.getValue("t")).toInstant();
+        return buckets(f, t, (String) p.getValue("g")).stream().map(b -> {
+            Map<String, Long> v = got.get(b);
+            if (v == null) { v = new LinkedHashMap<>(); for (String c : cols) v.put(c, 0L); }   // quiet periods show as zero, not as a gap
+            return new Point(b, v);
+        }).toList();
+    }
+
+    /** Every day / week (Monday) / month bucket from {@code f} to {@code t}, as the database's date_trunc labels them (UTC). */
+    static List<String> buckets(Instant f, Instant t, String g) {
+        LocalDate d = f.atZone(ZoneOffset.UTC).toLocalDate(), end = t.atZone(ZoneOffset.UTC).toLocalDate();
+        d = switch (g) { case "week" -> d.with(DayOfWeek.MONDAY); case "month" -> d.withDayOfMonth(1); default -> d; };
+        List<String> out = new ArrayList<>();
+        while (!d.isAfter(end) && out.size() < 500) {
+            out.add(d.toString());
+            d = switch (g) { case "week" -> d.plusWeeks(1); case "month" -> d.plusMonths(1); default -> d.plusDays(1); };
+        }
+        return out;
     }
 
     private static long num(Object o) { return o == null ? 0 : ((Number) o).longValue(); }

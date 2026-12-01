@@ -40,10 +40,11 @@ class WorkflowDraftingTest {
         BlueprintCompiler.Compiled c = BlueprintCompiler.compile(RulesBlueprinter.draft(HOSPITAL, "City Care", "Healthcare"), BIZ);
         WorkflowDefinition d = c.definition();
         assertThat(d.trigger().type()).isEqualTo("TRIGGER_GREETING");
-        assertThat(d.nodes()).extracting(WorkflowDefinition.Node::type).contains("SERVICE_MENU", "USER_INPUT", "CONFIRMATION", "CREATE_REVIEW_TASK", "CALL_API", "HANDOFF");
+        assertThat(d.nodes()).extracting(WorkflowDefinition.Node::type).contains("SERVICE_MENU", "USER_INPUT", "CONFIRMATION", "CREATE_REVIEW_TASK", "HANDOFF")
+                .doesNotContain("CALL_API");                                                       // look-ups wait for a system: the team answers meanwhile
         List<WorkflowValidator.Issue> errors = validate(d).issues().stream().filter(i -> i.severity().equals("ERROR")).toList();
-        assertThat(errors).isNotEmpty().allMatch(i -> i.nodeId().endsWith("_api"));          // only "pick a connector" on the look-up steps
-        assertThat(c.notes()).anyMatch(n -> n.contains("hospital management software") && n.contains("Connectors"));
+        assertThat(errors).isEmpty();                                                              // the draft can be tried and published as it is
+        assertThat(c.notes()).anyMatch(n -> n.contains("hospital management software") && n.contains("Systems & APIs"));
         assertThat(c.notes()).anyMatch(n -> n.contains("HIGH priority"));                     // emergency
         assertThat(c.sampleConversation().get(0)).isEqualTo("Customer: Hi");
         assertThat(String.join("\n", c.sampleConversation())).contains("1. Appointment booking").contains("Which department would you like?");

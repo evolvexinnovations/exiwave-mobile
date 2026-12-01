@@ -68,7 +68,7 @@ public class ConversationSimulator {
         if (b != null) business.put("handle", b.getHandle());
         Map<String, Object> customer = Map.of("userId", "simulated-customer", "name", "Test customer");
 
-        ConversationEngine engine = new ConversationEngine(def, effects(ctx.orgId(), ctx.org().getAllowedLinkDomains()), customer, business);
+        ConversationEngine engine = new ConversationEngine(def, effects(ctx.orgId(), ctx.org().getAllowedLinkDomains(), def), customer, business);
         List<Line> transcript = new ArrayList<>();
         List<ConversationEngine.Trace> trace = new ArrayList<>();
         ConversationEngine.State state = null;
@@ -158,7 +158,29 @@ public class ConversationSimulator {
         };
     }
 
-    private ConversationEngine.Effects effects(UUID orgId, List<String> allowedDomains) {
+    /**
+     * The simulator never calls the business's systems. For a "Call API" step it answers with placeholders for exactly the
+     * fields later steps use ({{nodes.<id>.output.body.balance}} → "‹balance›"), so the owner sees where each value lands.
+     */
+    public static Map<String, Object> sampleBody(WorkflowDefinition def, String nodeId) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\{\\{\\s*nodes\\." + java.util.regex.Pattern.quote(nodeId) + "\\.output\\.body\\.([A-Za-z0-9_.]{1,80})\\s*}}")
+                .matcher(String.valueOf(def.nodes().stream().map(Node::cfg).toList()));
+        while (m.find()) {
+            String[] parts = m.group(1).split("\\.");
+            Map<String, Object> cur = body;
+            for (int i = 0; i < parts.length - 1; i++) {
+                Object next = cur.computeIfAbsent(parts[i], k -> new LinkedHashMap<String, Object>());
+                if (!(next instanceof Map)) break;
+                @SuppressWarnings("unchecked") Map<String, Object> nm = (Map<String, Object>) next;
+                cur = nm;
+            }
+            cur.putIfAbsent(parts[parts.length - 1], "‹" + parts[parts.length - 1] + "›");
+        }
+        return body;
+    }
+
+    private ConversationEngine.Effects effects(UUID orgId, List<String> allowedDomains, WorkflowDefinition def) {
         return new ConversationEngine.Effects() {
             @Override public NodeResult run(Node node, NodeType type, Map<String, Object> ctx, Map<String, Object> vars) {
                 Map<String, Object> c = node.cfg();
@@ -184,6 +206,8 @@ public class ConversationSimulator {
                                 "summary", "Order " + order + ": Shipped. (Sample answer — Simulate chat doesn't contact your order system.)"));
                     }
                     case ORDER_UPDATE -> new NodeResult("out", Map.of("recorded", false, "simulated", true, "note", "Not noted on the order in the simulator."));
+                    case CALL_API -> new NodeResult("out", Map.of("status", 200, "simulated", true, "body", sampleBody(def, node.id()),
+                            "note", "Simulate chat doesn't contact your system — ‹values› show where its answer goes."));
                     default -> new NodeResult("out", Map.of("simulated", true, "note", type.label() + " is not run in the simulator."));
                 };
             }

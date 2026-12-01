@@ -59,6 +59,12 @@ class OrderSystemsIT extends AbstractIT {
                 if (u.contains("order_id=SR1")) return ok("[{\"tracking_data\":{\"track_status\":1,\"shipment_track\":[{\"current_status\":\"OUT FOR DELIVERY\",\"awb_code\":\"AWB9\",\"edd\":\"2026-11-08\"}],\"track_url\":\"https://shiprocket.co/tracking/AWB9\"}}]");
                 return ok("[{\"tracking_data\":{\"track_status\":0,\"error\":\"No activities found\"}}]");
             }
+            if (u.startsWith("https://core.testbank.in/v1/")) {   // a bank's own system: no "status" field anywhere
+                if (!"Bearer bank-key".equals(r.headers().get("Authorization"))) return err(401);
+                if (u.endsWith("/accounts/4321")) return ok("{\"account\":\"4321\",\"balance\":25000.5,\"owner\":{\"name\":\"Ravi\"}}");
+                if (u.endsWith("/orders/77")) return ok("{\"id\":77,\"state_of_delivery\":{\"label\":\"Packed\"}}");
+                return err(404);
+            }
             return err(404);
         });
     }
@@ -143,6 +149,59 @@ class OrderSystemsIT extends AbstractIT {
         assertThat(noConn.get("toSetUp").toString()).contains("connect your order system");
         // a big order chat is priced by its size (lookup / update steps count 3)
         assertThat(okJson(getAs(base + "/workflows/" + wf + "/plan", owner)).get("heavySteps").asInt()).isEqualTo(2);
+    }
+
+    @Test
+    void lookItUpInMySystem_tryThenBuildThenSimulate() throws Exception {
+        Session owner = signUp();
+        String orgId = org(owner), base = "/api/v1/connect/orgs/" + orgId;
+        String sys = okJson(postJson(base + "/connectors", owner, Map.of("name", "Core banking", "type", "HTTP_API", "mode", "LIVE",
+                "baseUrl", "https://core.testbank.in/v1", "authType", "BEARER", "secret", "bank-key", "config", Map.of()))).get("id").asText();
+        // try with a sample answer: every field comes back for the owner to pick
+        JsonNode t = okJson(postJson(base + "/order-systems/" + sys + "/try-lookup", owner, Map.of("path", "/accounts/{answer}", "answer", "4321")));
+        assertThat(t.get("ok").asBoolean()).isTrue();
+        assertThat(t.get("fields").get("balance").asText()).isEqualTo("25000.5");
+        assertThat(t.get("fields").get("owner.name").asText()).isEqualTo("Ravi");
+        JsonNode miss = okJson(postJson(base + "/order-systems/" + sys + "/try-lookup", owner, Map.of("path", "/accounts/{answer}", "answer", "9999")));
+        assertThat(miss.get("ok").asBoolean()).isFalse();
+        assertThat(miss.get("error").asText()).contains("nothing for");
+        // unsafe addresses are refused; the answer is URL-encoded
+        postJson(base + "/order-systems/" + sys + "/try-lookup", owner, Map.of("path", "https://evil.example/{answer}", "answer", "1")).andExpect(status(400));
+        postJson(base + "/order-systems/" + sys + "/try-lookup", owner, Map.of("path", "/accounts/1", "answer", "1")).andExpect(status(400));
+        okJson(postJson(base + "/order-systems/" + sys + "/try-lookup", owner, Map.of("path", "/accounts/{answer}", "answer", "../admin?x=1")));
+        assertThat(sent).anyMatch(r -> r.url().equals("https://core.testbank.in/v1/accounts/..%2Fadmin%3Fx%3D1"));
+        // another organization can't use this system
+        Session other = signUp();
+        String otherOrg = org(other);
+        postJson("/api/v1/connect/orgs/" + otherOrg + "/order-systems/" + sys + "/try-lookup", other, Map.of("path", "/accounts/{answer}", "answer", "4321")).andExpect(status(404));
+
+        // the guided setup builds it; Simulate chat shows where each value lands without calling the bank
+        JsonNode draft = okJson(postJson(base + "/workflows/compose", owner, Map.of("name", "Bank chat", "options", List.of(
+                Map.of("label", "Check balance", "action", "LOOKUP", "connectorId", sys, "lookupPath", "/accounts/{answer}",
+                        "reply", "Hi {owner.name}, your balance is ₹{balance}.", "fields", List.of(Map.of("question", "Please send your account number.", "variable", "account"))),
+                Map.of("label", "Talk to our team", "action", "HANDOFF")))));
+        assertThat(draft.get("validation").get("issues").toString()).doesNotContain("\"ERROR\"");
+        assertThat(draft.get("toSetUp").toString()).doesNotContain("Check balance");
+        String wf = okJson(postJson(base + "/workflows", owner, Map.of("name", "Bank chat", "definition", draft.get("definition")))).get("workflow").get("id").asText();
+        int before = sent.size();
+        String sim = okJson(postJson(base + "/workflows/" + wf + "/simulate", owner, Map.of("messages", List.of(Map.of("text", "Hi"), Map.of("text", "1"), Map.of("text", "4321"))))).toString();
+        assertThat(sim).contains("Please send your account number.").contains("Hi ‹name›, your balance is ₹‹balance›.");
+        assertThat(sent.size()).as("the simulator never calls the bank").isEqualTo(before);
+    }
+
+    @Test
+    void otherSoftwareWithoutAStatusFieldOffersTheFieldsToPick() throws Exception {
+        Session owner = signUp();
+        String orgId = org(owner), base = "/api/v1/connect/orgs/" + orgId;
+        String id = okJson(postJson(base + "/order-systems", owner, Map.of("system", "CUSTOM", "baseUrl", "https://core.testbank.in/v1", "lookupPath", "/orders/{order}",
+                "token", "bank-key", "authType", "BEARER"))).get("id").asText();
+        JsonNode first = okJson(postJson(base + "/order-systems/" + id + "/test", owner, Map.of("orderNumber", "77")));
+        assertThat(first.get("found").asBoolean()).isFalse();
+        assertThat(first.get("fields").get("state_of_delivery.label").asText()).as("the answer's fields come back even when no status was recognised").isEqualTo("Packed");
+        okJson(putJson(base + "/order-systems/" + id + "/fields", owner, Map.of("statusPath", "state_of_delivery.label")));
+        JsonNode again = okJson(postJson(base + "/order-systems/" + id + "/test", owner, Map.of("orderNumber", "77")));
+        assertThat(again.get("found").asBoolean()).isTrue();
+        assertThat(again.get("summary").asText()).contains("Order 77: Packed");
     }
 
     @Autowired com.exiwave.identity.UserRepository users;

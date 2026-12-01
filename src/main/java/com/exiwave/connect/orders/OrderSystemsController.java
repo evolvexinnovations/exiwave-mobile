@@ -40,6 +40,16 @@ public class OrderSystemsController {
         return ApiResponse.ok(orders.test(me, orgId, connectorId, req.orderNumber()));
     }
 
+    public record TryRequest(@NotBlank @Size(max = 300) String path, @NotBlank @Size(max = 100) String answer) {}
+
+    @PostMapping("/{connectorId}/try-lookup")
+    @Operation(summary = "Look it up in my system: ask the connected system once with a sample answer and list the fields it returns")
+    public ApiResponse<OrderSystems.TryResult> tryLookup(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID connectorId,
+                                                         @Valid @RequestBody TryRequest req) {
+        rateLimiter.check("orders:test:" + me.userId(), 30, Duration.ofMinutes(1));
+        return ApiResponse.ok(orders.tryLookup(me, orgId, connectorId, req.path(), req.answer()));
+    }
+
     @PutMapping("/{connectorId}/fields")
     @Operation(summary = "Other software: which fields hold the status, tracking link and expected date")
     public ApiResponse<ConnectorView> fields(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID connectorId,

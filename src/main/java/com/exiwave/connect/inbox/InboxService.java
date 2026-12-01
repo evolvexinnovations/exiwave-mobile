@@ -527,7 +527,7 @@ public class InboxService {
                 + "count(*) filter (where c.status = 'HANDOFF' and (c.first_response_at is null or c.last_outbound_at is null or c.last_inbound_at > c.last_outbound_at)), "
                 + "count(*) filter (where c.status = 'HANDOFF' and (c.sla_first_breached_at is not null or c.sla_resolution_breached_at is not null)), "
                 + "count(*) filter (where c.status = 'HANDOFF' and c.escalated_at is not null), "
-                + "count(*) filter (where c.status not in ('ACTIVE','HANDOFF') and c.ended_at >= :today) "
+                + "count(*) filter (where c.status in ('CLOSED','ENDED') and c.ended_at >= :today) "
                 + "from connect_conversation c where c.org_id = :o and c.assignee_user_id is not null and (c.status = 'HANDOFF' or c.ended_at >= :today)" + scope
                 + " group by c.assignee_user_id", ps, rs -> {
             load.put(rs.getObject(1, UUID.class), new long[]{rs.getLong(2), rs.getLong(3), rs.getLong(4), rs.getLong(5), rs.getLong(6)});

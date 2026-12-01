@@ -182,21 +182,34 @@ public final class BlueprintCompiler {
             case LOOKUP -> {
                 Field ref = op.fields() == null || op.fields().isEmpty() ? null : fields(op.fields(), c.notes, label).stream().findFirst().orElse(null);
                 if (ref == null) ref = new Field("reference", "Please share your reference number.", "TEXT");
+                String conn = cleanId(op.connectorId());
+                String lpath = op.lookupPath() == null || op.lookupPath().isBlank() ? null : op.lookupPath().trim();
+                boolean ready = conn != null && lpath != null && lpath.startsWith("/") && lpath.contains("{answer}") && !lpath.contains("://") && !lpath.contains("..");
+                if (!ready) {   // no system chosen yet: it still works — the question goes to the team, and the owner is told how to automate it
+                    String system = op.system() == null || op.system().isBlank() ? "your system" : op.system().trim();
+                    c.notes.add("\"" + label + "\": connect " + system + " (guided setup → Look it up in my system, or Systems & APIs) so it answers by itself. Until then your team replies.");
+                    branch(c, id, new Option(label, op.description(), Action.FORM, nonBlank(op.text(), "Thanks! Our team will check and reply here shortly."),
+                            List.of(ref), null, null, List.of()), x, y, from, port, narrate);
+                    return;
+                }
                 c.node(id + "_q", "USER_INPUT", clip(ref.question(), 60), x, y, Map.of("prompt", clip(ref.question(), 500), "variable", ref.variable(), "inputType", type(ref.type()), "attempts", 2));
                 c.edge(from, id + "_q", port);
-                c.node(id + "_api", "CALL_API", "Look up: " + label, x, y + 130, Map.of("method", "GET", "path", "/" + slug(label) + "?ref={{vars." + ref.variable() + "}}"));
+                Map<String, Object> api = new LinkedHashMap<>();
+                if (ready) api.put("connectorId", conn);
+                api.put("method", "GET");
+                api.put("path", ready ? lpath.replace("{answer}", "{{vars." + ref.variable() + "}}") : "/" + slug(label) + "?ref={{vars." + ref.variable() + "}}");
+                c.node(id + "_api", "CALL_API", "Look up: " + label, x, y + 130, api);
                 c.edge(id + "_q", id + "_api", "out");
-                c.node(id + "_res", "SEND_TEXT", "Result", x, y + 260, Map.of("text", "Here are the details: {{nodes." + id + "_api.output.body.summary}}"));
+                String reply = ready && op.reply() != null && !op.reply().isBlank() ? replyTemplate(op.reply(), id + "_api") : "Here are the details: {{nodes." + id + "_api.output.body.summary}}";
+                c.node(id + "_res", "SEND_TEXT", "Result", x, y + 260, Map.of("text", clip(reply, 1000)));
                 c.edge(id + "_api", id + "_res", "out");
                 c.node(id + "_end", "END_CONVERSATION", "Anything else?", x, y + 390, Map.of("text", "Anything else I can help with?", "offerMenu", true));
                 c.edge(id + "_res", id + "_end", "out");
-                c.node(id + "_err", "HANDOFF", "Couldn't check", x + 220, y + 260, Map.of("message", "A person from our team will check this order and reply here.",
-                        "title", clip(label + " — lookup failed", 120), "priority", "NORMAL"));
+                c.node(id + "_err", "HANDOFF", "Couldn't check", x + 220, y + 260, Map.of("message", "We couldn't check that just now. A person from our team will look into it and reply here.",
+                        "title", clip(label + " — {{vars." + ref.variable() + "}}", 120), "priority", "NORMAL"));
                 c.edge(id + "_api", id + "_err", "error");
                 String system = op.system() == null || op.system().isBlank() ? "your system" : op.system().trim();
-                c.notes.add("\"" + label + "\" needs " + system + ": add it under Connectors (base URL + credentials), pick it on the \"Look up\" step and set the path. "
-                        + "The reply text uses {{nodes." + id + "_api.output.body.summary}} — change it to your system's field.");
-                if (narrate) { c.sample.add("Business: " + ref.question()); c.sample.add("Customer: <answer>"); c.sample.add("Business: Here are the details: … (from " + system + ")"); }
+                if (narrate) { c.sample.add("Business: " + ref.question()); c.sample.add("Customer: <answer>"); c.sample.add("Business: " + (ready ? clip(op.reply(), 120) : "Here are the details: … (from " + system + ")")); }
             }
             case ORDER_STATUS -> {
                 Field q = firstField(op, "orderNumber", "Please send your order number.");
@@ -302,7 +315,7 @@ public final class BlueprintCompiler {
             Action a = o.action() == null ? Action.INFO : o.action();
             if (a == Action.SUBMENU && !allowSub) a = Action.INFO;
             out.add(new Option(cleanLabel(o.label()), o.description(), a, o.text(), o.fields() == null ? List.of() : o.fields(), o.category(), o.system(),
-                    o.submenu() == null ? List.of() : o.submenu(), o.connectorId()));
+                    o.submenu() == null ? List.of() : o.submenu(), o.connectorId(), o.lookupPath(), o.reply()));
         }
         return out;
     }
@@ -349,6 +362,12 @@ public final class BlueprintCompiler {
         if (t == null) return "TEXT";
         String u = t.trim().toUpperCase(Locale.ROOT);
         return Set.of("TEXT", "NUMBER", "EMAIL", "PHONE", "DATE").contains(u) ? u : "TEXT";
+    }
+
+    /** "Balance: ₹{balance}" → "Balance: ₹{{nodes.<api>.output.body.balance}}". Only simple field paths are turned into values. */
+    static String replyTemplate(String reply, String apiNode) {
+        return java.util.regex.Pattern.compile("(?<!\\{)\\{([A-Za-z0-9_][A-Za-z0-9_.]{0,80})\\}(?!\\})").matcher(reply.trim())
+                .replaceAll(m -> java.util.regex.Matcher.quoteReplacement("{{nodes." + apiNode + ".output.body." + m.group(1) + "}}"));
     }
 
     static String slug(String s) {

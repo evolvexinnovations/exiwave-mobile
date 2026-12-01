@@ -81,12 +81,25 @@ public class ApprovalService {
 
     // ------------------------------------------------------------------ the step
 
+    /** A test run's choice for approval steps: input {"_test": {"approvals": "APPROVE" | "REJECT" | "EXPIRE"}}. */
+    static String testDecision(Object input) {
+        if (input instanceof Map<?, ?> in && in.get("_test") instanceof Map<?, ?> t && t.get("approvals") != null) {
+            String v = String.valueOf(t.get("approvals")).trim().toUpperCase(Locale.ROOT);
+            if (Set.of("APPROVE", "REJECT", "EXPIRE").contains(v)) return v;
+        }
+        return "APPROVE";
+    }
+
     /** Runs (or re-visits after a decision) an Approval step. */
     public NodeResult step(Node node, ExecutionContext ctx, Map<String, Object> vars) {
         if (ctx.isConversation()) throw new NodeFailure("NOT_IN_CHAT", "Approvals can't run inside a customer chat. Start a background workflow for them.", false);
         Map<String, Object> c = node.cfg();
-        if (ctx.dryRun()) return new NodeResult("approved", Map.of("simulated", true, "decision", "APPROVED",
-                "note", "Test run — nobody was asked; the approved branch is followed."));
+        if (ctx.dryRun()) {   // test run: nobody is asked; the owner picks which way it goes (default approved)
+            String pick = testDecision(vars.get("input"));
+            String port = switch (pick) { case "REJECT" -> "rejected"; case "EXPIRE" -> "expired"; default -> "approved"; };
+            return new NodeResult(port, Map.of("simulated", true, "decision", port.toUpperCase(Locale.ROOT),
+                    "note", "Test run — nobody was asked; the " + port + " branch is followed."));
+        }
         Optional<Map<String, Object>> existing = find(ctx.executionId(), node.id());
         if (existing.isPresent()) return resultOf(existing.get());
 

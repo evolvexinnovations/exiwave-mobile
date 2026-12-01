@@ -324,7 +324,11 @@ class InboxIT extends AbstractIT {
         assertThat(r.get("conversations").get("handedOver").asInt()).isEqualTo(3);
         assertThat(r.get("conversations").get("handoverRate").asDouble()).isEqualTo(100.0);
         assertThat(r.get("conversations").get("shopInquiries").asInt()).isEqualTo(3);
-        assertThat(r.get("conversations").get("trend").get(0).get("values").get("started").asInt()).isEqualTo(3);
+        int startedSum = 0;
+        for (JsonNode pt : r.get("conversations").get("trend")) startedSum += pt.get("values").get("started").asInt();
+        assertThat(startedSum).isEqualTo(3);
+        assertThat(r.get("conversations").get("trend").size()).as("every day of the 30-day range, quiet days as zero").isBetween(30, 32);
+        assertThat(r.get("support").get("expired").asInt()).isZero();
         JsonNode sup = r.get("support");
         assertThat(sup.get("handedOver").asInt()).isEqualTo(3);
         assertThat(sup.get("resolved").asInt()).isEqualTo(1);

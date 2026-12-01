@@ -214,6 +214,25 @@ class ApprovalsIT extends AbstractIT {
         assertThat(purchases.get()).isEqualTo(1);
     }
 
+    /** A test run never asks anyone: the owner picks which way the approval goes (approved by default). */
+    @Test
+    void testRunsLetTheOwnerPickTheOutcome() throws Exception {
+        Org o = org("TestPick", "manager:OPERATOR");
+        String wid = publish(o, "Pick path", List.of(node("t", "TRIGGER_MANUAL", Map.of()),
+                node("a", "APPROVAL", Map.of("title", "Approve", "approvers", List.of(o.people().get("manager").userId().toString()))),
+                node("y", "TRANSFORM", Map.of("set", Map.of("outcome", "approved"))), node("n", "TRANSFORM", Map.of("set", Map.of("outcome", "rejected"))),
+                node("x", "TRANSFORM", Map.of("set", Map.of("outcome", "expired")))),
+                List.of(edge("t", "a", null), edge("a", "y", "approved"), edge("a", "n", "rejected"), edge("a", "x", "expired")));
+        for (var c : Map.of("APPROVE", "approved", "REJECT", "rejected", "EXPIRE", "expired", "bogus", "approved").entrySet()) {
+            String ex = ok(postJson(o.p() + "/workflows/" + wid + "/test", o.admin(), Map.of("input", Map.of("_test", Map.of("approvals", c.getKey()))))).get("id").asText();
+            assertThat(status(ex, ExecutionStatus.SUCCEEDED).getOutput()).as(c.getKey()).contains("\"outcome\":\"" + c.getValue() + "\"");
+        }
+        String plain = ok(postJson(o.p() + "/workflows/" + wid + "/test", o.admin(), Map.of())).get("id").asText();
+        assertThat(status(plain, ExecutionStatus.SUCCEEDED).getOutput()).contains("\"outcome\":\"approved\"");
+        assertThat(jdbc.queryForObject("select count(*) from connect_approval a join workflow_execution e on e.id = a.execution_id where e.workflow_id = :w",
+                new org.springframework.jdbc.core.namedparam.MapSqlParameterSource("w", UUID.fromString(wid)), Long.class)).as("nobody was asked").isZero();
+    }
+
     @Test
     void rejectionNeedsAReasonAndTakesTheRejectedBranch() throws Exception {
         Org o = org("Reject", "manager:OPERATOR");

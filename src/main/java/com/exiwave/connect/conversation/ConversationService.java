@@ -35,7 +35,8 @@ import java.util.*;
 public class ConversationService {
     public record ConversationView(UUID id, UUID businessAccountId, String businessName, UserRef customer, UUID workflowId, String workflowName,
                                    int versionNo, UUID executionId, ConversationStatus status, String endReason, int turns, UUID handoffTaskId,
-                                   Instant startedAt, Instant lastInboundAt, Instant lastOutboundAt, Instant expiresAt, Instant endedAt, Instant endAskedAt) {}
+                                   Instant startedAt, Instant lastInboundAt, Instant lastOutboundAt, Instant expiresAt, Instant endedAt, Instant endAskedAt,
+                                   Instant handoffAt) {}
     /** {@code item}: the product the customer asked about (or the team sent); {@code photoId}: a photo the customer sent. */
     public record MessageView(UUID id, String direction, UserRef author, String text, Instant at, Map<String, Object> item, String photoId) {}
     public record SendProductRequest(@NotBlank @Size(max = 64) String itemId) {}
@@ -270,6 +271,6 @@ public class ConversationService {
         return new ConversationView(c.getId(), c.getBusinessAccountId(), n.businesses().get(c.getBusinessAccountId()),
                 n.customers().getOrDefault(c.getCustomerUserId(), new UserRef(c.getCustomerUserId(), null, null)), c.getWorkflowId(), c.getWorkflowId() == null ? null : n.workflows().get(c.getWorkflowId()),
                 c.getVersionNo(), c.getExecutionId(), c.getStatus(), c.getEndReason(), c.getTurns(), c.getHandoffTaskId(), c.getStartedAt(), c.getLastInboundAt(),
-                c.getLastOutboundAt(), c.getExpiresAt(), c.getEndedAt(), c.getEndAskedAt());
+                c.getLastOutboundAt(), c.getExpiresAt(), c.getEndedAt(), c.getEndAskedAt(), c.getHandoffAt());
     }
 }
