@@ -104,23 +104,48 @@ public class WorkflowGenerator {
         String businessName = biz != null ? biz.getDisplayName() : ctx.org().getName();
         String description = req.description().trim();
 
-        Blueprint bp = null;
-        String source = "RULES";
+        Drafted dr = blueprint(businessName, industry, description);
+        Blueprint bp = dr.bp();
+        String source = dr.source();
+        if ("RULES".equals(source) && exi.enabled())
+            return finish(me, ctx, biz, bp, source, industry, "Exi's AI didn't answer, so this draft was made from your description with built-in rules. Check the options.");
+        return finish(me, ctx, biz, bp, source, industry, null);
+    }
+
+    private record Drafted(Blueprint bp, String source) {}
+
+    /** The owner's words → menu options: Exi's AI when it is configured and answers, otherwise the built-in rules. */
+    private Drafted blueprint(String businessName, String industry, String description) {
         if (exi.enabled()) {
             try {
                 String user = "Business: " + businessName + "\nIndustry: " + (industry == null ? "not given" : industry) + "\nDescription:\n" + description;
                 Optional<String> r = exi.draft(List.of(Map.of("role", "system", "content", SYSTEM), Map.of("role", "user", "content", user)), 2500);
-                if (r.isPresent()) bp = parse(r.get());
-                if (bp != null) source = "EXI_AI";
+                Blueprint bp = r.isPresent() ? parse(r.get()) : null;
+                if (bp != null) return new Drafted(bp, "EXI_AI");
             } catch (RuntimeException e) {
                 org.slf4j.LoggerFactory.getLogger(getClass()).warn("workflow generation via Exi failed: {}", e.getClass().getSimpleName());
             }
         }
-        if (bp == null) bp = RulesBlueprinter.draft(description, businessName, industry);
+        return new Drafted(RulesBlueprinter.draft(description, businessName, industry), "RULES");
+    }
 
-        if ("RULES".equals(source) && exi.enabled())
-            return finish(me, ctx, biz, bp, source, industry, "Exi's AI didn't answer, so this draft was made from your description with built-in rules. Check the options.");
-        return finish(me, ctx, biz, bp, source, industry, null);
+    /** What Exi understood, for the guided setup to show as buttons the owner can check (nothing is built or saved). */
+    public record PlanResult(String welcome, String menuTitle, List<Blueprint.Option> options, List<String> missing, String source, String industry) {}
+
+    @Transactional(readOnly = true)
+    public PlanResult plan(AuthenticatedUser me, UUID orgId, GenerateRequest req) {
+        OrgContext ctx = access.require(me, orgId, Permission.WORKFLOW_EDIT);
+        rateLimiter.check("connect:generate:" + me.userId(), 40, Duration.ofHours(1));
+        BusinessAccount biz = pickBusiness(ctx, req.businessAccountId());
+        String industry = industryLabel(ctx.org());
+        Drafted dr = blueprint(biz != null ? biz.getDisplayName() : ctx.org().getName(), industry, req.description().trim());
+        Blueprint bp = dr.bp();
+        List<Blueprint.Option> opts = bp.options() == null ? List.of() : bp.options().stream().filter(o -> o != null && o.label() != null && !o.label().isBlank()).limit(10)
+                .map(o -> o.action() == Blueprint.Action.SUBMENU ? new Blueprint.Option(o.label(), o.description(), Blueprint.Action.INFO,
+                        o.text() != null ? o.text() : o.submenu() == null ? null : String.join("\n", o.submenu().stream().map(x -> "• " + x.label()).toList()), List.of(), null, null, List.of()) : o)
+                .toList();
+        audit.recordOrg(ctx.orgId(), me.userId(), me.deviceId(), "WORKFLOW_PLANNED", "org", ctx.orgId().toString(), "SUCCESS", dr.source());
+        return new PlanResult(bp.welcome(), bp.menuTitle(), opts, bp.missing() == null ? List.of() : bp.missing(), dr.source(), industry);
     }
 
     /**

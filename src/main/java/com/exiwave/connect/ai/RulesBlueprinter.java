@@ -19,6 +19,8 @@ public final class RulesBlueprinter {
     private static final Pattern OPTIONS = Pattern.compile("(?i)\\b(?:display|show|list|offer|options?|menu(?: with)?|choices?|give (?:them|customers) (?:the )?options?)\\b\\s*(?:of|:|-|like|such as|for)?\\s*([^.\\n]{3,400})");
     private static final Pattern SELECTS = Pattern.compile("(?i)\\bif (?:the )?(?:customer|user|they|someone|a customer|people) (?:select|selects|choose|chooses|pick|picks|tap|taps|click|clicks)\\s+(?:on\\s+)?[\"'“]?([^,.\"'”]{2,60})[\"'”]?\\s*,?\\s*(?:then\\s+)?(?:collect|ask(?: for)?|take|get|capture|request)\\s+(?:their |the |for )?([^.\\n]{2,300})");
     private static final Pattern CONNECT = Pattern.compile("(?i)\\b(?:connect|integrate|link|sync)\\s+(?:it\\s+)?(?:to|with)\\s+(?:our|my|the)?\\s*([^.,\\n]{2,80}?(?:software|system|api|crm|erp|portal|database|app|application|server|platform|tool|sheet))\\b");
+    /** Plain wishes: "customers should be able to check their balance, block a card and ask about loans". */
+    private static final Pattern WANTS = Pattern.compile("(?i)\\b(?:customers?|clients?|patients?|students?|parents?|people|they|users?|members?|citizens?|buyers?)\\b[^.\\n]{0,40}?\\b(?:can|could|should|must|want to|wants to|need to|needs to|be able to|able to|ask (?:us )?(?:about|for)|ask to)\\s+([^.\\n]{3,400})");
     private static final Pattern SPLIT = Pattern.compile("(?i)\\s*(?:,|;|/|\\band\\b|\\bor\\b|\\n|•|\\|)\\s*");
 
     public static Blueprint draft(String description, String businessName, String industry) {
@@ -29,6 +31,14 @@ public final class RulesBlueprinter {
         if (m.find()) for (String part : SPLIT.split(m.group(1))) {
             String l = part.trim().replaceAll("(?i)^(the|an?|their|our)\\s+", "").replaceAll("[\"'“”]", "");
             if (l.length() >= 2 && l.length() <= 60 && labels.stream().noneMatch(x -> x.equalsIgnoreCase(l))) labels.add(l);
+        }
+        if (labels.isEmpty()) {
+            Matcher w = WANTS.matcher(d);
+            if (w.find()) for (String part : SPLIT.split(w.group(1))) {
+                String l = part.trim().replaceAll("(?i)^(also|then|to|be able to|able to)\\s+", "").replaceAll("(?i)\\b(their|his|her|my|our|your|a|an|the)\\s+", "")
+                        .replaceAll("(?i)^ask (?:us )?about\\s+", "").replaceAll("[\"'“”]", "").trim();
+                if (l.length() >= 2 && l.length() <= 40 && labels.stream().noneMatch(x -> x.equalsIgnoreCase(l))) labels.add(l);
+            }
         }
         Map<String, List<Field>> collect = new LinkedHashMap<>();
         Matcher s = SELECTS.matcher(d);
@@ -65,8 +75,9 @@ public final class RulesBlueprinter {
     }
 
     static Action classify(String k) {
+        if (k.matches(".*\\b(block\\w*|lost|stolen|fraud\\w*|freeze|unauthori[sz]ed)\\b.*")) return Action.HANDOFF;
         if (k.matches(".*\\b(emergency|support|agent|person|human|talk|speak|call|contact|help ?desk|helpline|customer care|complain\\w*)\\b.*")) return k.contains("complain") ? Action.FORM : Action.HANDOFF;
-        if (k.matches(".*\\b(book\\w*|appointment\\w*|apply|application|admission\\w*|enquir\\w*|inquir\\w*|register\\w*|registration|request\\w*|order now|quote|feedback|reservation\\w*|reserve|schedule)\\b.*")) return Action.FORM;
+        if (k.matches(".*\\b(book\\w*|appointment\\w*|apply|application|admission\\w*|enquir\\w*|inquir\\w*|register\\w*|registration|request\\w*|order now|quote|feedback|loan\\w*|insurance|open (an )?account|reservation\\w*|reserve|schedule)\\b.*")) return Action.FORM;
         if (k.matches(".*\\b(status|report\\w*|balance|track\\w*|availability|available|result\\w*|statement\\w*|bill\\w*|due|outstanding|where is)\\b.*")) return Action.LOOKUP;
         if (k.matches(".*\\b(product\\w*|catalog\\w*|shop\\w*|buy|offer\\w*|deal\\w*|course\\w*|menu|collection\\w*|service\\w*|plan\\w*|room\\w*|package\\w*|propert\\w*|vehicle\\w*|car\\w*|job\\w*|opening\\w*|position\\w*)\\b.*")) return Action.PRODUCTS;
         return Action.INFO;

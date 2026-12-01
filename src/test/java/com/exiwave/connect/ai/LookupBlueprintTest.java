@@ -53,6 +53,22 @@ class LookupBlueprintTest {
         }
     }
 
+    @Test void privateValuesAreNeverPutInTheReply() {
+        String r = BlueprintCompiler.replyTemplate("Card {bank.cardNumber}, pin {user.pin}, pw {password}, born {birthDate}, balance {balance}, spinner {spinner}", "n");
+        assertThat(r).doesNotContain("cardNumber").doesNotContain("user.pin").doesNotContain("password").doesNotContain("birthDate")
+                .contains("{{nodes.n.output.body.balance}}").contains("{{nodes.n.output.body.spinner}}").contains("••••");
+    }
+
+    @Test void plainWishesBecomeButtons() {
+        Blueprint bp = RulesBlueprinter.draft("My customers should be able to check their balance, block a card and ask about home loans.", "TEST Bank", "Banking");
+        assertThat(bp.options()).extracting(Option::label).contains("Check balance", "Block card", "Home loans");
+        assertThat(bp.options().stream().filter(o -> o.label().equals("Home loans")).findFirst().orElseThrow().action()).isEqualTo(Action.FORM);
+        assertThat(bp.options().stream().filter(o -> o.label().equals("Check balance")).findFirst().orElseThrow().action()).isEqualTo(Action.LOOKUP);
+        assertThat(bp.options().stream().filter(o -> o.label().equals("Block card")).findFirst().orElseThrow().action()).isEqualTo(Action.HANDOFF);
+        Blueprint clinic = RulesBlueprinter.draft("Patients want to book an appointment, see their lab reports or talk to a nurse", "City Clinic", "Healthcare");
+        assertThat(clinic.options()).extracting(Option::label).contains("Book appointment", "See lab reports");
+    }
+
     @Test void replyTemplateLeavesExistingTemplatesAlone() {
         assertThat(BlueprintCompiler.replyTemplate("{{vars.x}} and {items.0.name}", "n")).isEqualTo("{{vars.x}} and {{nodes.n.output.body.items.0.name}}");
     }

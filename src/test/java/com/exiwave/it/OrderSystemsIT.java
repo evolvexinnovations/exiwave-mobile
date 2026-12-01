@@ -189,6 +189,22 @@ class OrderSystemsIT extends AbstractIT {
         assertThat(sent.size()).as("the simulator never calls the bank").isEqualTo(before);
     }
 
+    /** Exi reads plain words and suggests buttons (built-in rules here; no AI provider in tests). Nothing is saved. */
+    @Test
+    void exiPlansButtonsFromPlainWords() throws Exception {
+        Session owner = signUp();
+        String orgId = org(owner), base = "/api/v1/connect/orgs/" + orgId;
+        JsonNode p = okJson(postJson(base + "/workflows/plan", owner, Map.of("description", "My customers should be able to check their balance, block a card and ask about home loans.")));
+        assertThat(p.get("source").asText()).isEqualTo("RULES");
+        Map<String, String> byLabel = new java.util.HashMap<>();
+        p.get("options").forEach(o -> byLabel.put(o.get("label").asText(), o.get("action").asText()));
+        assertThat(byLabel).containsEntry("Check balance", "LOOKUP").containsEntry("Block card", "HANDOFF").containsEntry("Home loans", "FORM");
+        assertThat(okJson(getAs(base + "/workflows", owner)).get("totalItems").asInt()).as("nothing saved").isZero();
+        postJson(base + "/workflows/plan", owner, Map.of("description", "hi")).andExpect(status(400));
+        Session stranger = signUp();
+        postJson(base + "/workflows/plan", stranger, Map.of("description", "Customers should be able to check balance")).andExpect(status(404));
+    }
+
     @Test
     void otherSoftwareWithoutAStatusFieldOffersTheFieldsToPick() throws Exception {
         Session owner = signUp();

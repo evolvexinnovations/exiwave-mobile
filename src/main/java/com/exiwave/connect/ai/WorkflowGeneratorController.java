@@ -31,6 +31,12 @@ public class WorkflowGeneratorController {
         return ApiResponse.ok(generator.generate(me, orgId, req));
     }
 
+    @PostMapping("/api/v1/connect/orgs/{orgId}/workflows/plan")
+    @Operation(summary = "Exi reads what the owner wants, in their words, and suggests the menu buttons (nothing is saved)")
+    public ApiResponse<WorkflowGenerator.PlanResult> plan(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @Valid @RequestBody WorkflowGenerator.GenerateRequest req) {
+        return ApiResponse.ok(generator.plan(me, orgId, req));
+    }
+
     @PostMapping("/api/v1/connect/orgs/{orgId}/workflows/compose")
     @Operation(summary = "Guided setup: build a chat workflow draft from a welcome, menu options and what each option does (not saved)")
     public ApiResponse<GenerateResult> compose(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @Valid @RequestBody ComposeRequest req) {

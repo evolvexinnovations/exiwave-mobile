@@ -367,8 +367,11 @@ public final class BlueprintCompiler {
     /** "Balance: ₹{balance}" → "Balance: ₹{{nodes.<api>.output.body.balance}}". Only simple field paths are turned into values. */
     static String replyTemplate(String reply, String apiNode) {
         return java.util.regex.Pattern.compile("(?<!\\{)\\{([A-Za-z0-9_][A-Za-z0-9_.]{0,80})\\}(?!\\})").matcher(reply.trim())
-                .replaceAll(m -> java.util.regex.Matcher.quoteReplacement("{{nodes." + apiNode + ".output.body." + m.group(1) + "}}"));
+                .replaceAll(m -> java.util.regex.Matcher.quoteReplacement(PRIVATE.matcher(m.group(1)).find() ? "••••" : "{{nodes." + apiNode + ".output.body." + m.group(1) + "}}"));
     }
+
+    /** Values that are never put in a chat message, whatever the owner typed: passwords, PINs, OTPs, card / account numbers, keys. */
+    static final Pattern PRIVATE = Pattern.compile("(?i)(pass(word|code)?|(^|[._])pin($|[._])|otp|cvv|cvc|card.?(no|num)|cardnumber|iban|account.?(no|num)|secret|token|api.?key|aadh?aar|(^|[._])pan($|[._])|ssn|dob|date.?of.?birth|birth.?date)");
 
     static String slug(String s) {
         String x = s.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-").replaceAll("(^-+|-+$)", "");
