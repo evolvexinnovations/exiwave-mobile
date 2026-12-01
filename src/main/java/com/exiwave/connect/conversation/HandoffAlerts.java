@@ -63,6 +63,12 @@ public class HandoffAlerts {
     /** The chat was just handed over (called after the handover is saved). */
     public void handedOver(BusinessAccount b, Conversation c) {
         push(b, c, false);
+        events.publishEvent(new com.exiwave.connect.inbox.InboxService.InboxChanged(c.getOrgId(), c.getId(), "handoff"));   // SLA clocks + live inbox
+    }
+
+    /** The customer wrote again in a chat the team is handling: open inboxes refresh it live. */
+    public void customerWrote(Conversation c) {
+        events.publishEvent(new com.exiwave.connect.inbox.InboxService.InboxChanged(c.getOrgId(), c.getId(), "message"));
     }
 
     /** One reminder per handover when nobody has replied after {@link #REMIND_AFTER}. */

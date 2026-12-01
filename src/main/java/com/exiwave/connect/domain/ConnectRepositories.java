@@ -107,6 +107,12 @@ public final class ConnectRepositories {
         List<UUID> claimNextFair(Instant now, int perOrg);
         @Query("select e from WorkflowExecution e where e.status = com.exiwave.connect.domain.ConnectEnums.ExecutionStatus.RUNNING and e.claimedBy is not null and e.claimedBy not in :alive")
         List<WorkflowExecution> findRunningOwnedByOthers(Collection<String> alive);
+        /** Serialises starts that share an idempotency key until this transaction ends (simultaneous duplicate deliveries). */
+        @Query(value = "select count(*) from (select pg_advisory_xact_lock(hashtextextended(:k, 0))) x", nativeQuery = true)
+        long lockIdempotencyKey(String k);
+        /** RUNNING → a waiting status, releasing the worker's claim (a cancel requested meanwhile still wins on resume). */
+        @Modifying @Query("update WorkflowExecution e set e.status = :status, e.claimedBy = null where e.id = :id and e.status = com.exiwave.connect.domain.ConnectEnums.ExecutionStatus.RUNNING")
+        int park(UUID id, ExecutionStatus status);
         /** Saves a checkpoint without touching status or the cancel flag (they may change concurrently). */
         @Modifying @Query("update WorkflowExecution e set e.checkpoint = :cp, e.nodeCount = :nodes where e.id = :id")
         int saveCheckpoint(UUID id, String cp, int nodes);

@@ -58,6 +58,10 @@ public class ConversationService {
     private final Clock clock;
     private final ConnectRepositories.ChatPhotos photos;
     private final com.exiwave.connect.catalog.CatalogService catalog;
+    private com.exiwave.connect.inbox.InboxService inbox;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setInbox(@org.springframework.context.annotation.Lazy com.exiwave.connect.inbox.InboxService inbox) { this.inbox = inbox; }
 
     public ConversationService(ConnectAccess access, ConnectRepositories.Conversations conversations, ConnectRepositories.ConversationMessages messages,
                                ConnectRepositories.BusinessAccounts businesses, ConnectRepositories.Workflows workflows, ConnectRepositories.Tasks tasks,
@@ -86,6 +90,9 @@ public class ConversationService {
             ps.add(cb.equal(r.get("orgId"), ctx.orgId()));
             if (status != null) ps.add(cb.equal(r.get("status"), status));
             if (businessAccountId != null) ps.add(cb.equal(r.get("businessAccountId"), businessAccountId));
+            Set<UUID> depts = inbox.visibleDepartments(ctx);   // null = every department (managers)
+            if (depts != null) ps.add(cb.or(cb.isNull(r.get("departmentId")), cb.equal(r.get("assigneeUserId"), ctx.userId()),
+                    depts.isEmpty() ? cb.disjunction() : r.get("departmentId").in(depts)));
             return cb.and(ps.toArray(new jakarta.persistence.criteria.Predicate[0]));
         }, PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100), Sort.by(Sort.Direction.DESC, "lastInboundAt")));
         Names n = names(p.getContent());
@@ -135,6 +142,7 @@ public class ConversationService {
         OrgContext ctx = access.require(me, orgId, Permission.TASK_MANAGE);
         Conversation c = load(ctx, id);
         if (c.getStatus() != ConversationStatus.HANDOFF) throw ApiException.invalidState("Only chats handed to your team can be answered here; the assistant handles the others.");
+        inbox.requireCanAnswer(ctx, c.getId());
         BusinessAccount b = businesses.findById(c.getBusinessAccountId()).orElseThrow(() -> ApiException.notFound("Business account"));
         if (b.getStatus() != BusinessStatus.ACTIVE) throw ApiException.invalidState("This business account is not active.");
         String text = req.text().trim();
@@ -147,6 +155,7 @@ public class ConversationService {
         c.setLastOutboundAt(now).setExpiresAt(now.plus(BusinessChatRuntime.HANDOFF_EXPIRY));
         conversations.save(c);
         audit.recordOrg(orgId, me.userId(), me.deviceId(), "CONVERSATION_REPLIED", "conversation", id.toString(), "SUCCESS", null);
+        inbox.onStaffReply(ctx, c.getId(), now);
         return get(me, orgId, id);
     }
 
@@ -156,6 +165,7 @@ public class ConversationService {
         OrgContext ctx = access.require(me, orgId, Permission.TASK_MANAGE);
         Conversation c = load(ctx, id);
         if (c.getStatus() != ConversationStatus.HANDOFF) throw ApiException.invalidState("Only chats handed to your team can be answered here; the assistant handles the others.");
+        inbox.requireCanAnswer(ctx, c.getId());
         BusinessAccount b = businesses.findById(c.getBusinessAccountId()).orElseThrow(() -> ApiException.notFound("Business account"));
         if (b.getStatus() != BusinessStatus.ACTIVE) throw ApiException.invalidState("This business account is not active.");
         Map<String, Object> item = catalog.publishedItem(ctx.orgId(), req.itemId());
@@ -172,6 +182,7 @@ public class ConversationService {
         c.setLastOutboundAt(now).setExpiresAt(now.plus(BusinessChatRuntime.HANDOFF_EXPIRY));
         conversations.save(c);
         audit.recordOrg(orgId, me.userId(), me.deviceId(), "CONVERSATION_REPLIED", "conversation", id.toString(), "SUCCESS", "product");
+        inbox.onStaffReply(ctx, c.getId(), now);
         return get(me, orgId, id);
     }
 
@@ -185,6 +196,7 @@ public class ConversationService {
         OrgContext ctx = access.require(me, orgId, Permission.TASK_MANAGE);
         Conversation c = load(ctx, id);
         if (c.getStatus() != ConversationStatus.HANDOFF) throw ApiException.invalidState("Only chats your team is handling can be closed this way.");
+        inbox.requireCanAnswer(ctx, c.getId());
         BusinessAccount b = businesses.findById(c.getBusinessAccountId()).orElseThrow(() -> ApiException.notFound("Business account"));
         Instant now = clock.instant();
         BusinessMessenger.Outcome o = messenger.send(messenger.agent(b), c.getCustomerUserId(), List.of(OwnerChats.askToEndBody(b.getDisplayName(), c.getId())));
@@ -214,6 +226,7 @@ public class ConversationService {
         OrgContext ctx = access.require(me, orgId, Permission.TASK_MANAGE);
         Conversation c = load(ctx, id);
         if (!c.getStatus().open()) throw ApiException.invalidState("The conversation is already closed.");
+        if (c.getStatus() == ConversationStatus.HANDOFF) inbox.requireCanAnswer(ctx, c.getId());
         Instant now = clock.instant();
         String note = req == null || req.message() == null ? "" : req.message().trim();
         if (!note.isEmpty()) {
@@ -227,13 +240,16 @@ public class ConversationService {
         });
         conversations.save(c.setEndAskedAt(null).close(ConversationStatus.CLOSED, "CLOSED_BY_TEAM", now));
         audit.recordOrg(orgId, me.userId(), me.deviceId(), "CONVERSATION_CLOSED", "conversation", id.toString(), "SUCCESS", null);
+        inbox.onClosed(ctx, c.getId(), now);
         return get(me, orgId, id);
     }
 
     // ------------------------------------------------------------------ helpers
 
     private Conversation load(OrgContext ctx, UUID id) {
-        return conversations.findByIdAndOrgId(id, ctx.orgId()).orElseThrow(() -> ApiException.notFound("Conversation"));
+        Conversation c = conversations.findByIdAndOrgId(id, ctx.orgId()).orElseThrow(() -> ApiException.notFound("Conversation"));
+        inbox.requireVisible(ctx, id);   // department access (hidden as not found)
+        return c;
     }
 
     private record Names(Map<UUID, String> businesses, Map<UUID, String> workflows, Map<UUID, UserRef> customers) {}

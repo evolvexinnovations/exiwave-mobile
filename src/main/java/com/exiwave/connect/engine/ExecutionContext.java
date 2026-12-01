@@ -52,6 +52,8 @@ public final class ExecutionContext {
     public int attempt() { return attempt; }
     void attempt(int a) { this.attempt = a; }
     public Map<String, Object> userVars() { return chatVars != null ? chatVars : vars; }
+    /** True for a step running inside a business chat (no long waits allowed there). */
+    public boolean isConversation() { return chatContext != null; }
 
     public void nodeOutput(String nodeId, Object output) {
         Map<String, Object> m = new LinkedHashMap<>();

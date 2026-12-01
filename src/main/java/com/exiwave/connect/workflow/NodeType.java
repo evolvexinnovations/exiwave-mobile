@@ -115,6 +115,16 @@ public enum NodeType {
     CREATE_SUPPORT_TICKET(Kind.ACTION, "Create Support Ticket", "Opens a support ticket for manual follow-up.", List.of("out", "error"),
             List.of(F.text("title", "Title", true), F.area("details", "Details", false), F.select("priority", "Priority", false, List.of("LOW", "NORMAL", "HIGH"))),
             "{ taskId }.", "Idempotent per execution+node."),
+    APPROVAL(Kind.ACTION, "Approval", "Asks chosen people to approve or reject, then waits (hours or days) without holding anything: the workflow continues on approved, rejected or expired. Chain several for Manager → Finance → Director.",
+            List.of("approved", "rejected", "expired"),
+            List.of(F.text("title", "What to approve", true, "e.g. Purchase of {{input.item}} for ₹{{input.amount}}"), F.area("details", "Details for the approver", false),
+                    F.members("approvers", "Approvers", false, "People in your team who can decide"),
+                    F.select("approverRole", "Or everyone with the role", false, List.of("ORG_OWNER", "ORG_ADMIN", "PUBLISHER", "OPERATOR", "SUPPORT_AGENT")),
+                    F.select("mode", "Decision", false, List.of("ANY", "ALL")),
+                    F.number("deadlineHours", "Expires after (hours)", false, "1–720, default 72; then the 'expired' branch runs"),
+                    F.number("escalateAfterHours", "Remind owners and admins after (hours)", false, "Optional, before the deadline"),
+                    F.bool("allowSelfApproval", "The person who started it may approve", false, "Off by default")),
+            "{ approvalId, decision, decidedBy[], comments[] }.", "ANY: the first approve or any reject decides. ALL: every approver must approve; one reject decides. Not allowed in customer chats."),
 
     // ---- logic
     CONDITION(Kind.LOGIC, "Condition", "Routes to the true or false branch.", List.of("true", "false"),
@@ -206,6 +216,8 @@ public enum NodeType {
         static F list(String n, String l, boolean r, String help) { return new F(n, l, "LIST", r, null, help); }
         static F bool(String n, String l, boolean r, String help) { return new F(n, l, "BOOL", r, null, help); }
         /** Options with ids (become ports); options list carries the maximum count. */
+        /** Several members of the organization (user ids). */
+        static F members(String n, String l, boolean r, String help) { return new F(n, l, "MEMBERS", r, null, help); }
         static F options(String n, String l, boolean r, int max, String help) { return new F(n, l, "OPTIONS", r, List.of(String.valueOf(max)), help); }
     }
 }

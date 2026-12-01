@@ -57,6 +57,7 @@ public class ExecutionEngine {
     private final ConnectRepositories.Heartbeats heartbeats;
     private final NodeHandlers handlers;
     private final ExecutionService executionService;
+    private final com.exiwave.connect.approval.ApprovalService approvals;
     private final TransactionTemplate tx;
     private final Clock clock;
     private final MeterRegistry metrics;
@@ -73,7 +74,9 @@ public class ExecutionEngine {
     public ExecutionEngine(ConnectProperties props, ConnectRepositories.Executions executions, ConnectRepositories.NodeExecutions nodeRuns,
                            ConnectRepositories.Workflows workflows, ConnectRepositories.Versions versions, ConnectRepositories.Requests requests,
                            ConnectRepositories.Heartbeats heartbeats, NodeHandlers handlers, ExecutionService executionService,
-                           PlatformTransactionManager txm, Clock clock, MeterRegistry metrics, ExiWaveProperties core) {
+                           PlatformTransactionManager txm, Clock clock, MeterRegistry metrics, ExiWaveProperties core,
+                           com.exiwave.connect.approval.ApprovalService approvals) {
+        this.approvals = approvals;
         this.props = props;
         this.executions = executions;
         this.nodeRuns = nodeRuns;
@@ -328,6 +331,9 @@ public class ExecutionEngine {
                 }
                 log.info("execution {} continues from step {} (resume {})", id, seq, ex.getResumeCount());
             }
+            // Loops are refused on publish and each step runs at most once (visited set), so a run never needs more steps
+            // than the workflow has (≤ 500); a few extra allow steps re-run by Resume. max-node-runs stays as a floor.
+            final int stepLimit = Math.max(props.engine().maxNodeRuns(), def.nodes().size() + 5);
             Object lastOutput = null;
             while (!queue.isEmpty()) {
                 if (clock.instant().isAfter(deadline)) {
@@ -340,8 +346,8 @@ public class ExecutionEngine {
                 }
                 String nodeId = queue.poll();
                 if (!visited.add(nodeId)) continue;
-                if (seq >= props.engine().maxNodeRuns()) {
-                    finish(id, ExecutionStatus.FAILED, ctx, "LIMIT_EXCEEDED", "The execution exceeded " + props.engine().maxNodeRuns() + " steps.", seq);
+                if (seq >= stepLimit) {
+                    finish(id, ExecutionStatus.FAILED, ctx, "LIMIT_EXCEEDED", "The execution exceeded " + stepLimit + " steps.", seq);
                     return;
                 }
                 Node node = def.node(nodeId);
@@ -355,6 +361,20 @@ public class ExecutionEngine {
                     checkpoint(id, new Checkpoint(q, v, seq, ctx.userVars(), nodeId), seq);
                 }
                 Step step = runNode(node, type, ctx, deadline);
+                if (step.failure == null && com.exiwave.connect.approval.ApprovalService.WAIT_PORT.equals(step.result.port())) {
+                    // Approval requested: park the execution (no worker, no transaction held) and come back to this step
+                    // when people decide or the deadline passes; it then returns approved / rejected / expired.
+                    List<String> q = new ArrayList<>(queue); q.add(0, nodeId);
+                    List<String> v = new ArrayList<>(visited); v.remove(nodeId);
+                    final int seqNow = seq;
+                    tx.executeWithoutResult(s -> {
+                        executions.saveCheckpoint(id, new Checkpoint(q, v, seqNow, ctx.userVars(), null).json(), seqNow);
+                        executions.park(id, ExecutionStatus.WAITING_APPROVAL);
+                    });
+                    approvals.requeueIfDecided(id, nodeId);
+                    log.info("execution {} waits for approval at step {}", id, nodeId);
+                    return;
+                }
                 seq++;
                 Object output = step.failure != null ? failureOutput(step.failure) : step.result.output();
                 String port = step.failure == null ? step.result.port() : "error";

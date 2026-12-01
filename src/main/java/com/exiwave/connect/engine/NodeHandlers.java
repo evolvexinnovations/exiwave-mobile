@@ -45,6 +45,7 @@ public class NodeHandlers {
 
     private final com.exiwave.connect.orders.OrderSystems orders;
     private final org.springframework.context.ApplicationEventPublisher events;
+    private final com.exiwave.connect.approval.ApprovalService approvals;
 
     /** Push type for workflow "Send notification" steps (also shows on the phone, e.g. a team reminder). */
     public static final String NOTIFY_PUSH = "connect.notify";
@@ -52,7 +53,8 @@ public class NodeHandlers {
     public NodeHandlers(IntegrationGateway gateway, ConnectRepositories.Connectors connectors, ConnectRepositories.Notifications notifications,
                         ConnectRepositories.Tasks tasks, ConnectRepositories.Requests requests, UserRepository users, Clock clock,
                         com.exiwave.connect.alerts.AlertService alerts, @org.springframework.context.annotation.Lazy com.exiwave.connect.orders.OrderSystems orders,
-                        org.springframework.context.ApplicationEventPublisher events) {
+                        org.springframework.context.ApplicationEventPublisher events, @org.springframework.context.annotation.Lazy com.exiwave.connect.approval.ApprovalService approvals) {
+        this.approvals = approvals;
         this.events = events;
         this.orders = orders;
         this.alerts = alerts;
@@ -97,6 +99,7 @@ public class NodeHandlers {
             case UPDATE_RECORD -> updateRecord(node, ctx, vars);
             case CREATE_REVIEW_TASK -> task(node, ctx, vars, TaskKind.REVIEW);
             case CREATE_SUPPORT_TICKET -> task(node, ctx, vars, TaskKind.SUPPORT_TICKET);
+            case APPROVAL -> approvals.step(node, ctx, vars);
             case SEND_ALERT -> alerts.send(node, ctx, vars);
             case TRIGGER_GREETING, TRIGGER_KEYWORD, TRIGGER_MESSAGE, TRIGGER_MENU_SELECTION -> new NodeResult("out", vars.get("input"));
             case SWITCH -> switchCase(c, vars);

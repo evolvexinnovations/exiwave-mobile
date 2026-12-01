@@ -33,6 +33,9 @@ public class Conversation {
     @Column(name = "handoff_reminded_at") private Instant handoffRemindedAt;
     /** The team asked the customer whether the chat can be closed (cleared when the customer answers or writes again). */
     @Column(name = "end_asked_at") private Instant endAskedAt;
+    /** Team-inbox columns (V72) are written by InboxService; mapped read-only here for list filters. */
+    @Column(name = "department_id", insertable = false, updatable = false) private UUID departmentId;
+    @Column(name = "assignee_user_id", insertable = false, updatable = false) private UUID assigneeUserId;
     @Version private long version;
 
     protected Conversation() {}
@@ -40,6 +43,8 @@ public class Conversation {
     public static Conversation create() { Conversation e = new Conversation(); e.id = UUID.randomUUID(); return e; }
 
     public UUID getId() { return id; }
+    public UUID getDepartmentId() { return departmentId; }
+    public UUID getAssigneeUserId() { return assigneeUserId; }
     public UUID getOrgId() { return orgId; }
     public Conversation setOrgId(UUID v) { this.orgId = v; return this; }
     public UUID getBusinessAccountId() { return businessAccountId; }

@@ -264,6 +264,7 @@ exiwave:
       max-running-per-org: ${EXIWAVE_CONNECT_MAX_RUNNING_PER_ORG:3}
       # the customer waits for these: automatic steps answering one chat message stop after this long
       chat-turn-budget: PT30S
+      # floor of the step guard; a run may always take as many steps as its workflow has (max 500)
       max-node-runs: 200
       max-retry-attempts: 5
       max-retry-backoff: PT30S

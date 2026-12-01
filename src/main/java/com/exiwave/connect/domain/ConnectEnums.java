@@ -33,8 +33,10 @@ public final class ConnectEnums {
     public enum ExecutionStatus {
         QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED, TIMED_OUT,
         /** A business chat waiting for the customer's next message (conversation workflows only). */
-        WAITING_INPUT;
-        public boolean terminal() { return this != QUEUED && this != RUNNING && this != WAITING_INPUT; }
+        WAITING_INPUT,
+        /** Paused at an Approval step: no worker or transaction is held; a decision or the deadline queues it again. */
+        WAITING_APPROVAL;
+        public boolean terminal() { return this != QUEUED && this != RUNNING && this != WAITING_INPUT && this != WAITING_APPROVAL; }
     }
     public enum NodeRunStatus { SUCCEEDED, FAILED, SKIPPED }
 

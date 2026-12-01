@@ -149,6 +149,19 @@ public final class WorkflowValidator {
             }
         }
         if (waits > MAX_WAITS) out.add(Issue.error(null, "A conversation can ask at most " + MAX_WAITS + " questions."));
+        for (Node n : nodes) {
+            if (!"APPROVAL".equals(n.type())) continue;
+            Map<String, Object> c = n.cfg();
+            if (chat) out.add(Issue.error(n.id(), "\"" + label(n) + "\": approvals can take days, so they can't run inside a customer chat. Use a background workflow (API, webhook, form, schedule or manual)."));
+            boolean people = c.get("approvers") instanceof List<?> l && !l.isEmpty();
+            boolean role = c.get("approverRole") != null && !String.valueOf(c.get("approverRole")).isBlank();
+            if (!people && !role) out.add(Issue.error(n.id(), "\"" + label(n) + "\": choose the approvers or a role."));
+            Object d = c.get("deadlineHours");
+            if (d != null && !String.valueOf(d).isBlank()) {
+                Integer h = d instanceof Number num ? Integer.valueOf(num.intValue()) : (String.valueOf(d).trim().matches("\\d{1,6}") ? Integer.valueOf(String.valueOf(d).trim()) : null);
+                if (h == null || h < 1 || h > 720) out.add(Issue.error(n.id(), "\"" + label(n) + "\": 'Expires after' must be 1 to 720 hours."));
+            }
+        }
         if (chat) {
             Map<String, Integer> perPort = new HashMap<>();
             for (Edge e : def.edges()) if (perPort.merge(e.source() + "\u0000" + e.port(), 1, Integer::sum) == 2)

@@ -55,6 +55,7 @@ public class ExecutionService {
     private final com.exiwave.connect.trust.TrustGate trustGate;
 
     private final org.springframework.context.ApplicationEventPublisher events;
+    private final com.exiwave.connect.approval.ApprovalService approvals;
 
     /** Wakes the engine right after the transaction commits (see {@link ExecutionEngine#onQueued}). */
     private void queued(WorkflowExecution e) { events.publishEvent(new ExecutionEngine.ExecutionQueued(e.getId())); }
@@ -63,8 +64,10 @@ public class ExecutionService {
                             ConnectRepositories.Versions versions, ConnectRepositories.Organizations orgs, ConnectRepositories.Requests requests,
                             ConnectAccess access, WorkflowService workflowService, UserDirectory directory, ConnectProperties props, AuditService audit, Clock clock,
                             ConnectRepositories.Conversations conversations, com.exiwave.connect.trust.TrustGate trustGate,
-                            org.springframework.context.ApplicationEventPublisher events) {
+                            org.springframework.context.ApplicationEventPublisher events,
+                            @org.springframework.context.annotation.Lazy com.exiwave.connect.approval.ApprovalService approvals) {
         this.events = events;
+        this.approvals = approvals;
         this.trustGate = trustGate;
         this.executions = executions;
         this.nodeRuns = nodeRuns;
@@ -134,6 +137,9 @@ public class ExecutionService {
         trustGate.requireRunnable(w);   // the organization's business tick + plan are still active
         String key = idempotencyKey == null || idempotencyKey.isBlank() ? null : idempotencyKey.trim();
         if (key != null) {
+            // Simultaneous deliveries of one request wait here for each other, so the later ones find the first execution
+            // instead of hitting the unique index (which aborts the transaction and used to answer HTTP 500).
+            executions.lockIdempotencyKey("connect-run:" + w.getId() + ":" + key);
             Optional<WorkflowExecution> dup = executions.findByWorkflowIdAndIdempotencyKey(w.getId(), key);
             if (dup.isPresent()) return dup.get();
         }
@@ -231,6 +237,11 @@ public class ExecutionService {
         if (e.getStatus().terminal()) throw ApiException.invalidState("The execution has already finished.");
         Instant now = clock.instant();
         if (e.getStatus() == ExecutionStatus.QUEUED) e.setStatus(ExecutionStatus.CANCELLED).setFinishedAt(now).setErrorCode("CANCELLED").setErrorMessage("Cancelled before it started.");
+        else if (e.getStatus() == ExecutionStatus.WAITING_APPROVAL) {
+            // Paused at an Approval step: stop it now and close its open approvals.
+            e.setStatus(ExecutionStatus.CANCELLED).setFinishedAt(now).setErrorCode("CANCELLED").setErrorMessage("Cancelled while waiting for approval.");
+            approvals.cancelFor(e.getId());
+        }
         else if (e.getStatus() == ExecutionStatus.WAITING_INPUT) {
             // A business chat waiting for the customer: stop it now; the customer's next message starts afresh.
             e.setStatus(ExecutionStatus.CANCELLED).setFinishedAt(now).setErrorCode("CANCELLED").setErrorMessage("Chat stopped by a team member.");
