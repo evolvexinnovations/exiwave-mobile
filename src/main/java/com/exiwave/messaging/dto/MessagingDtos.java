@@ -43,12 +43,17 @@ public final class MessagingDtos {
     }
 
     /** Outcome per recipient device; a sender learns only counts, never another user's device list. */
+    /** {@code disappearAt} (TC-258, last so older apps ignore it): when this message disappears, server time; null = never. */
     public record SendResult(UUID envelopeId, String clientMessageId, long sequence, Instant acceptedAt, Instant expiresAt,
-                             int queuedDevices, int skippedDevices, boolean duplicate) {}
+                             int queuedDevices, int skippedDevices, boolean duplicate, Instant disappearAt) {}
 
     public record InboundEnvelope(UUID deliveryId, UUID envelopeId, UUID senderId, UUID senderDeviceId, String clientMessageId,
                                   String conversationType, UUID groupId, String contentType, String header, String ciphertext,
-                                  long sequence, Instant sentAt, Instant expiresAt, DeliveryState state) {}
+                                  long sequence, Instant sentAt, Instant expiresAt, DeliveryState state, Instant disappearAt) {}
+
+    /** TC-258: turn the chat's disappearing timer on (24 h, 7 d, 30 d) or off (0). Exactly one of peerId / groupId. */
+    public record DisappearingRequest(UUID peerId, UUID groupId, @NotNull @Min(0) @Max(2592000) Integer ttlSeconds) {}
+    public record DisappearingView(String conversationType, UUID peerId, UUID groupId, int ttlSeconds, UUID changedBy, Instant changedAt) {}
 
     public record SyncResponse(List<InboundEnvelope> envelopes, boolean hasMore) {}
 

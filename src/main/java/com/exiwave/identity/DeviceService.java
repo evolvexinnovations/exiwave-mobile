@@ -52,6 +52,21 @@ public class DeviceService {
         return view(devices.save(d), me);
     }
 
+    /** Only the device itself reports its identity (hardware id, model, OS) — recorded at sign-in and app start. */
+    @org.springframework.transaction.annotation.Transactional
+    public DeviceView setIdentity(AuthenticatedUser me, com.exiwave.identity.dto.DeviceDtos.DeviceIdentity req) {
+        Device d = own(me, me.deviceId());
+        d.setIdentity(clean(req.hardwareId()), clean(req.model()), clean(req.manufacturer()), clean(req.osVersion()), java.time.Instant.now());
+        if (req.appVersion() != null && !req.appVersion().isBlank()) d.touch(java.time.Instant.now(), req.appVersion().trim());
+        return view(devices.save(d), me);
+    }
+
+    private static String clean(String v) {
+        if (v == null) return null;
+        String t = v.replaceAll("[\\p{Cntrl}]", "").trim();
+        return t.isEmpty() ? null : t;
+    }
+
     /** Only the device itself may bind a push token; another device cannot redirect pushes. */
     @Transactional
     public void setPushToken(AuthenticatedUser me, PushTokenRequest req) {
@@ -141,7 +156,8 @@ public class DeviceService {
 
     private DeviceView view(Device d, AuthenticatedUser me) {
         return new DeviceView(d.getId(), d.getName(), d.getPlatform(), d.getAppVersion(), d.getCreatedAt(), d.getLastSeenAt(),
-                d.hasUsablePushToken(), d.getId().equals(me.deviceId()), d.getKeyVersion());
+                d.hasUsablePushToken(), d.getId().equals(me.deviceId()), d.getKeyVersion(),
+                d.getModel(), d.getManufacturer(), d.getOsVersion(), d.getHardwareId());
     }
 
     private String writeJson(List<String> list) {

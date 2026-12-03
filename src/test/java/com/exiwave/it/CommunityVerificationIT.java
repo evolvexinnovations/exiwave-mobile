@@ -79,7 +79,7 @@ class CommunityVerificationIT extends AbstractIT {
     void fullLifecycle_withSecurityRules() throws Exception {
         Session owner = signUp(), mod = signUp(), member = signUp(), outsider = signUp(), reviewer = signUp(), admin = signUp();
         String c = circle(owner, "City Updates", "GOVERNMENT", mod, member);
-        putJson("/api/v1/circles/" + c + "/members/" + mod.userId() + "/role?role=MODERATOR", owner, Map.of()).andExpect(status(200));
+        putJson("/api/v1/circles/" + c + "/members/" + mod.userId() + "/role?role=ADMIN", owner, Map.of()).andExpect(status(200));
 
         // Choosing a sector grants nothing
         JsonNode b0 = badge(member, c);

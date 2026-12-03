@@ -34,6 +34,7 @@ import java.util.*;
 @Service
 public class CircleService implements AccountDataEraser, AccountDataExporter {
     private static final int MAX_MEMBERS = 500;
+    static final int MAX_PINNED = 3;
 
     private final CircleRepositories.Circles circles;
     private final CircleRepositories.Members members;
@@ -47,6 +48,15 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
     private final Clock clock;
     private final com.exiwave.circles.verification.CommunityVerificationService verification;
     private GroupService groups;
+    private CircleRepositories.Images images;
+    private org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+    /** Images and group counts (TC-247); optional like the announcement groups. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setCommunityExtras(CircleRepositories.Images images, org.springframework.jdbc.core.JdbcTemplate jdbc) { this.images = images; this.jdbc = jdbc; }
+
+    static final long MAX_IMAGE_BYTES = 2_097_152; // 2 MiB: the app crops and compresses well below this
+    static final java.util.Set<String> IMAGE_TYPES = java.util.Set.of("image/jpeg", "image/png", "image/webp");
 
     /** Setter-injected: announcement groups are optional collaborators (unit tests build the service without them). */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -73,8 +83,10 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
     public CircleView create(AuthenticatedUser me, CreateCircle req) {
         rateLimiter.check("circle:create:" + me.userId(), 20, Duration.ofHours(1));
         Instant now = clock.instant();
-        Circle c = new Circle(req.name().trim(), req.kind(), req.description(), me.userId(), now);
+        // No sector, no verification and no approval needed (TC-247): a community is ready as soon as it has a name.
+        Circle c = new Circle(req.name().trim(), req.kind() == null ? "OTHER" : req.kind(), req.description() == null ? "" : req.description().trim(), me.userId(), now);
         if (req.sector() != null) c.setSector(req.sector(), now);   // classification only: verification stays UNVERIFIED
+        c.updateDetails(req.category(), req.website() == null ? null : cleanWebsite(req.website()), req.info(), req.rules(), now);
         c = circles.save(c);
         members.save(new CircleMember(c.getId(), me.userId(), CircleMember.Role.OWNER, "ACTIVE", now));
         if (groups != null) {
@@ -111,13 +123,20 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
     @Transactional
     public CircleView update(AuthenticatedUser me, UUID circleId, UpdateCircle req) {
         Circle c = active(circleId);
-        requireModerator(circleId, me.userId());
-        c.update(req.name() == null ? null : req.name().trim(), req.description(), clock.instant());
+        requireAdmin(circleId, me.userId());
+        if (req.name() != null && req.name().isBlank()) throw ApiException.badRequest("The community needs a name.");
+        c.update(req.name() == null ? null : req.name().trim(), req.description() == null ? null : req.description().trim(), clock.instant());
+        c.updateDetails(req.category(), req.website() == null ? null : cleanWebsite(req.website()), req.info(), req.rules(), clock.instant());
         if (req.sector() != null && !req.sector().equals(c.getSector())) {
             String old = c.getSector();
             boolean review = c.setSector(req.sector(), clock.instant());
             audit.record(me.userId(), me.deviceId(), "CIRCLE_SECTOR_CHANGED", "circle", circleId.toString(), "SUCCESS", (old == null ? "none" : old) + "->" + req.sector());
             verification.onSectorChanged(c, old, me.userId(), review);
+        }
+        if (req.groupCreatePolicy() != null && !req.groupCreatePolicy().equals(c.getGroupCreatePolicy())) {
+            String old = c.getGroupCreatePolicy();
+            c.setGroupCreatePolicy(req.groupCreatePolicy(), clock.instant());
+            audit.record(me.userId(), me.deviceId(), "CIRCLE_GROUP_POLICY_CHANGED", "circle", circleId.toString(), "SUCCESS", old + "->" + req.groupCreatePolicy());
         }
         notifyMembers(circleId, "circle.updated", me.userId());
         return view(circles.save(c), me.userId());
@@ -148,6 +167,89 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
         Map<UUID, UserDtos.PublicProfile> profiles = users.publicProfiles(ms.stream().map(CircleMember::getUserId).toList());
         return ms.stream().map(m -> new MemberView(m.getUserId(), profiles.containsKey(m.getUserId()) ? profiles.get(m.getUserId()).displayName() : "",
                 m.getRole(), m.getState(), m.getJoinedAt())).toList();
+    }
+
+    /**
+     * The Members tab (TC-247): search by name, paged, staff first. Staff see everyone; an ordinary member sees
+     * the people who run the community and themselves (unchanged privacy rule), and {@code fullList} says so.
+     */
+    @Transactional(readOnly = true)
+    public MemberPage memberPage(AuthenticatedUser me, UUID circleId, String q, int page, int size) {
+        CircleMember viewer = requireActive(circleId, me.userId());
+        String needle = q == null ? "" : q.trim().toLowerCase(java.util.Locale.ROOT);
+        List<MemberView> all = listMembers(me, circleId).stream()
+                .filter(m -> needle.isEmpty() || (m.displayName() != null && m.displayName().toLowerCase(java.util.Locale.ROOT).contains(needle)))
+                .sorted(Comparator.comparing((MemberView m) -> -roleRank(m.role())).thenComparing(m -> m.displayName() == null ? "" : m.displayName().toLowerCase(java.util.Locale.ROOT)))
+                .toList();
+        int sz = Math.min(Math.max(size, 1), 100);
+        int from = Math.min(Math.max(page, 0) * sz, all.size());
+        int to = Math.min(from + sz, all.size());
+        return new MemberPage(all.subList(from, to), Math.max(page, 0), sz, all.size(), to < all.size(),
+                members.countByCircleIdAndState(circleId, "ACTIVE"), viewer.canModerate());
+    }
+
+    static int roleRank(CircleMember.Role r) { return switch (r) { case OWNER -> 3; case ADMIN -> 2; case MODERATOR -> 1; case MEMBER -> 0; }; }
+
+    // ------------------------------------------------------------------ images (profile image, cover banner)
+
+    public record Image(String contentType, byte[] data, Instant updatedAt) {}
+
+    @Transactional
+    public Instant setImage(AuthenticatedUser me, UUID circleId, String kind, String contentType, byte[] data) {
+        Circle c = active(circleId);
+        requireAdmin(circleId, me.userId());
+        if (images == null) throw ApiException.invalidState("Community images aren't available right now.");
+        String k = imageKind(kind);
+        String ct = contentType == null ? "" : contentType.toLowerCase(java.util.Locale.ROOT).split(";")[0].trim();
+        if (!IMAGE_TYPES.contains(ct)) throw new ApiException(com.exiwave.common.error.ErrorCode.UNSUPPORTED_MEDIA_TYPE, "Use a JPEG, PNG or WebP image.");
+        if (data == null || data.length == 0) throw ApiException.badRequest("The image is empty.");
+        if (data.length > MAX_IMAGE_BYTES) throw new ApiException(com.exiwave.common.error.ErrorCode.PAYLOAD_TOO_LARGE, "Images must be under 2 MB.");
+        if (!looksLike(ct, data)) throw new ApiException(com.exiwave.common.error.ErrorCode.UNSUPPORTED_MEDIA_TYPE, "That file isn't a valid image.");
+        rateLimiter.check("circle:image:" + me.userId(), 60, Duration.ofHours(1));
+        Instant now = clock.instant();
+        images.findById(new CommunityImage.Key(circleId, k)).ifPresentOrElse(i -> { i.replace(ct, data, now); images.save(i); },
+                () -> images.save(new CommunityImage(circleId, k, ct, data, now)));
+        c.markImage(k, now, now);
+        circles.save(c);
+        notifyMembers(circleId, "circle.updated", me.userId());
+        return now;
+    }
+
+    @Transactional(readOnly = true)
+    public Image image(AuthenticatedUser me, UUID circleId, String kind) {
+        active(circleId);
+        // Members and invited people (the invitation card shows the community's images).
+        members.findByCircleIdAndUserId(circleId, me.userId()).filter(m -> m.isActive() || "INVITED".equals(m.getState()))
+                .orElseThrow(() -> ApiException.notFound("Circle"));
+        if (images == null) throw ApiException.notFound("Image");
+        CommunityImage i = images.findById(new CommunityImage.Key(circleId, imageKind(kind))).orElseThrow(() -> ApiException.notFound("Image"));
+        return new Image(i.getContentType(), i.getData(), i.getUpdatedAt());
+    }
+
+    @Transactional
+    public void deleteImage(AuthenticatedUser me, UUID circleId, String kind) {
+        Circle c = active(circleId);
+        requireAdmin(circleId, me.userId());
+        String k = imageKind(kind);
+        if (images != null) images.deleteById(new CommunityImage.Key(circleId, k));
+        c.markImage(k, null, clock.instant());
+        circles.save(c);
+    }
+
+    static String imageKind(String kind) {
+        String k = kind == null ? "" : kind.trim().toUpperCase(java.util.Locale.ROOT);
+        if (!k.equals("AVATAR") && !k.equals("COVER")) throw ApiException.badRequest("Image must be avatar or cover.");
+        return k;
+    }
+
+    /** Magic bytes match the declared type (never store something else under an image type). */
+    static boolean looksLike(String ct, byte[] d) {
+        return switch (ct) {
+            case "image/jpeg" -> d.length > 3 && (d[0] & 0xff) == 0xFF && (d[1] & 0xff) == 0xD8 && (d[2] & 0xff) == 0xFF;
+            case "image/png" -> d.length > 8 && (d[0] & 0xff) == 0x89 && d[1] == 'P' && d[2] == 'N' && d[3] == 'G';
+            case "image/webp" -> d.length > 12 && d[0] == 'R' && d[1] == 'I' && d[2] == 'F' && d[3] == 'F' && d[8] == 'W' && d[9] == 'E' && d[10] == 'B' && d[11] == 'P';
+            default -> false;
+        };
     }
 
     @Transactional
@@ -201,7 +303,7 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
         if (m.getRole() == CircleMember.Role.OWNER) {
             List<CircleMember> others = members.findByCircleIdAndState(circleId, "ACTIVE").stream().filter(x -> !x.getUserId().equals(me.userId())).toList();
             if (others.isEmpty()) { delete(me, circleId); return; }
-            CircleMember next = others.stream().sorted(Comparator.comparing((CircleMember x) -> x.getRole() == CircleMember.Role.MODERATOR ? 0 : 1)
+            CircleMember next = others.stream().sorted(Comparator.comparing((CircleMember x) -> -x.rank())
                     .thenComparing(CircleMember::getJoinedAt)).findFirst().orElseThrow();
             next.setRole(CircleMember.Role.OWNER);
             members.save(next);
@@ -218,29 +320,47 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
         CircleMember actor = requireModerator(circleId, me.userId());
         CircleMember target = members.findByCircleIdAndUserId(circleId, userId).orElseThrow(() -> ApiException.notFound("Member"));
         if (target.getRole() == CircleMember.Role.OWNER) throw ApiException.forbidden("The owner cannot be removed.");
-        if (target.getRole() == CircleMember.Role.MODERATOR && actor.getRole() != CircleMember.Role.OWNER) throw ApiException.forbidden("Only the owner can remove a moderator.");
+        // Moderators remove ordinary members only; admins also remove moderators; only the owner removes an admin.
+        if (!mayManage(actor, target)) throw ApiException.forbidden("You can't remove this member.");
         target.setState("REMOVED", clock.instant());
         members.save(target);
         unsyncAnnouncements(circleId, userId, me.userId());
         audit.success(me.userId(), me.deviceId(), "CIRCLE_MEMBER_REMOVED", "circle", circleId + ":" + userId);
     }
 
+    /**
+     * Roles: the owner gives any role (OWNER = hand over ownership; the old owner becomes an admin). An admin
+     * may make members moderators (and back), never admins or owners. Moderators and members change nothing.
+     */
     @Transactional
     public void setRole(AuthenticatedUser me, UUID circleId, UUID userId, CircleMember.Role role) {
         active(circleId);
-        if (requireActive(circleId, me.userId()).getRole() != CircleMember.Role.OWNER) throw ApiException.forbidden("Only the owner can change roles.");
+        CircleMember actor = requireActive(circleId, me.userId());
         if (userId.equals(me.userId())) throw ApiException.badRequest("Transfer ownership by promoting someone else.");
         CircleMember target = members.findByCircleIdAndUserId(circleId, userId).filter(CircleMember::isActive).orElseThrow(() -> ApiException.notFound("Member"));
+        boolean owner = actor.getRole() == CircleMember.Role.OWNER;
+        boolean adminOk = actor.getRole() == CircleMember.Role.ADMIN
+                && (role == CircleMember.Role.MODERATOR || role == CircleMember.Role.MEMBER)
+                && (target.getRole() == CircleMember.Role.MODERATOR || target.getRole() == CircleMember.Role.MEMBER);
+        if (!owner && !adminOk) throw ApiException.forbidden(actor.isAdmin() ? "Only the owner can make or remove admins." : "Only the owner and admins can change roles.");
         if (role == CircleMember.Role.OWNER) {
-            CircleMember owner = requireActive(circleId, me.userId());
-            owner.setRole(CircleMember.Role.MODERATOR);
-            members.save(owner);
+            actor.setRole(CircleMember.Role.ADMIN);
+            members.save(actor);
         }
         target.setRole(role);
         members.save(target);
         // New owner first, so the group is never left without one.
         syncAnnouncements(circleId, target, me.userId());
-        if (role == CircleMember.Role.OWNER) syncAnnouncements(circleId, requireActive(circleId, me.userId()), me.userId());
+        if (role == CircleMember.Role.OWNER) syncAnnouncements(circleId, actor, me.userId());
+        audit.record(me.userId(), me.deviceId(), "CIRCLE_ROLE_CHANGED", "circle", circleId + ":" + userId, "SUCCESS", role.name());
+        notifyMembers(circleId, "circle.updated", me.userId());
+    }
+
+    /** Whether {@code actor} may act on {@code target} (remove, change role): staff over lower ranks only. */
+    static boolean mayManage(CircleMember actor, CircleMember target) {
+        if (!actor.canModerate() || target.getRole() == CircleMember.Role.OWNER) return false;
+        if (actor.getRole() == CircleMember.Role.MODERATOR) return target.getRole() == CircleMember.Role.MEMBER;
+        return actor.rank() > target.rank();
     }
 
     // ------------------------------------------------------------------ announcements
@@ -271,7 +391,7 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
     private void syncAnnouncements(UUID circleId, CircleMember m, UUID actor) {
         if (groups == null || !m.isActive()) return;
         circles.findById(circleId).map(Circle::getAnnouncementGroupId).ifPresent(gid -> groups.syncCommunityMember(gid, m.getUserId(),
-                switch (m.getRole()) { case OWNER -> GroupMember.Role.OWNER; case MODERATOR -> GroupMember.Role.ADMIN; case MEMBER -> GroupMember.Role.MEMBER; },
+                switch (m.getRole()) { case OWNER -> GroupMember.Role.OWNER; case ADMIN, MODERATOR -> GroupMember.Role.ADMIN; case MEMBER -> GroupMember.Role.MEMBER; },
                 actor));
     }
 
@@ -287,12 +407,15 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
         active(circleId);
         requireActive(circleId, me.userId());
         rateLimiter.check("circle:item:" + me.userId(), 300, Duration.ofHours(1));
+        boolean announcement = "ANNOUNCEMENT".equals(req.type());
+        if (announcement && !requireActive(circleId, me.userId()).canModerate()) throw ApiException.forbidden("Only the community's admins and moderators can post announcements.");
         if (req.assignedTo() != null && members.findByCircleIdAndUserId(circleId, req.assignedTo()).filter(CircleMember::isActive).isEmpty()) {
             throw ApiException.badRequest("Assignee is not a member of the circle.");
         }
         CircleItem i = items.save(new CircleItem(circleId, req.type(), req.title().trim(), req.body(), req.startsAt(), req.endsAt(), req.dueAt(),
                 req.assignedTo(), me.userId(), clock.instant()));
-        notifyMembers(circleId, "circle.item-created", me.userId());
+        notifyMembers(circleId, announcement ? "circle.announcement" : "circle.item-created", me.userId());
+        if (announcement) pushAnnouncement(circleId, i, me.userId());
         return item(i);
     }
 
@@ -300,7 +423,9 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
     public PageResponse<ItemView> listItems(AuthenticatedUser me, UUID circleId, String type, int page, int size) {
         requireActive(circleId, me.userId());
         var pageable = PageRequest.of(page, Math.min(size, 100));
-        return PageResponse.from(type == null || type.isBlank() ? items.listAll(circleId, pageable) : items.listByType(circleId, type, pageable), CircleService::item);
+        var pg = type == null || type.isBlank() ? items.listAll(circleId, pageable)
+                : "ANNOUNCEMENT".equals(type) ? items.announcements(circleId, pageable) : items.listByType(circleId, type, pageable);
+        return PageResponse.from(pg, CircleService::item);
     }
 
     @Transactional
@@ -310,8 +435,19 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
         CircleItem i = items.findByIdAndCircleId(itemId, circleId).filter(x -> !x.isDeleted()).orElseThrow(() -> ApiException.notFound("Item"));
         boolean author = i.getCreatedBy().equals(me.userId());
         boolean assignee = me.userId().equals(i.getAssignedTo());
-        boolean onlyCompletion = req.title() == null && req.body() == null && req.startsAt() == null && req.endsAt() == null && req.dueAt() == null && req.assignedTo() == null;
-        if (!(author || m.canModerate() || (assignee && onlyCompletion))) throw ApiException.forbidden("You can't edit this item.");
+        boolean onlyCompletion = req.title() == null && req.body() == null && req.startsAt() == null && req.endsAt() == null && req.dueAt() == null && req.assignedTo() == null && req.pinned() == null;
+        if ("ANNOUNCEMENT".equals(i.getType())) {
+            // Announcements: staff only. Moderators edit their own; admins edit and pin any.
+            if (!(m.isAdmin() || (m.canModerate() && author))) throw ApiException.forbidden("Only the community's admins can change this announcement.");
+            if (req.pinned() != null) {
+                if (!m.canModerate()) throw ApiException.forbidden("You can't pin announcements.");
+                if (req.pinned() && i.getPinnedAt() == null && items.countPinned(circleId) >= MAX_PINNED) throw ApiException.invalidState("Up to " + MAX_PINNED + " announcements can be pinned.");
+                i.setPinned(req.pinned(), clock.instant());
+            }
+        } else {
+            if (req.pinned() != null) throw ApiException.badRequest("Only announcements can be pinned.");
+            if (!(author || m.canModerate() || (assignee && onlyCompletion))) throw ApiException.forbidden("You can't edit this item.");
+        }
         i.update(req.title() == null ? null : req.title().trim(), req.body(), req.startsAt(), req.endsAt(), req.dueAt(), req.assignedTo(), req.completed(), clock.instant());
         return item(items.save(i));
     }
@@ -321,7 +457,9 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
         active(circleId);
         CircleMember m = requireActive(circleId, me.userId());
         CircleItem i = items.findByIdAndCircleId(itemId, circleId).filter(x -> !x.isDeleted()).orElseThrow(() -> ApiException.notFound("Item"));
-        if (!(i.getCreatedBy().equals(me.userId()) || m.canModerate())) throw ApiException.forbidden("You can't delete this item.");
+        boolean ok = "ANNOUNCEMENT".equals(i.getType()) ? (m.isAdmin() || (m.canModerate() && i.getCreatedBy().equals(me.userId())))
+                : (i.getCreatedBy().equals(me.userId()) || m.canModerate());
+        if (!ok) throw ApiException.forbidden("You can't delete this item.");
         i.delete(clock.instant());
         items.save(i);
     }
@@ -347,6 +485,44 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
         return members.findByCircleIdAndUserId(circleId, userId).filter(CircleMember::isActive).orElseThrow(() -> ApiException.notFound("Circle"));
     }
 
+    private CircleMember requireAdmin(UUID circleId, UUID userId) {
+        CircleMember m = requireActive(circleId, userId);
+        if (!m.isAdmin()) throw ApiException.forbidden("Only the community's owner and admins can do that.");
+        return m;
+    }
+
+    private long groupCount(UUID circleId) {
+        if (jdbc == null) return 0;
+        Long n = jdbc.queryForObject("SELECT count(*) FROM community_group cg JOIN group_chat g ON g.id = cg.group_id WHERE cg.community_id = ? AND g.deleted_at IS NULL", Long.class, circleId);
+        return n == null ? 0 : n;
+    }
+
+    /**
+     * 3 Dec (owner: "website rejected"): one rule here and in the app (communityModel.websiteOk). Host labels of
+     * letters (any script), digits and hyphens, a dot, and an ending of 2+ letters or a punycode xn-- ending;
+     * optional trailing dot, port, path. Still refuses spaces, a missing dot and other schemes (javascript:, data:).
+     */
+    public static boolean websiteOk(String v) {
+        return v.matches("(?i)https?://(?:[a-z0-9\\u00a1-\\uffff](?:[a-z0-9\\u00a1-\\uffff-]{0,62}[a-z0-9\\u00a1-\\uffff])?\\.)+(?:[a-z\\u00a1-\\uffff]{2,63}|xn--[a-z0-9-]{1,59})\\.?(?::[0-9]{1,5})?(?:[/?#]\\S*)?");
+    }
+
+    /** A website is optional; when given it must be a plain http(s) address (no javascript:, data: …). */
+    static String cleanWebsite(String w) {
+        String v = w.trim();
+        if (v.isEmpty()) return "";
+        if (!v.matches("(?i)https?://.+")) v = "https://" + v;
+        if (!websiteOk(v)) throw ApiException.badRequest("Enter a website address like example.com.");
+        return v;
+    }
+
+    private void pushAnnouncement(UUID circleId, CircleItem i, UUID actor) {
+        for (CircleMember x : members.findByCircleIdAndState(circleId, "ACTIVE")) {
+            if (x.getUserId().equals(actor)) continue;
+            events.publishEvent(new DomainEvents.PushRequested(x.getUserId(), null, "circle.announcement", "cann:" + i.getId() + ":" + x.getUserId(),
+                    Map.of("circleId", circleId.toString(), "itemId", i.getId().toString()), false, false));
+        }
+    }
+
     private CircleMember requireModerator(UUID circleId, UUID userId) {
         CircleMember m = requireActive(circleId, userId);
         if (!m.canModerate()) throw ApiException.forbidden("Only moderators can do that.");
@@ -355,15 +531,20 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
 
     private CircleView view(Circle c, UUID viewer) {
         Optional<CircleMember> m = members.findByCircleIdAndUserId(c.getId(), viewer);
+        UUID ownerId = members.findByCircleIdAndState(c.getId(), "ACTIVE").stream().filter(x -> x.getRole() == CircleMember.Role.OWNER)
+                .map(CircleMember::getUserId).findFirst().orElse(c.getCreatedBy());
+        String ownerName = java.util.Optional.ofNullable(users.publicProfiles(List.of(ownerId)).get(ownerId)).map(UserDtos.PublicProfile::displayName).orElse("");
         return new CircleView(c.getId(), c.getName(), c.getKind(), c.getDescription(), c.getCreatedBy(),
                 members.countByCircleIdAndState(c.getId(), "ACTIVE"), m.map(CircleMember::getRole).orElse(null),
                 m.map(CircleMember::getState).orElse(null), c.getCreatedAt(), c.getUpdatedAt(),
-                c.getSector(), com.exiwave.circles.verification.VerificationDtos.BadgeView.of(c, clock.instant()), c.getAnnouncementGroupId());
+                c.getSector(), com.exiwave.circles.verification.VerificationDtos.BadgeView.of(c, clock.instant()), c.getAnnouncementGroupId(),
+                groupCount(c.getId()), c.getAvatarUpdatedAt(), c.getCoverUpdatedAt(), c.getCategory(), c.getWebsite(), c.getInfo(), c.getRules(),
+                ownerId, ownerName, c.getGroupCreatePolicy(), m.map(x -> x.mayCreateGroups(c.getGroupCreatePolicy())).orElse(false));
     }
 
     private static ItemView item(CircleItem i) {
         return new ItemView(i.getId(), i.getCircleId(), i.getType(), i.getTitle(), i.getBody(), i.getStartsAt(), i.getEndsAt(), i.getDueAt(),
-                i.getAssignedTo(), i.getCompletedAt(), i.getCreatedBy(), i.getCreatedAt(), i.getUpdatedAt(), i.getVersion());
+                i.getAssignedTo(), i.getCompletedAt(), i.getCreatedBy(), i.getCreatedAt(), i.getUpdatedAt(), i.getVersion(), i.getPinnedAt());
     }
 
     @Override

@@ -127,6 +127,15 @@ class TransferServiceTest {
         verify(sessions).save(any(TransferSession.class));
     }
 
+    @Test
+    void create_toYourself_needsNoContactAuthorization() {
+        // "Message yourself" (phone test 1 Dec): photos, voice notes and files to yourself were refused.
+        var view = service.create(principal, new TransferService.CreateTransfer(me, null, "note.jpg", "image/jpeg", 10, null));
+        assertThat(view.state()).isEqualTo("CREATED");
+        assertThat(view.recipientUserId()).isEqualTo(me);
+        verify(authz, never()).authorize(any(), any(), any());
+    }
+
     // ---- upload ----
 
     private TransferSession created(long declaredSize, String checksum) {

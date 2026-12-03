@@ -227,8 +227,31 @@ exiwave:
       base-url: ${EXIWAVE_AI_BASE_URL:}
       api-key: ${EXIWAVE_AI_API_KEY:}
       model: ${EXIWAVE_AI_MODEL:}
-    timeout: PT8S
+    # Long, ChatGPT-style answers need more time than quick commands; raise if your model is slow.
+    timeout: ${EXIWAVE_AI_TIMEOUT:PT30S}
     daily-quota-per-user: 500
+    # Exi questions per account per day (pictures count too); 0 = no limit. New day = midnight in quota-zone.
+    daily-question-limit: ${EXIWAVE_AI_DAILY_QUESTIONS:20}
+    quota-zone: ${EXIWAVE_QUOTA_ZONE:Asia/Kolkata}
+    # Longest Exi answer in tokens (≈ 0.75 words each).
+    max-answer-tokens: ${EXIWAVE_AI_MAX_ANSWER_TOKENS:1800}
+    # Image creation ("draw a cat on the moon"). Off unless provider = openai-compatible and a model is set.
+    # A low-cost model is enough for chat pictures. Together AI example (checked 2 Dec 2026):
+    #   EXIWAVE_IMAGE_BASE_URL=https://api.together.xyz/v1  EXIWAVE_IMAGE_MODEL=black-forest-labs/FLUX.1-schnell
+    #   EXIWAVE_IMAGE_SIZE=   (empty: Together uses width/height)
+    #   EXIWAVE_IMAGE_EXTRA_JSON={"width":768,"height":768,"steps":4,"response_format":"base64"}
+    # OpenAI-style providers take size (e.g. 1024x1024) instead; check the model isn't deprecated first.
+    # base-url / api-key fall back to EXIWAVE_AI_BASE_URL / EXIWAVE_AI_API_KEY when left empty.
+    images:
+      provider: ${EXIWAVE_IMAGE_PROVIDER:none}               # none | openai-compatible
+      base-url: ${EXIWAVE_IMAGE_BASE_URL:}
+      api-key: ${EXIWAVE_IMAGE_API_KEY:}
+      model: ${EXIWAVE_IMAGE_MODEL:}
+      size: ${EXIWAVE_IMAGE_SIZE:1024x1024}
+      extra-json: ${EXIWAVE_IMAGE_EXTRA_JSON:}               # provider-specific fields, e.g. {"steps":4}
+      timeout: ${EXIWAVE_IMAGE_TIMEOUT:PT60S}
+      limit-per-user: ${EXIWAVE_IMAGE_LIMIT:10}              # pictures per account per period
+      quota-period: ${EXIWAVE_IMAGE_QUOTA_PERIOD:day}        # day = 10 a day (default); month; total = 10 ever
     # "Play … on YouTube / Spotify" for Exi. Optional: without them Exi opens the search instead of the exact video/song.
     youtube-api-key: ${EXIWAVE_YOUTUBE_API_KEY:}             # Google Cloud API key with YouTube Data API v3 enabled
     spotify-client-id: ${EXIWAVE_SPOTIFY_CLIENT_ID:}          # Spotify developer app (client credentials)

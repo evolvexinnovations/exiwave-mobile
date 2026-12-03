@@ -27,12 +27,16 @@ public class PendingWakeUp {
     private final MessagingRepositories.Deliveries deliveries;
     private final MessagingRepositories.Envelopes envelopes;
     private final ApplicationEventPublisher events;
+    private String pepper = "";
 
     public PendingWakeUp(MessagingRepositories.Deliveries deliveries, MessagingRepositories.Envelopes envelopes, ApplicationEventPublisher events) {
         this.deliveries = deliveries;
         this.envelopes = envelopes;
         this.events = events;
     }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setProps(com.exiwave.common.config.ExiWaveProperties props) { if (props != null) this.pepper = props.security().hashPepper(); }
 
     @Async("backgroundExecutor")
     @EventListener
@@ -41,7 +45,7 @@ public class PendingWakeUp {
         for (MessageDelivery d : pending) {
             Optional<MessageEnvelope> env = envelopes.findById(d.getEnvelopeId());
             if (env.isEmpty() || !wakesUp(env.get().getContentType())) continue;
-            events.publishEvent(wakeUp(e, d, env.get()));
+            events.publishEvent(wakeUp(e, d, env.get(), pepper));
             return;
         }
     }
@@ -52,9 +56,20 @@ public class PendingWakeUp {
     }
 
     static DomainEvents.PushRequested wakeUp(DomainEvents.DeviceDisconnected e, MessageDelivery d, MessageEnvelope env) {
-        return new DomainEvents.PushRequested(e.userId(), e.deviceId(), MessagingService.SILENT_SYNC_PUSH, "msync:" + d.getId(),
-                Map.of("envelopeId", env.getId().toString(), "senderId", env.getSenderId().toString(),
-                        "conversationType", env.getConversationType(), "groupId", env.getGroupId() == null ? "" : env.getGroupId().toString()),
-                true, false);
+        return wakeUp(e, d, env, "");
+    }
+
+    /** With the pepper, the wake-up also carries the delivery's ack token (TC-290: the phone confirms from the push). */
+    static DomainEvents.PushRequested wakeUp(DomainEvents.DeviceDisconnected e, MessageDelivery d, MessageEnvelope env, String pepper) {
+        Map<String, String> data = new java.util.LinkedHashMap<>();
+        data.put("envelopeId", env.getId().toString());
+        data.put("senderId", env.getSenderId().toString());
+        data.put("conversationType", env.getConversationType());
+        data.put("groupId", env.getGroupId() == null ? "" : env.getGroupId().toString());
+        if (pepper != null && !pepper.isBlank()) {
+            data.put("deliveryId", d.getId().toString());
+            data.put("ackToken", MessagingService.deliveryAckToken(pepper, d.getId()));
+        }
+        return new DomainEvents.PushRequested(e.userId(), e.deviceId(), MessagingService.SILENT_SYNC_PUSH, "msync:" + d.getId(), data, true, false);
     }
 }

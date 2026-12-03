@@ -70,6 +70,20 @@ class ChannelsUsernamesCallLinksIT extends AbstractIT {
         deleteAs("/api/v1/channels/" + id, stranger).andExpect(status(403));
         deleteAs("/api/v1/channels/" + id, owner).andExpect(status(200));
         getAs("/api/v1/channels/" + id, fan).andExpect(status(404));
+
+        // 2 Dec: a deleted channel stays with its owner/admins, marked closed; only they can reopen it, and it is public again.
+        JsonNode adminMine = data(getAs("/api/v1/channels/mine", stranger).andExpect(status(200)).andReturn());
+        JsonNode closed = null;
+        for (JsonNode c : adminMine) if (c.get("id").asText().equals(id)) closed = c;
+        assertThat(closed).isNotNull();
+        assertThat(closed.get("closedAt").isNull()).isFalse();
+        assertThat(data(getAs("/api/v1/channels/directory?q=" + tag, fan).andReturn()).get("items").size()).isZero();
+        postJson("/api/v1/channels/" + id + "/reopen", fan).andExpect(status(404));
+        postJson("/api/v1/channels/" + id + "/posts", stranger, Map.of("text", "while closed")).andExpect(status(404));
+        JsonNode reopened = data(postJson("/api/v1/channels/" + id + "/reopen", stranger).andExpect(status(200)).andReturn());
+        assertThat(reopened.path("closedAt").isMissingNode() || reopened.path("closedAt").isNull()).isTrue();
+        assertThat(data(getAs("/api/v1/channels/" + id, fan).andExpect(status(200)).andReturn()).get("name").asText()).isEqualTo(name);
+        assertThat(data(getAs("/api/v1/channels/directory?q=" + tag, fan).andReturn()).get("items").size()).isEqualTo(1);
     }
 
     @Test

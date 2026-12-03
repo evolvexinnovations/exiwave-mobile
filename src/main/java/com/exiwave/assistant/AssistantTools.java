@@ -99,6 +99,8 @@ public class AssistantTools {
                     "items", Map.of("type", "array", "items", Map.of("type", "string"), "description", "Items as the user said them."),
                     "remove", Map.of("type", "boolean", "description", "true = delete from the list; false = tick as bought."),
                     "list", str("List name if the user named one.")), "items")),
+            new ToolSpec("generate_image", "Create ONE picture from a text description (drawings, photos, logos, wallpapers, cartoons). Each account has a small allowance; the result says how many are left. Never for sexual, violent, hateful or real-person images.",
+                    obj(props("prompt", str("Detailed English description of the picture: subject, setting, style, colours, mood.")), "prompt")),
             new ToolSpec("ask_clarification", "Ask the user ONE short question when something essential is ambiguous (AM/PM, which contact, which date).", obj(props("question", str("The question."), "options", Map.of("type", "array", "items", Map.of("type", "string"), "description", "Optional quick-reply choices.")), "question")),
             new ToolSpec("final_answer", "Reply to the user. Use after tools have run, or directly for questions and chat.", obj(props("message", str("What to say.")), "message"))
     );
@@ -147,6 +149,10 @@ public class AssistantTools {
         this.clock = clock;
     }
 
+    private com.exiwave.assistant.images.ExiImages images;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setImages(com.exiwave.assistant.images.ExiImages images) { this.images = images; }
+
     // ------------------------------------------------------------------ execution
 
     public Step execute(Ctx ctx, ToolCall call) {
@@ -154,6 +160,9 @@ public class AssistantTools {
         String tool = call.name();
         try {
             return switch (tool) {
+                case "generate_image" -> new Finish(images == null
+                        ? Result.of(Status.UNSUPPORTED, "image.generate", "Sorry, I can't create images here yet.", Map.of())
+                        : images.generate(ctx.me().userId(), text(a, "prompt", ""), ctx.req().language()));
                 case "final_answer" -> new Finish(Result.of(Status.DONE, "exi.tools", text(a, "message", "Done."), Map.of()));
                 case "ask_clarification" -> new Finish(Result.of(Status.NEEDS_CLARIFICATION, "exi.tools", text(a, "question", "Could you tell me a bit more?"),
                         a.path("options").isArray() && a.path("options").size() > 0 ? Map.of("options", list(a.path("options"))) : Map.of()));

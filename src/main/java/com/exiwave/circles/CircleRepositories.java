@@ -63,9 +63,17 @@ public final class CircleRepositories {
         int deleteByUserId(UUID userId);
     }
 
+    public interface Images extends JpaRepository<CommunityImage, CommunityImage.Key> {}
+
     public interface Items extends JpaRepository<CircleItem, UUID> {
-        @Query("select i from CircleItem i where i.circleId = :circleId and i.deletedAt is null order by i.createdAt desc")
+        /** Updates, tasks and events (announcements have their own tab and query). */
+        @Query("select i from CircleItem i where i.circleId = :circleId and i.deletedAt is null and i.type <> 'ANNOUNCEMENT' order by i.createdAt desc")
         Page<CircleItem> listAll(UUID circleId, Pageable pageable);
+        /** Announcements: pinned first (most recently pinned on top), then newest. */
+        @Query("select i from CircleItem i where i.circleId = :circleId and i.deletedAt is null and i.type = 'ANNOUNCEMENT' order by case when i.pinnedAt is null then 1 else 0 end, i.pinnedAt desc, i.createdAt desc")
+        Page<CircleItem> announcements(UUID circleId, Pageable pageable);
+        @Query("select count(i) from CircleItem i where i.circleId = :circleId and i.deletedAt is null and i.type = 'ANNOUNCEMENT' and i.pinnedAt is not null")
+        long countPinned(UUID circleId);
         @Query("select i from CircleItem i where i.circleId = :circleId and i.deletedAt is null and i.type = :type order by i.createdAt desc")
         Page<CircleItem> listByType(UUID circleId, String type, Pageable pageable);
         Optional<CircleItem> findByIdAndCircleId(UUID id, UUID circleId);

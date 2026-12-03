@@ -16,7 +16,7 @@ resource "aws_ecr_lifecycle_policy" "backend" {
 
 # Values are set out-of-band (console/CLI), never in Terraform state or source.
 resource "aws_secretsmanager_secret" "app" {
-  for_each = toset(["jwt-secret", "hash-pepper", "internal-api-token", "db-password", "redis-auth", "turn-secret", "expo-push-token", "ai-api-key", "livekit-api-key", "livekit-api-secret", "connect-secret-key", "msg91-auth-key", "youtube-api-key", "spotify-client-secret", "giphy-api-key", "razorpay-key-secret", "razorpay-webhook-secret"])
+  for_each = toset(["jwt-secret", "hash-pepper", "internal-api-token", "db-password", "redis-auth", "turn-secret", "expo-push-token", "ai-api-key", "livekit-api-key", "livekit-api-secret", "connect-secret-key", "msg91-auth-key", "youtube-api-key", "spotify-client-secret", "giphy-api-key", "razorpay-key-secret", "razorpay-webhook-secret", "image-api-key"])
   name     = "${local.name}/${each.key}"
 }
 
@@ -244,7 +244,7 @@ resource "aws_iam_role_policy" "execution_secrets" {
   })
 }
 
-# Task role: the application itself needs no AWS API access today (no S3, no SNS). Least privilege = empty.
+# Task role: SNS (OTP SMS, below) and the transfers bucket (transfers.tf). Least privilege per resource.
 resource "aws_iam_role" "task" {
   name               = "${local.name}-ecs-task"
   assume_role_policy = data.aws_iam_policy_document.ecs_assume.json
@@ -275,12 +275,21 @@ locals {
     { name = "EXIWAVE_AI_PROVIDER", value = var.ai_provider },    # "openai-compatible" turns on @Exi Q&A
     { name = "EXIWAVE_AI_BASE_URL", value = var.ai_base_url },
     { name = "EXIWAVE_AI_MODEL", value = var.ai_model },
+    # Exi pictures (key: image-api-key below). "none" = off.
+    { name = "EXIWAVE_IMAGE_PROVIDER", value = var.image_provider },
+    { name = "EXIWAVE_IMAGE_BASE_URL", value = var.image_base_url },
+    { name = "EXIWAVE_IMAGE_MODEL", value = var.image_model },
+    { name = "EXIWAVE_IMAGE_SIZE", value = var.image_size },
+    { name = "EXIWAVE_IMAGE_EXTRA_JSON", value = var.image_extra_json },
+    { name = "EXIWAVE_IMAGE_LIMIT", value = tostring(var.image_limit_per_user) },
+    { name = "EXIWAVE_IMAGE_QUOTA_PERIOD", value = var.image_quota_period },
     { name = "EXIWAVE_TURN_URIS", value = var.turn_uris },           # e.g. "turn:a.relay.metered.ca:80,turn:a.relay.metered.ca:443?transport=tcp"
     { name = "EXIWAVE_TURN_USERNAME", value = var.turn_username },   # hosted-TURN static creds (leave blank when using coturn's shared secret)
     { name = "EXIWAVE_TURN_CREDENTIAL", value = var.turn_credential },
     { name = "EXIWAVE_LOG_FORMAT", value = "ecs" },
     { name = "EXIWAVE_FLYWAY_AT_BOOT", value = "true" },  # single-task minimal deploy: the app runs Flyway on boot (no separate migration task)
     { name = "AWS_REGION", value = var.region },           # SNS client region
+    { name = "EXIWAVE_TRANSFER_BUCKET", value = aws_s3_bucket.transfers.bucket },  # transfers.tf: large status videos (TC-151)
     { name = "EXIWAVE_SMS_PROVIDER", value = var.sms_provider },
     { name = "EXIWAVE_MAIL_PROVIDER", value = local.mail_on ? "ses" : "none" },  # mail.tf
     { name = "EXIWAVE_MAIL_FROM", value = var.mail_from },
@@ -321,6 +330,8 @@ locals {
   var.youtube_secret_enabled ? [{ name = "EXIWAVE_YOUTUBE_API_KEY", valueFrom = aws_secretsmanager_secret.app["youtube-api-key"].arn }] : [],
   var.spotify_secret_enabled ? [{ name = "EXIWAVE_SPOTIFY_CLIENT_SECRET", valueFrom = aws_secretsmanager_secret.app["spotify-client-secret"].arn }] : [],
   # GIF and online-sticker search in chats (the key stays on the server). Same rule: store the value, then enable.
+  # Exi pictures: the image provider's key (e.g. OpenAI). Same rule: store the value, then set image_secret_enabled = true.
+  var.image_secret_enabled ? [{ name = "EXIWAVE_IMAGE_API_KEY", valueFrom = aws_secretsmanager_secret.app["image-api-key"].arn }] : [],
   var.giphy_secret_enabled ? [{ name = "EXIWAVE_GIPHY_API_KEY", valueFrom = aws_secretsmanager_secret.app["giphy-api-key"].arn }] : [],
   # Razorpay key secret + webhook secret for business plan payments. Same rule: store both values, then enable.
   var.razorpay_secret_enabled ? [

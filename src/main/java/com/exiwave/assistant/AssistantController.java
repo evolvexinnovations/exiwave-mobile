@@ -53,6 +53,18 @@ public class AssistantController {
         return ApiResponse.ok(assistant.capabilities(me));
     }
 
+    /** Exi image allowance for this account (e.g. 7 of 10 left). */
+    @GetMapping("/images/quota")
+    public ApiResponse<com.exiwave.assistant.images.ExiImages.Quota> imageQuota(@AuthenticationPrincipal AuthenticatedUser me) {
+        return ApiResponse.ok(assistant.imageQuota(me));
+    }
+
+    /** Today's Exi allowances: pictures and questions left. */
+    @GetMapping("/allowances")
+    public ApiResponse<AssistantService.Allowances> allowances(@AuthenticationPrincipal AuthenticatedUser me) {
+        return ApiResponse.ok(assistant.allowances(me));
+    }
+
     @PostMapping("/confirm/{confirmationId}")
     public ApiResponse<AssistantService.Result> confirm(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID confirmationId) {
         return ApiResponse.ok(assistant.confirm(me, confirmationId));

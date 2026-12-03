@@ -35,6 +35,9 @@ public class MessageEnvelope {
     private Instant createdAt;
     @Column(name = "expires_at", nullable = false)
     private Instant expiresAt;
+    /** TC-258: when this message disappears (server clock); null = no disappearing timer. */
+    @Column(name = "disappear_at")
+    private Instant disappearAt;
 
     protected MessageEnvelope() {}
 
@@ -68,4 +71,10 @@ public class MessageEnvelope {
     public long getSequence() { return sequence; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getExpiresAt() { return expiresAt; }
+    public Instant getDisappearAt() { return disappearAt; }
+    /** The message disappears at `at`; the relay copy never outlives it. */
+    public void disappearAt(Instant at) {
+        this.disappearAt = at;
+        if (at != null && at.isBefore(expiresAt)) this.expiresAt = at;
+    }
 }

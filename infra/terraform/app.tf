@@ -166,6 +166,9 @@ resource "aws_cloudfront_response_headers_policy" "app" {
         # LiveKit (calls + screen share from ExiWave Web) and downloading the picked GIF before sending it.
         "connect-src 'self' https://${local.web_api_origin} wss://${local.web_api_origin} wss://*.livekit.cloud https://*.livekit.cloud https://*.giphy.com",
         "worker-src 'self' blob:",
+        # Shared YouTube / Instagram / Spotify … links play in the chat with each service's official player
+        # (loaded only when someone taps Play). Keep in sync with EMBED_FRAME_HOSTS in the web app (src/lib/embeds.ts).
+        "frame-src https://www.youtube-nocookie.com https://www.instagram.com https://open.spotify.com https://player.vimeo.com https://w.soundcloud.com https://www.dailymotion.com https://embed.music.apple.com https://www.facebook.com",
         "frame-ancestors 'none'",
         "base-uri 'self'",
         "form-action 'self'",

@@ -42,6 +42,12 @@ public class DeviceController {
         return ApiResponse.ok();
     }
 
+    /** This phone's identity: Android ID / iOS vendor id, model, manufacturer, OS (no IMEI: blocked by Android 10+). */
+    @PutMapping("/me/identity")
+    public ApiResponse<DeviceView> identity(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody com.exiwave.identity.dto.DeviceDtos.DeviceIdentity req) {
+        return ApiResponse.ok(devices.setIdentity(me, req));
+    }
+
     @PutMapping("/me/push-token")
     public ApiResponse<Void> pushToken(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody PushTokenRequest req) {
         devices.setPushToken(me, req);

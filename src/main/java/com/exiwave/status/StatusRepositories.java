@@ -29,6 +29,18 @@ public final class StatusRepositories {
         List<UUID> idsByAuthor(UUID authorId);
 
         long countByAuthorIdAndCreatedAtAfter(UUID authorId, Instant after);
+
+        /** My live reshare of this original, if any (one per person: repeated taps return the same one). */
+        @Query("select p from StatusPost p where p.authorId = :authorId and p.reshareOf = :originalId and p.deletedAt is null")
+        List<StatusPost> reshareBy(UUID authorId, UUID originalId);
+
+        /** Reshares of an original (removed with it). */
+        @Query("select p from StatusPost p where p.reshareOf = :originalId and p.deletedAt is null")
+        List<StatusPost> resharesOf(UUID originalId);
+
+        /** "Allow sharing" switched for all my live statuses (originals only). */
+        @Modifying @Query("update StatusPost p set p.allowShare = :on where p.authorId = :authorId and p.reshareOf is null and p.deletedAt is null and p.expiresAt > :now")
+        int setAllowShareForActive(UUID authorId, boolean on, Instant now);
     }
 
     public interface Audiences extends JpaRepository<StatusAudience, StatusAudience.Key> {

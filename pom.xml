@@ -171,6 +171,11 @@
       <groupId>software.amazon.awssdk</groupId>
       <artifactId>sesv2</artifactId>
     </dependency>
+    <!-- Amazon S3: large status videos uploaded straight to private storage with presigned multipart URLs (QA TC-151) -->
+    <dependency>
+      <groupId>software.amazon.awssdk</groupId>
+      <artifactId>s3</artifactId>
+    </dependency>
 
     <!-- Tests -->
     <dependency>

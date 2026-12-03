@@ -28,6 +28,14 @@ public class StatusPost {
     /** Optional relay transfer carrying this status' encrypted photo/video (purpose STATUS, pinned to this post). */
     @Column(name = "media_transfer_id")
     private UUID mediaTransferId;
+    /** The author's "Allow sharing" for this status (TC-253): enforced by the server when someone reshares it. */
+    @Column(name = "allow_share", nullable = false)
+    private boolean allowShare;
+    /** A reshare: the ORIGINAL status it shows (no content/media of its own). */
+    @Column(name = "reshare_of")
+    private UUID reshareOf;
+    @Column(name = "original_author_id")
+    private UUID originalAuthorId;
 
     protected StatusPost() {}
 
@@ -50,6 +58,12 @@ public class StatusPost {
     public Instant getExpiresAt() { return expiresAt; }
     public UUID getMediaTransferId() { return mediaTransferId; }
     public void attachMedia(UUID transferId) { this.mediaTransferId = transferId; }
+    public boolean isAllowShare() { return allowShare; }
+    public void setAllowShare(boolean on) { this.allowShare = on; }
+    public UUID getReshareOf() { return reshareOf; }
+    public UUID getOriginalAuthorId() { return originalAuthorId; }
+    public boolean isReshare() { return reshareOf != null; }
+    public void markReshareOf(StatusPost original) { this.reshareOf = original.getId(); this.originalAuthorId = original.getAuthorId(); }
     public boolean isVisible(Instant now) { return deletedAt == null && expiresAt.isAfter(now); }
     public void delete(Instant now) { this.deletedAt = now; this.ciphertext = new byte[0]; }
 }

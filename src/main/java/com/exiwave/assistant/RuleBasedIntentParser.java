@@ -19,6 +19,9 @@ public class RuleBasedIntentParser implements IntentParser {
     private static final Pattern YT_FIRST = Pattern.compile(LEAD + "(?:open\\s+)?youtube(?:\\s+and)?\\s+(?:play|search(?:\\s+for)?)\\s+(?<q>.+?)[.!?]*$", Pattern.CASE_INSENSITIVE);
     private static final Pattern SP = Pattern.compile(LEAD + "(?:play|find|search(?:\\s+for)?|put on)\\s+(?<q>.+?)\\s+(?:(?:on|in|from|using)\\s+)?spotify(?:\\s+please)?[.!?]*$", Pattern.CASE_INSENSITIVE);
     private static final Pattern SP_FIRST = Pattern.compile(LEAD + "(?:open\\s+)?spotify(?:\\s+and)?\\s+(?:play|search(?:\\s+for)?)\\s+(?<q>.+?)[.!?]*$", Pattern.CASE_INSENSITIVE);
+    // "Play Orange movie songs", "put on some AR Rahman music", "play the Pushpa album" (no platform named) → YouTube.
+    // QA TC-374's own example; before, it went to the model and failed whenever the model was unreachable (1 Dec).
+    private static final Pattern MUSIC = Pattern.compile(LEAD + "(?:play|put on)\\s+(?:some\\s+)?(?<q>.+?\\s+(?:songs?|music|album|playlist|tracks?))(?:\\s+please)?[.!?]*$", Pattern.CASE_INSENSITIVE);
     private static final Pattern REMEMBER = Pattern.compile("^(?:please\\s+)?remember\\s+(?:that\\s+)?(?<fact>.+?)[.!]?$", Pattern.CASE_INSENSITIVE);
 
     @Override
@@ -44,6 +47,7 @@ public class RuleBasedIntentParser implements IntentParser {
         }
         if ((m = YT.matcher(t)).matches() || (m = YT_FIRST.matcher(t)).matches()) return intent(Intent.Type.SEARCH_YOUTUBE, Map.of("query", m.group("q").trim()));
         if ((m = SP.matcher(t)).matches() || (m = SP_FIRST.matcher(t)).matches()) return intent(Intent.Type.SEARCH_SPOTIFY, Map.of("query", m.group("q").trim()));
+        if ((m = MUSIC.matcher(t)).matches()) return intent(Intent.Type.SEARCH_YOUTUBE, Map.of("query", m.group("q").trim()));
         if ((m = REMEMBER.matcher(t)).matches()) return intent(Intent.Type.REMEMBER, Map.of("fact", m.group("fact").trim()));
         return Intent.unsupported();
     }

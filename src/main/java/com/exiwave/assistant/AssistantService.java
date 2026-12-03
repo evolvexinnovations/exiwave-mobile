@@ -87,8 +87,8 @@ public class AssistantService implements AccountDataEraser {
     }
 
     /** One earlier @Exi turn the app sends back so Exi can follow the conversation (user's own Exi chat only). */
-    public record Turn(@Size(max = 16) String role, @Size(max = 1000) String content) {}
-    public record Request(@NotBlank @Size(max = 500) String text, @Size(max = 64) String timezone,
+    public record Turn(@Size(max = 16) String role, @Size(max = 4000) String content) {}
+    public record Request(@NotBlank @Size(max = 4000) String text, @Size(max = 64) String timezone,
                           @Size(max = 8) String language, @Size(max = 10) List<Turn> history,
                           /** Chat snapshot the phone built for this question (E2E: only the app can read chats). Never stored. */
                           @Size(max = 12_000) String chats) {
@@ -136,7 +136,14 @@ public class AssistantService implements AccountDataEraser {
         rateLimiter.check("exi:" + me.userId(), 60, Duration.ofMinutes(1));
         rateLimiter.check("exi:day:" + me.userId(), props.assistant().dailyQuotaPerUser(), Duration.ofDays(1));
         ZoneId zone = zone(req.timezone());
+        // Daily question allowance (2 Dec): over it, a polite answer with steps for another app — and not recorded.
+        if (questions != null) {
+            Optional<Result> over = questions.take(me.userId(), req.language());
+            if (over.isPresent()) return over.get();
+        }
         Result result = route(me, req, zone);
+        // Exi couldn't be reached: that question doesn't count.
+        if (questions != null && UNREACHABLE.equals(result.message())) questions.giveBack(me.userId());
         if (result.status() != Status.NEEDS_CAPABILITY) {   // remembered only while Memory is on (ConversationHistoryService checks)
             conversations.record(me.userId(), "user", req.text());
             conversations.record(me.userId(), "assistant", result.message());
@@ -144,7 +151,32 @@ public class AssistantService implements AccountDataEraser {
         return result;
     }
 
+    private com.exiwave.assistant.images.ExiImages images;
+    /** Image creation (optional bean; setter so existing constructors and tests stay as they are). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setImages(com.exiwave.assistant.images.ExiImages images) { this.images = images; }
+
+    private com.exiwave.assistant.images.ExiQuestions questions;
+    /** Daily question allowance (optional bean, setter injection like images). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setQuestions(com.exiwave.assistant.images.ExiQuestions questions) { this.questions = questions; }
+
+    /** Today's allowances: pictures and questions. */
+    public record Allowances(com.exiwave.assistant.images.ExiImages.Quota images, com.exiwave.assistant.images.ExiQuestions.Allowance questions) {}
+    public Allowances allowances(AuthenticatedUser me) {
+        return new Allowances(imageQuota(me), questions == null ? new com.exiwave.assistant.images.ExiQuestions.Allowance(0, 0, 0) : questions.allowance(me.userId()));
+    }
+
+    public com.exiwave.assistant.images.ExiImages.Quota imageQuota(AuthenticatedUser me) {
+        return images == null ? new com.exiwave.assistant.images.ExiImages.Quota(false, 0, 0, 0, "total") : images.quota(me.userId());
+    }
+
     private Result route(AuthenticatedUser me, Request req, ZoneId zone) {
+        // "Draw a cat on the moon": straight to image creation — no model round needed to recognise it.
+        if (images != null) {
+            Optional<String> what = com.exiwave.assistant.images.ExiImages.imageRequest(req.text());
+            if (what.isPresent()) return images.generate(me.userId(), what.get(), req.language());
+        }
         Intent intent = parser.parse(req.text(), List.of());
         // A shopping add is handled by the rules when the items are unambiguous ("milk", "curd and milk").
         // Several words with no separator ("curd milk") go to the model, which can tell one item from two.
@@ -354,5 +386,9 @@ public class AssistantService implements AccountDataEraser {
     public String domain() { return "assistant"; }
 
     @Override
-    public void eraseUserData(UUID userId) { confirmations.deleteByUserId(userId); }
+    public void eraseUserData(UUID userId) {
+        confirmations.deleteByUserId(userId);
+        if (images != null) images.erase(userId);
+        if (questions != null) questions.erase(userId);
+    }
 }

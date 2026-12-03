@@ -92,4 +92,19 @@ class RuleBasedIntentParserTest {
         assertThat(p.parse("add rice into my groceries list", List.of()).slot("list")).isEqualTo("groceries");
         assertThat(p.parse("add curd and milk so the shopping list", List.of()).slot("list")).isNull();
     }
+
+    @Test
+    void musicWithoutAPlatformPlaysOnYouTube() {
+        // TC-374's example; must not depend on the language model being reachable.
+        Intent a = p.parse("Play Orange movie songs", List.of());
+        assertThat(a.type()).isEqualTo(Intent.Type.SEARCH_YOUTUBE);
+        assertThat(a.slot("query")).isEqualTo("Orange movie songs");
+        assertThat(p.parse("hey exi, put on some AR Rahman music please", List.of()).slot("query")).isEqualTo("AR Rahman music");
+        assertThat(p.parse("play the Pushpa album", List.of()).slot("query")).isEqualTo("the Pushpa album");
+        assertThat(p.parse("play arijit songs on spotify", List.of()).type()).isEqualTo(Intent.Type.SEARCH_SPOTIFY);
+        assertThat(p.parse("play arijit songs on youtube", List.of()).slot("query")).isEqualTo("arijit songs");
+        // Not music: left to the model.
+        assertThat(p.parse("play a game with me", List.of()).type()).isEqualTo(Intent.Type.UNSUPPORTED);
+        assertThat(p.parse("play chess", List.of()).type()).isEqualTo(Intent.Type.UNSUPPORTED);
+    }
 }

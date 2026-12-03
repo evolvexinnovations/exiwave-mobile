@@ -28,6 +28,10 @@ public class TransferSession {
     @Column(nullable = false, length = 12) private String purpose = "CHAT";
     /** For STATUS transfers: the status this blob belongs to once pinned; null until then. */
     @Column(name = "status_id") private UUID statusId;
+    /** Where the bytes live: DB (the relay table, up to the relay limit) or S3 (large status videos, TC-151). */
+    @Column(nullable = false, length = 8) private String storage = "DB";
+    /** S3 multipart upload id while a large upload is in progress. */
+    @Column(name = "upload_id", length = 1024) private String uploadId;
 
     protected TransferSession() {}
 
@@ -62,6 +66,10 @@ public class TransferSession {
     public String getPurpose() { return purpose; }
     public UUID getStatusId() { return statusId; }
     public boolean isStatusMedia() { return "STATUS".equals(purpose); }
+    public boolean isLarge() { return "S3".equals(storage); }
+    public String getUploadId() { return uploadId; }
+    public void markLarge() { this.storage = "S3"; }
+    public void largeUploadStarted(String uploadId) { this.uploadId = uploadId; }
 
     public void uploaded(long size, String checksum) { this.receivedSize = size; this.checksum = checksum; this.state = "READY"; }
     public void downloaded() { this.downloadCount++; }

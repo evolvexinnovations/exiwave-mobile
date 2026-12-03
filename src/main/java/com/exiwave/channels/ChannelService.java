@@ -23,7 +23,8 @@ import java.util.stream.Collectors;
 /**
  * Channels (WhatsApp): a one-way broadcast that people follow. Admins post text, a link and an image;
  * followers read, react with an emoji and forward posts into their own chats. Admins see only the
- * follower COUNT, never who follows (WhatsApp hides followers from admins and from each other).
+ * follower COUNT here; since 3 Dec (owner) the owner and admins can list followers by name in
+ * {@link ChannelAdminService} (never phone numbers), and followers are told so. Followers never see each other.
  * Channel posts are not end-to-end encrypted — they're meant to be public — and the app says so.
  */
 @Service
@@ -58,8 +59,11 @@ public class ChannelService implements AccountDataEraser {
     public record AddAdmin(UUID userId) {}
 
     /** {@code myRole}: OWNER / ADMIN / null. {@code following}/{@code muted} are about the viewer. */
+    /** {@code closedAt}: set when the owner deleted the channel — only its owner/admins still see it, and can reopen it. */
     public record ChannelView(UUID id, String name, String description, boolean verified, long followers, String myRole,
-                              boolean following, boolean muted, Instant lastPostAt, Instant createdAt) {}
+                              boolean following, boolean muted, Instant lastPostAt, Instant createdAt, Instant closedAt,
+                              /* 3 Dec (added last): whose verified badge this is. */
+                              String verifiedOrgName) {}
     public record PostView(UUID id, UUID channelId, String text, String linkUrl, boolean hasImage, Map<String, Long> reactions,
                            String myReaction, Instant createdAt, Instant editedAt) {}
 
@@ -87,20 +91,48 @@ public class ChannelService implements AccountDataEraser {
     @Transactional(readOnly = true)
     public List<ChannelView> mine(AuthenticatedUser me) {
         return follows.findByUserId(me.userId()).stream()
-                .map(f -> channels.findById(f.channelId).filter(c -> !c.isDeleted()).map(c -> view(c, me.userId())).orElse(null))
+                // A deleted channel stays visible to its owner/admins (marked closed) so they can reopen it (2 Dec).
+                .map(f -> channels.findById(f.channelId).filter(c -> !c.isDeleted() || role(c.getId(), me.userId()) != null).map(c -> view(c, me.userId())).orElse(null))
                 .filter(Objects::nonNull)
                 .sorted(Comparator.comparing((ChannelView v) -> v.lastPostAt() == null ? v.createdAt() : v.lastPostAt()).reversed())
                 .toList();
     }
 
     @Transactional(readOnly = true)
-    public ChannelView get(AuthenticatedUser me, UUID id) { return view(active(id), me.userId()); }
+    public ChannelView get(AuthenticatedUser me, UUID id) {
+        Channel c = channels.findById(id).orElseThrow(() -> ApiException.notFound("Channel"));
+        // Closed channels: only their owner/admins can open them (to reopen); everyone else gets "not found".
+        if (c.isDeleted() && role(id, me.userId()) == null) throw ApiException.notFound("Channel");
+        return view(c, me.userId());
+    }
+
+    /**
+     * Reopen a channel the owner deleted (2 Dec). Owner or admins only; it becomes public again with its followers
+     * and posts. The owner's channel limit still applies.
+     */
+    @Transactional
+    public ChannelView reopen(AuthenticatedUser me, UUID id) {
+        Channel c = channels.findById(id).orElseThrow(() -> ApiException.notFound("Channel"));
+        if (role(id, me.userId()) == null) throw ApiException.notFound("Channel");
+        if (!c.isDeleted()) return view(c, me.userId());
+        if (channels.countOwned(c.getOwnerId()) >= MAX_OWNED) throw ApiException.badRequest("The owner already runs " + MAX_OWNED + " channels.");
+        c.reopen(clock.instant());
+        channels.save(c);
+        audit.success(me.userId(), me.deviceId(), "CHANNEL_REOPENED", "channel", id.toString());
+        return view(c, me.userId());
+    }
 
     @Transactional
     public ChannelView update(AuthenticatedUser me, UUID id, UpdateChannel req) {
         Channel c = active(id);
         requireAdmin(id, me.userId());
-        c.update(req.name() == null ? null : req.name().trim(), req.description() == null ? null : req.description().trim(), clock.instant());
+        String newName = req.name() == null ? null : req.name().trim();
+        // 3 Dec: a verified badge belongs to the name a reviewer checked — renaming removes it (ask again after).
+        if (c.isVerified() && newName != null && !newName.equals(c.getName())) {
+            c.unverify(clock.instant());
+            audit.record(me.userId(), me.deviceId(), "CHANNEL_VERIFICATION_REMOVED_RENAME", "channel", id.toString(), "SUCCESS", null);
+        }
+        c.update(newName, req.description() == null ? null : req.description().trim(), clock.instant());
         return view(channels.save(c), me.userId());
     }
 
@@ -273,7 +305,8 @@ public class ChannelService implements AccountDataEraser {
     private ChannelView view(Channel c, UUID viewer) {
         Optional<ChannelEntities.Follow> f = follows.findById(new ChannelEntities.MemberKey(c.getId(), viewer));
         return new ChannelView(c.getId(), c.getName(), c.getDescription(), c.isVerified(), follows.countByChannelId(c.getId()), role(c.getId(), viewer),
-                f.isPresent(), f.map(x -> x.muted).orElse(false), posts.lastPostAt(c.getId()), c.getCreatedAt());
+                f.isPresent(), f.map(x -> x.muted).orElse(false), posts.lastPostAt(c.getId()), c.getCreatedAt(), c.getDeletedAt(),
+                c.isVerified() ? c.getVerifiedOrgName() : null);
     }
 
     private PostView postView(ChannelEntities.Post p, List<ChannelEntities.Reaction> rx, UUID viewer) {

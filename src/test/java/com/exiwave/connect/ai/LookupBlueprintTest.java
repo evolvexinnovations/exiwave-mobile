@@ -26,7 +26,7 @@ class LookupBlueprintTest {
         var c = BlueprintCompiler.compile(new Blueprint("Bank", "Welcome", "Menu", List.of(balance), List.of()), BIZ);
         Node api = node(c, "CALL_API");
         assertThat(api.config()).containsEntry("connectorId", CONN).containsEntry("method", "GET");
-        assertThat(api.config().get("path")).isEqualTo("/accounts/{{vars.accountnumber}}");
+        assertThat(api.config().get("path")).isEqualTo("/accounts/{{vars.accountNumber}}");
         String text = String.valueOf(c.definition().nodes().stream().filter(n -> n.id().equals(api.id().replace("_api", "_res"))).findFirst().orElseThrow().config().get("text"));
         assertThat(text).isEqualTo("Hi {{nodes." + api.id() + ".output.body.owner.name}}, your balance is ₹{{nodes." + api.id() + ".output.body.balance}}. {{customer.name}} thanks!");
         assertThat(c.notes()).noneMatch(n -> n.contains("Check balance"));
@@ -67,6 +67,20 @@ class LookupBlueprintTest {
         assertThat(bp.options().stream().filter(o -> o.label().equals("Block card")).findFirst().orElseThrow().action()).isEqualTo(Action.HANDOFF);
         Blueprint clinic = RulesBlueprinter.draft("Patients want to book an appointment, see their lab reports or talk to a nurse", "City Clinic", "Healthcare");
         assertThat(clinic.options()).extracting(Option::label).contains("Book appointment", "See lab reports");
+    }
+
+    @Test void seeingThingsIsTheCatalogueButTimingsArePlainInfo() {
+        assertThat(RulesBlueprinter.classify("see sarees")).isEqualTo(Blueprint.Action.PRODUCTS);
+        assertThat(RulesBlueprinter.classify("browse our cakes")).isEqualTo(Blueprint.Action.PRODUCTS);
+        assertThat(RulesBlueprinter.classify("see our timings")).isEqualTo(Blueprint.Action.INFO);
+        assertThat(RulesBlueprinter.classify("see their lab reports")).isEqualTo(Blueprint.Action.LOOKUP);
+    }
+
+    @Test void camelCaseVariablesKeepTheirWordsForTheConfirmation() {
+        assertThat(BlueprintCompiler.camel("orderNumber")).isEqualTo("orderNumber");
+        assertThat(BlueprintCompiler.camel("Please share your order number")).isEqualTo("orderNumber");
+        assertThat(BlueprintCompiler.camel("ordernumber")).isEqualTo("ordernumber");
+        assertThat(BlueprintCompiler.camel("AWB / tracking no.")).isEqualTo("awbTrackingNo");
     }
 
     @Test void replyTemplateLeavesExistingTemplatesAlone() {

@@ -80,21 +80,35 @@ public class StatusService implements AccountDataEraser {
 
     public record CreateStatus(@NotBlank @Size(max = 32) @Pattern(regexp = "[a-z0-9-]+") String contentType, @NotBlank String ciphertext,
                                @NotNull @Pattern(regexp = "CONTACTS|SELECTED|CONTACTS_EXCEPT") String audience,
-                               @Size(max = 500) List<UUID> audienceUserIds, @Min(60) @Max(86400) Integer ttlSeconds, UUID mediaTransferId) {
+                               @Size(max = 500) List<UUID> audienceUserIds, @Min(60) @Max(86400) Integer ttlSeconds, UUID mediaTransferId,
+                               /** "Allow sharing" (TC-253). Absent (older apps) = not shareable. */
+                               Boolean allowShare) {
         /** Text-only status (the original shape). */
         public CreateStatus(String contentType, String ciphertext, String audience, List<UUID> audienceUserIds, Integer ttlSeconds) {
-            this(contentType, ciphertext, audience, audienceUserIds, ttlSeconds, null);
+            this(contentType, ciphertext, audience, audienceUserIds, ttlSeconds, null, null);
+        }
+        public CreateStatus(String contentType, String ciphertext, String audience, List<UUID> audienceUserIds, Integer ttlSeconds, UUID mediaTransferId) {
+            this(contentType, ciphertext, audience, audienceUserIds, ttlSeconds, mediaTransferId, null);
         }
     }
+    /** Reshare someone's status to my own status (TC-253). Audience as for my own statuses; default CONTACTS. */
+    public record ReshareRequest(@Pattern(regexp = "CONTACTS|SELECTED|CONTACTS_EXCEPT") String audience, @Size(max = 500) List<UUID> audienceUserIds) {}
+    public record AllowShareRequest(@NotNull Boolean allowShare) {}
     /** {@code liked}: whether the caller liked it (added last, so older apps ignore it). */
+    /**
+     * TC-253 fields (last, so older apps ignore them): {@code allowShare} — may I reshare it (the original author's setting);
+     * {@code reshareOf}/{@code originalAuthorId}/{@code originalCreatedAt} — set when this item is someone's reshare: the
+     * ciphertext and media are then the ORIGINAL's.
+     */
     public record StatusItem(UUID id, UUID authorId, String contentType, String ciphertext, Instant createdAt, Instant expiresAt, boolean viewed, UUID mediaTransferId,
-                             boolean liked) {}
+                             boolean liked, boolean allowShare, UUID reshareOf, UUID originalAuthorId, Instant originalCreatedAt) {}
     /**
      * The author's view: includes the ciphertext so the author's own devices can render their status (it is their own content).
      * {@code viewers} (ids only) stays for older apps; {@code views} carries when each person viewed it and whether they liked it.
      */
     public record OwnStatus(UUID id, String contentType, String ciphertext, String audience, Instant createdAt, Instant expiresAt, int viewCount, List<UUID> viewers, UUID mediaTransferId,
-                            int likeCount, List<ViewEntry> views) {}
+                            int likeCount, List<ViewEntry> views,
+                            boolean allowShare, UUID reshareOf, UUID originalAuthorId, Instant originalCreatedAt) {}
     public record ViewEntry(UUID userId, Instant viewedAt, boolean liked) {}
     public record LikeResult(boolean liked, long likeCount) {}
 
@@ -110,6 +124,7 @@ public class StatusService implements AccountDataEraser {
         Duration ttl = req.ttlSeconds() == null ? props.status().ttl() : Duration.ofSeconds(req.ttlSeconds());
         if (ttl.compareTo(props.status().ttl()) > 0) ttl = props.status().ttl();
         StatusPost draft = new StatusPost(me.userId(), req.contentType(), body, req.audience(), now, now.plus(ttl));
+        draft.setAllowShare(Boolean.TRUE.equals(req.allowShare()));
         if (req.mediaTransferId() != null) {
             // Validates ownership/state and aligns the relay blob's lifetime with this status (rolls back the post if it fails).
             transfers.pinToStatus(me.userId(), req.mediaTransferId(), draft.getId(), draft.getExpiresAt());
@@ -126,7 +141,72 @@ public class StatusService implements AccountDataEraser {
                     events.publishEvent(new DomainEvents.RealtimeFrame(viewer, d.getId(), "status.new", Map.of("statusId", p.getId().toString(), "authorId", me.userId().toString()))));
         }
         audit.success(me.userId(), me.deviceId(), "STATUS_CREATED", "status", p.getId().toString());
-        return own(p);
+        return own(p, null);
+    }
+
+    /**
+     * Reshare a status I can see to my own status (TC-253). Rules, all checked here:
+     *  - the ORIGINAL author allows sharing it (a reshare of a reshare goes back to the original);
+     *  - I can see the original myself, it is live, and it isn't mine;
+     *  - one reshare per person per original (repeated taps return the same one);
+     *  - it stores no copy: it points at the original and lives no longer than it;
+     *  - it is shown only to people in MY audience who may ALSO see the original (private content never
+     *    reaches anyone the author didn't allow).
+     */
+    @Transactional
+    public OwnStatus reshare(AuthenticatedUser me, UUID statusId, ReshareRequest req) {
+        rateLimiter.check("status:reshare:" + me.userId(), 50, Duration.ofDays(1));
+        Instant now = clock.instant();
+        StatusPost seen = visibleTo(me, statusId);
+        StatusPost root = seen.isReshare() ? liveOriginal(seen).orElseThrow(() -> ApiException.notFound("Status")) : seen;
+        if (root.getAuthorId().equals(me.userId())) throw ApiException.badRequest("This is your own status.");
+        if (!canView(root, me.userId())) throw ApiException.notFound("Status");
+        if (!root.isAllowShare()) throw ApiException.forbidden("The author doesn't allow sharing this status.");
+        List<StatusPost> existing = posts.reshareBy(me.userId(), root.getId());
+        if (!existing.isEmpty()) return own(existing.get(0), root);
+        String audience = req == null || req.audience() == null ? "CONTACTS" : req.audience();
+        List<UUID> list = req == null || req.audienceUserIds() == null ? List.of() : req.audienceUserIds();
+        if ("SELECTED".equals(audience) && list.isEmpty()) throw ApiException.badRequest("Select at least one person.");
+        StatusPost r = new StatusPost(me.userId(), root.getContentType(), new byte[0], audience, now, root.getExpiresAt());
+        r.markReshareOf(root);
+        StatusPost saved = posts.save(r);
+        if (!"CONTACTS".equals(audience)) for (UUID u : new LinkedHashSet<>(list)) audiences.save(new StatusAudience(saved.getId(), u));
+        for (UUID viewer : resolveAudience(saved)) {
+            if (!canView(root, viewer)) continue;
+            devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(viewer).forEach(d ->
+                    events.publishEvent(new DomainEvents.RealtimeFrame(viewer, d.getId(), "status.new", Map.of("statusId", saved.getId().toString(), "authorId", me.userId().toString()))));
+        }
+        // The original author learns who reshared it (in-app only; ids, the app shows the name).
+        devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(root.getAuthorId()).forEach(d ->
+                events.publishEvent(new DomainEvents.RealtimeFrame(root.getAuthorId(), d.getId(), "status.reshared",
+                        Map.of("statusId", root.getId().toString(), "userId", me.userId().toString()))));
+        audit.success(me.userId(), me.deviceId(), "STATUS_RESHARED", "status", saved.getId() + ":" + root.getId());
+        return own(saved, root);
+    }
+
+    /** Switch "Allow sharing" on my live statuses (the setting also applies to new ones, sent with each). */
+    @Transactional
+    public Map<String, Integer> setAllowShare(AuthenticatedUser me, boolean on) {
+        int n = posts.setAllowShareForActive(me.userId(), on, clock.instant());
+        audit.record(me.userId(), me.deviceId(), "STATUS_ALLOW_SHARE", "status", me.userId().toString(), "SUCCESS", on ? "on" : "off");
+        return Map.of("updated", n);
+    }
+
+    /** The original behind a reshare, while it is live and its author still allows sharing. */
+    private Optional<StatusPost> liveOriginal(StatusPost reshare) {
+        if (!reshare.isReshare()) return Optional.of(reshare);
+        Instant now = clock.instant();
+        return posts.findById(reshare.getReshareOf()).filter(o -> o.isVisible(now) && o.isAllowShare());
+    }
+
+    /**
+     * Whether a viewer may see this status. A reshare needs BOTH: the resharer's audience includes the viewer,
+     * and the viewer may see the original (author's contacts, audience rule, no block) — and sharing still on.
+     */
+    private boolean canSee(StatusPost p, UUID viewer) {
+        if (!canView(p, viewer)) return false;
+        if (!p.isReshare()) return true;
+        return liveOriginal(p).map(o -> canView(o, viewer)).orElse(false);
     }
 
     /** Everyone allowed to see a status: audience rule, minus blocks, minus people who aren't the author's contacts. */
@@ -148,7 +228,13 @@ public class StatusService implements AccountDataEraser {
 
     @Transactional(readOnly = true)
     public List<OwnStatus> mine(AuthenticatedUser me) {
-        return posts.activeByAuthor(me.userId(), clock.instant()).stream().map(this::own).toList();
+        List<OwnStatus> out = new ArrayList<>();
+        for (StatusPost p : posts.activeByAuthor(me.userId(), clock.instant())) {
+            if (!p.isReshare()) { out.add(own(p, null)); continue; }
+            // A reshare whose original was deleted, expired, made unshareable or hidden from me isn't shown any more.
+            liveOriginal(p).filter(o -> canView(o, me.userId())).ifPresent(o -> out.add(own(p, o)));
+        }
+        return out;
     }
 
     /** Active statuses of my contacts that I am allowed to see. */
@@ -160,7 +246,7 @@ public class StatusService implements AccountDataEraser {
         if (myContacts.isEmpty()) return List.of();
         List<StatusPost> shown = new ArrayList<>();
         for (StatusPost p : posts.activeByAuthors(myContacts, now, PageRequest.of(0, Math.min(Math.max(limit, 1), 200) * 2))) {
-            if (!canView(p, me.userId())) continue;
+            if (!canSee(p, me.userId())) continue;
             shown.add(p);
             if (shown.size() >= limit) break;
         }
@@ -168,9 +254,7 @@ public class StatusService implements AccountDataEraser {
         Set<UUID> liked = new HashSet<>(likes.likedAmong(me.userId(), shown.stream().map(StatusPost::getId).toList()));
         List<StatusItem> out = new ArrayList<>();
         for (StatusPost p : shown) {
-            out.add(new StatusItem(p.getId(), p.getAuthorId(), p.getContentType(), Base64.getEncoder().encodeToString(p.getCiphertext()),
-                    p.getCreatedAt(), p.getExpiresAt(), views.existsById(new StatusView.Key(p.getId(), me.userId())), p.getMediaTransferId(),
-                    liked.contains(p.getId())));
+            out.add(item(p, views.existsById(new StatusView.Key(p.getId(), me.userId())), liked.contains(p.getId())));
         }
         return out;
     }
@@ -179,8 +263,16 @@ public class StatusService implements AccountDataEraser {
     public StatusItem view(AuthenticatedUser me, UUID statusId) {
         StatusPost p = visibleTo(me, statusId);
         if (!p.getAuthorId().equals(me.userId())) recordView(p.getId(), me.userId());
-        return new StatusItem(p.getId(), p.getAuthorId(), p.getContentType(), Base64.getEncoder().encodeToString(p.getCiphertext()),
-                p.getCreatedAt(), p.getExpiresAt(), true, p.getMediaTransferId(), likes.existsById(new StatusLike.Key(p.getId(), me.userId())));
+        return item(p, true, likes.existsById(new StatusLike.Key(p.getId(), me.userId())));
+    }
+
+    /** A feed item; a reshare carries the original's content, media and attribution. */
+    private StatusItem item(StatusPost p, boolean viewed, boolean liked) {
+        StatusPost src = p.isReshare() ? liveOriginal(p).orElse(null) : p;
+        if (src == null) throw ApiException.notFound("Status");
+        return new StatusItem(p.getId(), p.getAuthorId(), src.getContentType(), Base64.getEncoder().encodeToString(src.getCiphertext()),
+                p.getCreatedAt(), p.getExpiresAt(), viewed, src.getMediaTransferId(), liked,
+                src.isAllowShare(), p.getReshareOf(), p.getOriginalAuthorId(), p.isReshare() ? src.getCreatedAt() : null);
     }
 
     /**
@@ -209,7 +301,7 @@ public class StatusService implements AccountDataEraser {
 
     private StatusPost visibleTo(AuthenticatedUser me, UUID statusId) {
         StatusPost p = posts.findById(statusId).filter(x -> x.isVisible(clock.instant())).orElseThrow(() -> ApiException.notFound("Status"));
-        if (!canView(p, me.userId())) throw ApiException.notFound("Status");
+        if (!canSee(p, me.userId())) throw ApiException.notFound("Status");
         return p;
     }
 
@@ -249,6 +341,8 @@ public class StatusService implements AccountDataEraser {
         if (!p.getAuthorId().equals(me.userId())) throw ApiException.notFound("Status");
         p.delete(clock.instant());
         posts.save(p);
+        // Deleting an original removes everyone's reshares of it (they never had a copy).
+        if (!p.isReshare()) for (StatusPost r : posts.resharesOf(p.getId())) { r.delete(clock.instant()); posts.save(r); }
         if (p.getMediaTransferId() != null) transfers.releaseStatusMedia(List.of(p.getId()));   // free the photo/video right away
         audit.success(me.userId(), me.deviceId(), "STATUS_DELETED", "status", p.getId().toString());
     }
@@ -261,11 +355,14 @@ public class StatusService implements AccountDataEraser {
         return posts.deleteByIds(ids);
     }
 
-    private OwnStatus own(StatusPost p) {
+    /** {@code original}: for a reshare, the original it shows (its content and media are served); null otherwise. */
+    private OwnStatus own(StatusPost p, StatusPost original) {
         List<StatusView> v = views.findByStatusId(p.getId());
         List<StatusLike> l = likes.findByStatusId(p.getId());
-        return new OwnStatus(p.getId(), p.getContentType(), Base64.getEncoder().encodeToString(p.getCiphertext()), p.getAudience(), p.getCreatedAt(), p.getExpiresAt(), v.size(),
-                v.stream().map(StatusView::getViewerId).toList(), p.getMediaTransferId(), l.size(), viewEntries(v, l));
+        StatusPost src = original != null ? original : p;
+        return new OwnStatus(p.getId(), src.getContentType(), Base64.getEncoder().encodeToString(src.getCiphertext()), p.getAudience(), p.getCreatedAt(), p.getExpiresAt(), v.size(),
+                v.stream().map(StatusView::getViewerId).toList(), src.getMediaTransferId(), l.size(), viewEntries(v, l),
+                src.isAllowShare(), p.getReshareOf(), p.getOriginalAuthorId(), original != null ? original.getCreatedAt() : null);
     }
 
     /** Viewers (oldest first) with whether each liked; a like whose view row is missing still shows (as viewed when liked). */

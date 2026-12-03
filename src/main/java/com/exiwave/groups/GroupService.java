@@ -53,6 +53,10 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
     private final GroupRepositories.JoinRequests requests;
     private final ProfilePrivacyService profilePrivacy;
     private final String inviteBaseUrl;
+    private GroupRepositories.GroupAvatars groupAvatars;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setGroupAvatars(GroupRepositories.GroupAvatars groupAvatars) { this.groupAvatars = groupAvatars; }
     private static final SecureRandom RANDOM = new SecureRandom();
 
     public GroupService(GroupRepositories.Groups groups, GroupRepositories.Members members, GroupRepositories.Invites invites,
@@ -512,9 +516,20 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
     public Optional<CommunityGroupInfo> communityGroupInfo(UUID groupId, UUID viewer) {
         return groups.findById(groupId).filter(g -> !g.isDeleted() && !g.isCommunityManaged())
                 .map(g -> new CommunityGroupInfo(g.getId(), g.getName(), members.countByGroupId(g.getId()),
-                        viewer != null && members.findByGroupIdAndUserId(g.getId(), viewer).isPresent(), g.getAvatarUpdatedAt()));
+                        viewer != null && members.findByGroupIdAndUserId(g.getId(), viewer).isPresent(), g.getAvatarUpdatedAt(),
+                        g.getDescription(), g.isJoinApproval(),
+                        viewer != null && requests.findByGroupIdAndUserIdAndState(g.getId(), viewer, "PENDING").isPresent(),
+                        viewer != null && members.findByGroupIdAndUserId(g.getId(), viewer).map(GroupMember::isAdmin).orElse(false)));
     }
-    public record CommunityGroupInfo(UUID groupId, String name, long memberCount, boolean member, Instant avatarUpdatedAt) {}
+    public record CommunityGroupInfo(UUID groupId, String name, long memberCount, boolean member, Instant avatarUpdatedAt,
+                                     String description, boolean joinApproval, boolean requested, boolean admin) {}
+
+    /** The group's photo for a community member who isn't in the group yet (the Groups tab). The caller checks the community. */
+    @Transactional(readOnly = true)
+    public Optional<GroupAvatar> communityGroupAvatar(UUID groupId) {
+        return groups.findById(groupId).filter(g -> !g.isDeleted() && !g.isCommunityManaged() && g.getAvatarUpdatedAt() != null)
+                .flatMap(g -> groupAvatars == null ? Optional.empty() : groupAvatars.findById(groupId));
+    }
 
     /** Whether this person is the group's owner or an admin. */
     @Transactional(readOnly = true)
@@ -527,14 +542,27 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
      * community's groups without an invitation). Same limits as any join; already a member = no-op.
      */
     @Transactional
-    public void joinFromCommunity(UUID groupId, UUID userId) {
+    public String joinFromCommunity(UUID groupId, UUID userId) {
         GroupChat g = groups.findById(groupId).filter(x -> !x.isDeleted() && !x.isCommunityManaged())
                 .orElseThrow(() -> ApiException.notFound("Group"));
-        if (members.findByGroupIdAndUserId(groupId, userId).isPresent()) return;
+        if (members.findByGroupIdAndUserId(groupId, userId).isPresent()) return "JOINED";
         if (members.countByGroupId(groupId) >= MAX_MEMBERS) throw ApiException.invalidState("This group is full.");
         if (members.findByUserId(userId).size() >= MAX_GROUPS_PER_USER) throw ApiException.invalidState("You're in the maximum number of groups.");
-        members.save(new GroupMember(g.getId(), userId, GroupMember.Role.MEMBER, userId, clock.instant()));
+        Instant now = clock.instant();
+        // A group that approves new members stays that way inside a community: the join becomes a request.
+        if (g.isJoinApproval()) {
+            if (requests.findByGroupIdAndUserIdAndState(groupId, userId, "PENDING").isEmpty()) {
+                requests.save(new GroupJoinRequest(groupId, userId, now));
+                List<UUID> admins = members.findByGroupId(groupId).stream().filter(GroupMember::isAdmin).map(GroupMember::getUserId).toList();
+                events.publishEvent(new DomainEvents.GroupEvent(groupId, "group.join-requested", userId, userId, admins));
+                for (UUID a : admins) events.publishEvent(new DomainEvents.PushRequested(a, null, "group.join-requested", "gjr:" + groupId + ":" + userId,
+                        Map.of("groupId", groupId.toString(), "groupName", g.getName(), "userId", userId.toString()), false, false));
+            }
+            return "REQUESTED";
+        }
+        members.save(new GroupMember(g.getId(), userId, GroupMember.Role.MEMBER, userId, now));
         emit(groupId, "group.member-joined", userId, userId);
+        return "JOINED";
     }
 
     /** Announcement-group membership changes go to its admins and the person concerned only (members don't see who joins). */

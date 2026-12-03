@@ -122,7 +122,7 @@ public class CommunityVerificationService {
         CircleMember m = members.findByCircleIdAndUserId(circleId, me.userId())
                 .filter(x -> x.isActive() || "INVITED".equals(x.getState())).orElseThrow(() -> ApiException.notFound("Circle"));
         Instant now = clock.instant();
-        boolean manage = m.isActive() && m.canModerate();
+        boolean manage = m.isActive() && m.isAdmin();
         RequestView latest = null;
         String cannot = null;
         if (manage) {
@@ -270,7 +270,7 @@ public class CommunityVerificationService {
     @Transactional(readOnly = true)
     public VerificationEvidence evidenceFor(AuthenticatedUser me, UUID requestId, UUID evidenceId) {
         VerificationRequest r = request(requestId);
-        boolean manager = members.findByCircleIdAndUserId(r.getCircleId(), me.userId()).filter(m -> m.isActive() && m.canModerate()).isPresent();
+        boolean manager = members.findByCircleIdAndUserId(r.getCircleId(), me.userId()).filter(m -> m.isActive() && m.isAdmin()).isPresent();
         if (!manager && !rolesOf(me.userId()).contains(Role.VERIFICATION_REVIEWER)) {
             audit.denied(me.userId(), me.deviceId(), "VERIFICATION_EVIDENCE_READ", "verification_request", requestId.toString(), "NOT_ALLOWED");
             throw ApiException.notFound("Document");
@@ -495,12 +495,12 @@ public class CommunityVerificationService {
 
     private VerificationRequest request(UUID id) { return requests.findById(id).orElseThrow(() -> ApiException.notFound("Request")); }
 
-    /** Owners and moderators manage verification; others don't learn the community exists. */
+    /** Owners and admins manage verification; others don't learn the community exists. */
     CircleMember requireManager(UUID circleId, AuthenticatedUser me) {
         CircleMember m = members.findByCircleIdAndUserId(circleId, me.userId()).filter(CircleMember::isActive).orElseThrow(() -> ApiException.notFound("Circle"));
-        if (!m.canModerate()) {
+        if (!m.isAdmin()) {
             audit.denied(me.userId(), me.deviceId(), "VERIFICATION_MANAGE", "circle", circleId.toString(), "NOT_A_MANAGER");
-            throw ApiException.forbidden("Only the community's owner or moderators can manage verification.");
+            throw ApiException.forbidden("Only the community's owner or admins can manage verification.");
         }
         return m;
     }
@@ -539,7 +539,7 @@ public class CommunityVerificationService {
     private void notifyManagers(Circle c, String event, String dedupe) {
         Map<String, String> data = Map.of("circleId", c.getId().toString(), "event", event);
         for (CircleMember m : members.findByCircleIdAndState(c.getId(), "ACTIVE")) {
-            if (!m.canModerate()) continue;
+            if (!m.isAdmin()) continue;
             events.publishEvent(new DomainEvents.PushRequested(m.getUserId(), null, "circle.verification", dedupe + ":" + m.getUserId(), data, false, false));
         }
     }

@@ -17,6 +17,24 @@ import java.util.UUID;
 @Tag(name = "Messages", description = "Opaque envelope transport with a bounded, expiring delivery queue")
 public class MessagingController {
     private final MessagingService messaging;
+    private DisappearingService disappearing;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setDisappearing(DisappearingService disappearing) { this.disappearing = disappearing; }
+
+    /** TC-258: the chat's disappearing-message timer (peerId for a direct chat, groupId for a group). */
+    @GetMapping("/disappearing")
+    @Operation(summary = "Current disappearing-message timer of a chat")
+    public ApiResponse<DisappearingView> disappearing(@AuthenticationPrincipal AuthenticatedUser me, @RequestParam(required = false) UUID peerId,
+                                                      @RequestParam(required = false) UUID groupId) {
+        return ApiResponse.ok(disappearing.get(me, peerId, groupId));
+    }
+
+    @PutMapping("/disappearing")
+    @Operation(summary = "Turn disappearing messages on (24 h / 7 d / 30 d) or off; everyone in the chat gets the dated event")
+    public ApiResponse<DisappearingView> setDisappearing(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody DisappearingRequest req) {
+        return ApiResponse.ok(disappearing.set(me, req));
+    }
 
     public MessagingController(MessagingService messaging) {
         this.messaging = messaging;

@@ -20,7 +20,14 @@ public final class ContactDtos {
 
     public record DiscoveredContact(String digest, UUID userId, String displayName, boolean alreadyContact) {}
 
-    public record DiscoverResponse(List<DiscoveredContact> matches) {}
+    /**
+     * {@code selfDigest} (TC-324): when one of the asked numbers is the caller's OWN registered number, its digest —
+     * so a phone can show "Me · your ExiWave account" instead of offering to invite yourself. Only ever the caller's
+     * own number; other people's private details are never added. Null when not asked.
+     */
+    public record DiscoverResponse(List<DiscoveredContact> matches, String selfDigest) {
+        public DiscoverResponse(List<DiscoveredContact> matches) { this(matches, null); }
+    }
 
     public record AddContactRequest(@NotNull UUID userId, @Size(max = 80) String alias) {}
 

@@ -68,6 +68,9 @@ public class ExpoPushProvider implements PushProvider {
             if ("call.cancelled".equals(m.type())) {
                 msg.put("_contentAvailable", true);
             }
+            // TC-275: a call invitation is only worth delivering while it can still be answered (the ring
+            // lasts 45 s): FCM/APNs drop it after that instead of ringing a phone for a call that's over.
+            if ("call.incoming".equals(m.type()) || "call.group".equals(m.type())) msg.put("ttl", 45);
             primaryIndex[batchIndex++] = body.size();
             body.add(msg);
             Map<String, Object> wake = wakeUp(m);
@@ -211,7 +214,7 @@ public class ExpoPushProvider implements PushProvider {
         wake.put("priority", "high");
         wake.put("_contentAvailable", true);
         Map<String, String> data = new LinkedHashMap<>();
-        for (String k : new String[]{"envelopeId", "conversationType", "groupId", "senderId"}) {
+        for (String k : new String[]{"envelopeId", "conversationType", "groupId", "senderId", "deliveryId", "ackToken"}) {
             String v = m.data().get(k);
             if (v != null) data.put(k, v);
         }

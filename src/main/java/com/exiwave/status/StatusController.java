@@ -39,6 +39,19 @@ public class StatusController {
     @DeleteMapping("/{statusId}/like")
     public ApiResponse<StatusService.LikeResult> unlike(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID statusId) { return ApiResponse.ok(status.unlike(me, statusId)); }
 
+    /** Reshare a status that allows sharing to my own status (TC-253). */
+    @PostMapping("/{statusId}/reshare")
+    public ApiResponse<StatusService.OwnStatus> reshare(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID statusId,
+                                                       @Valid @RequestBody(required = false) StatusService.ReshareRequest req) {
+        return ApiResponse.ok(status.reshare(me, statusId, req));
+    }
+
+    /** "Allow sharing" for my live statuses (turning it off stops new reshares and hides existing ones). */
+    @PutMapping("/allow-share")
+    public ApiResponse<java.util.Map<String, Integer>> allowShare(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody StatusService.AllowShareRequest req) {
+        return ApiResponse.ok(status.setAllowShare(me, req.allowShare()));
+    }
+
     @DeleteMapping("/{statusId}")
     public ApiResponse<Void> delete(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID statusId) { status.delete(me, statusId); return ApiResponse.ok(); }
 }

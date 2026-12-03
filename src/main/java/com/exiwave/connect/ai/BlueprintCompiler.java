@@ -341,7 +341,8 @@ public final class BlueprintCompiler {
     }
 
     static String camel(String s) {
-        String[] w = s.replaceAll("[^A-Za-z0-9 ]", " ").trim().toLowerCase(Locale.ROOT).split("\\s+");
+        // "orderNumber" stays orderNumber (camel humps are word breaks), so the confirmation can say "Order number".
+        String[] w = s.replaceAll("([a-z0-9])([A-Z])", "$1 $2").replaceAll("[^A-Za-z0-9 ]", " ").trim().toLowerCase(Locale.ROOT).split("\\s+");
         StringBuilder b = new StringBuilder();
         for (String x : w) {
             if (x.isEmpty() || Set.of("please", "share", "your", "the", "a", "an", "what", "is", "which", "you", "would", "like", "enter", "tell", "us").contains(x) && w.length > 1) continue;

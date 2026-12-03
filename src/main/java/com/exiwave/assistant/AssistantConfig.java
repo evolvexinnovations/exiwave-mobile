@@ -13,8 +13,9 @@ public class AssistantConfig {
 
     /** Exi's model: tool orchestration + answers when a provider is configured, otherwise a no-op that returns empty. */
     @Bean
-    public AssistantAnswerer assistantAnswerer(ExiWaveProperties props, ObjectMapper mapper) {
-        if (openAiConfigured(props)) return new OpenAiCompatibleAnswerer(props, mapper);
+    public AssistantAnswerer assistantAnswerer(ExiWaveProperties props, ObjectMapper mapper,
+                                               @org.springframework.beans.factory.annotation.Value("${exiwave.assistant.max-answer-tokens:1800}") int maxAnswerTokens) {
+        if (openAiConfigured(props)) return new OpenAiCompatibleAnswerer(props, mapper).withMaxTokens(maxAnswerTokens);
         return new AssistantAnswerer() {
             @Override public java.util.Optional<String> answer(AnswerContext ctx) { return java.util.Optional.empty(); }
             @Override public boolean enabled() { return false; }

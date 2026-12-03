@@ -52,14 +52,44 @@ public class TransferController {
     }
 
     @GetMapping("/{id}/content")
-    public ResponseEntity<byte[]> download(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) {
+    public ResponseEntity<?> download(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) {
         TransferService.Downloaded d = transfers.download(me, id);
-        return ResponseEntity.ok()
+        ResponseEntity.BodyBuilder ok = ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(d.fileName(), java.nio.charset.StandardCharsets.UTF_8).build().toString())
                 .header(HttpHeaders.CACHE_CONTROL, "no-store")
                 .header("X-Content-Type-Options", "nosniff")
-                .contentType(MediaType.APPLICATION_OCTET_STREAM)
-                .body(d.data());
+                .contentType(MediaType.APPLICATION_OCTET_STREAM);
+        if (d.stream() != null) return ok.contentLength(d.size()).body(new org.springframework.core.io.InputStreamResource(d.stream()));
+        return ok.body(d.data());
+    }
+
+    /** Limits the app should respect (relay limit; larger limit for status videos when storage is on). TC-151. */
+    @GetMapping("/limits")
+    public ApiResponse<TransferService.Limits> limits() {
+        return ApiResponse.ok(transfers.limits());
+    }
+
+    /** Large status video: presigned part URLs for a direct upload to private storage (TC-151). */
+    @PostMapping("/{id}/parts")
+    public ApiResponse<TransferService.LargeUploadPlan> startParts(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) {
+        return ApiResponse.ok(transfers.startLarge(me, id));
+    }
+
+    @PostMapping("/{id}/parts/complete")
+    public ApiResponse<TransferService.TransferView> completeParts(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id,
+                                                                   @Valid @RequestBody TransferService.CompleteLarge req) {
+        return ApiResponse.ok(transfers.completeLarge(me, id, req));
+    }
+
+    @PostMapping("/{id}/parts/abort")
+    public ApiResponse<TransferService.TransferView> abortParts(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) {
+        return ApiResponse.ok(transfers.abortLarge(me, id));
+    }
+
+    /** Short-lived direct download URL for a large transfer (url = null: use /content). */
+    @GetMapping("/{id}/link")
+    public ApiResponse<TransferService.DownloadLink> link(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) {
+        return ApiResponse.ok(transfers.downloadLink(me, id));
     }
 
     @PostMapping("/{id}/complete")

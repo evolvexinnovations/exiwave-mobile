@@ -111,6 +111,10 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
 
     private final RestClient draftClient;
 
+    /** Longest answer (exiwave.assistant.max-answer-tokens); full ChatGPT-style answers need well over the old 900. */
+    private int maxTokens = 1800;
+    public OpenAiCompatibleAnswerer withMaxTokens(int n) { this.maxTokens = Math.max(400, Math.min(n, 8000)); return this; }
+
     @Override
     public Optional<String> draft(List<Map<String, Object>> messages, int maxTokens) {
         if (messages == null || messages.isEmpty()) return Optional.empty();
@@ -132,7 +136,7 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
         if (messages == null || messages.isEmpty()) return Optional.empty();
         try {
             if (toolsUnsupported || tools.isEmpty()) return planMode(messages, tools);
-            Map<String, Object> body = new java.util.LinkedHashMap<>(Map.of("model", model, "messages", messages, "max_tokens", 900));
+            Map<String, Object> body = new java.util.LinkedHashMap<>(Map.of("model", model, "messages", messages, "max_tokens", maxTokens));
             body.put("tools", tools.stream().map(t -> Map.of("type", "function", "function",
                     Map.of("name", t.name(), "description", t.description(), "parameters", t.parameters()))).toList());
             body.put("tool_choice", "auto");
@@ -170,7 +174,7 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
             for (ToolSpec t : tools) sb.append("- ").append(t.name()).append(" — ").append(t.description()).append(" — ").append(mapper.writeValueAsString(t.parameters())).append('\n');
             folded.set(0, Map.of("role", "system", "content", sb.toString()));
         }
-        Map<String, Object> body = new java.util.LinkedHashMap<>(Map.of("model", model, "messages", folded, "max_tokens", 900));
+        Map<String, Object> body = new java.util.LinkedHashMap<>(Map.of("model", model, "messages", folded, "max_tokens", maxTokens));
         // No response_format: not portable across OpenAI-compatible providers; the prompt demands strict JSON.
         JsonNode res = client.post().uri("/chat/completions").contentType(MediaType.APPLICATION_JSON).body(body).retrieve().body(JsonNode.class);
         String content = res == null ? null : res.path("choices").path(0).path("message").path("content").asText(null);
@@ -235,7 +239,7 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
         if (ctx == null || ctx.question() == null || ctx.question().isBlank()) return Optional.empty();
         try {
             List<Map<String, String>> messages = buildMessages(ctx);
-            Map<String, Object> body = Map.of("model", model, "messages", messages, "max_tokens", 900);
+            Map<String, Object> body = Map.of("model", model, "messages", messages, "max_tokens", maxTokens);
             JsonNode res = client.post().uri("/chat/completions").contentType(MediaType.APPLICATION_JSON).body(body)
                     .retrieve().body(JsonNode.class);
             String content = res == null ? null : res.path("choices").path(0).path("message").path("content").asText(null);

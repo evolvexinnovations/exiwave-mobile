@@ -79,6 +79,8 @@ public final class RulesBlueprinter {
         if (k.matches(".*\\b(emergency|support|agent|person|human|talk|speak|call|contact|help ?desk|helpline|customer care|complain\\w*)\\b.*")) return k.contains("complain") ? Action.FORM : Action.HANDOFF;
         if (k.matches(".*\\b(book\\w*|appointment\\w*|apply|application|admission\\w*|enquir\\w*|inquir\\w*|register\\w*|registration|request\\w*|order now|quote|feedback|loan\\w*|insurance|open (an )?account|reservation\\w*|reserve|schedule)\\b.*")) return Action.FORM;
         if (k.matches(".*\\b(status|report\\w*|balance|track\\w*|availability|available|result\\w*|statement\\w*|bill\\w*|due|outstanding|where is)\\b.*")) return Action.LOOKUP;
+        // "See sarees", "Browse our cakes", "View new arrivals": showing things is the product catalogue.
+        if (k.matches("^(see|show|browse|view|explore|check out|look at)\\b.*") && !k.matches(".*\\b(timing\\w*|hours|address|location|map|fee\\w*|price\\w*|rate\\w*)\\b.*")) return Action.PRODUCTS;
         if (k.matches(".*\\b(product\\w*|catalog\\w*|shop\\w*|buy|offer\\w*|deal\\w*|course\\w*|menu|collection\\w*|service\\w*|plan\\w*|room\\w*|package\\w*|propert\\w*|vehicle\\w*|car\\w*|job\\w*|opening\\w*|position\\w*)\\b.*")) return Action.PRODUCTS;
         return Action.INFO;
     }

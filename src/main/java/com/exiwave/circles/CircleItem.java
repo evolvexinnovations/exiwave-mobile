@@ -32,6 +32,7 @@ public class CircleItem {
     @Column(name = "created_at", nullable = false) private Instant createdAt;
     @Column(name = "updated_at", nullable = false) private Instant updatedAt;
     @Column(name = "deleted_at") private Instant deletedAt;
+    @Column(name = "pinned_at") private Instant pinnedAt;
     @Version private long version;
 
     protected CircleItem() {}
@@ -79,4 +80,6 @@ public class CircleItem {
         this.updatedAt = now;
     }
     public void delete(Instant now) { this.deletedAt = now; this.updatedAt = now; }
+    public Instant getPinnedAt() { return pinnedAt; }
+    public void setPinned(boolean on, Instant now) { this.pinnedAt = on ? (pinnedAt == null ? now : pinnedAt) : null; this.updatedAt = now; }
 }

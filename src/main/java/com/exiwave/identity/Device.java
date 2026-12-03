@@ -39,6 +39,17 @@ public class Device {
     private Instant lastSeenAt;
     @Column(name = "revoked_at")
     private Instant revokedAt;
+    /** Android ID / iOS identifierForVendor (V74). IMEI can't be read by apps on Android 10+. */
+    @Column(name = "hardware_id", length = 64)
+    private String hardwareId;
+    @Column(name = "model", length = 64)
+    private String model;
+    @Column(name = "manufacturer", length = 64)
+    private String manufacturer;
+    @Column(name = "os_version", length = 32)
+    private String osVersion;
+    @Column(name = "identity_at")
+    private Instant identityAt;
     @Version
     private long version;
 
@@ -78,6 +89,17 @@ public class Device {
         if (appVersion != null) this.appVersion = appVersion;
     }
     public void rename(String name) { this.name = name; }
+    public void setIdentity(String hardwareId, String model, String manufacturer, String osVersion, Instant now) {
+        this.hardwareId = hardwareId;
+        this.model = model;
+        this.manufacturer = manufacturer;
+        this.osVersion = osVersion;
+        this.identityAt = now;
+    }
+    public String getHardwareId() { return hardwareId; }
+    public String getModel() { return model; }
+    public String getManufacturer() { return manufacturer; }
+    public String getOsVersion() { return osVersion; }
     public void setPushToken(String provider, String token) {
         this.pushProvider = provider;
         this.pushToken = token;

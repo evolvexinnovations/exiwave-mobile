@@ -260,3 +260,45 @@ variable "plan_yearly_paise" {
   default     = 598800
   description = "Starting yearly verification subscription price in paise (₹5,988 = 12 × ₹499). Used only until the price exists in the database; then Admin → Pricing owns it."
 }
+
+# ------------------------------------------------------------------ Exi pictures (2 Dec 2026)
+variable "image_provider" {
+  description = "Exi image creation: \"openai-compatible\" or \"none\" (off). Key in Secrets Manager (<name>/image-api-key) with image_secret_enabled = true."
+  type        = string
+  default     = "none"
+}
+variable "image_base_url" {
+  description = "Images API base URL (OpenAI: https://api.openai.com/v1; Together AI: https://api.together.xyz/v1)."
+  type        = string
+  default     = "https://api.openai.com/v1"
+}
+variable "image_model" {
+  description = "Image model, e.g. gpt-image-2.6-flare (OpenAI) or black-forest-labs/FLUX.1-schnell (Together)."
+  type        = string
+  default     = "gpt-image-2.6-flare"
+}
+variable "image_size" {
+  description = "size sent to the images API (OpenAI style, e.g. 1024x1024). Empty for providers that use width/height in image_extra_json."
+  type        = string
+  default     = "1024x1024"
+}
+variable "image_extra_json" {
+  description = "Extra provider fields as JSON, e.g. {\"quality\":\"low\"} or {\"width\":768,\"height\":768,\"steps\":4,\"response_format\":\"base64\"}."
+  type        = string
+  default     = ""
+}
+variable "image_limit_per_user" {
+  description = "Pictures each account may create."
+  type        = number
+  default     = 10
+}
+variable "image_quota_period" {
+  description = "total = image_limit_per_user ever; month = that many every calendar month."
+  type        = string
+  default     = "total"
+}
+variable "image_secret_enabled" {
+  description = "Reference <name>/image-api-key in the task. Store the value first (an empty secret blocks task start)."
+  type        = bool
+  default     = false
+}

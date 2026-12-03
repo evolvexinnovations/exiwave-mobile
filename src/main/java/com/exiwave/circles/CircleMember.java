@@ -8,7 +8,11 @@ import java.util.UUID;
 @Entity
 @Table(name = "circle_member")
 public class CircleMember {
-    public enum Role { OWNER, MODERATOR, MEMBER }
+    /**
+     * OWNER: everything. ADMIN: groups, community details, members, announcements. MODERATOR: limited —
+     * invites and removes ordinary members, posts announcements. MEMBER: views and joins groups.
+     */
+    public enum Role { OWNER, ADMIN, MODERATOR, MEMBER }
 
     @Id
     private UUID id;
@@ -41,7 +45,20 @@ public class CircleMember {
     public String getState() { return state; }
     public Instant getJoinedAt() { return joinedAt; }
     public boolean isActive() { return "ACTIVE".equals(state); }
-    public boolean canModerate() { return role == Role.OWNER || role == Role.MODERATOR; }
+    /** Owner or admin: manages groups, the community's details and roles. */
+    public boolean isAdmin() { return role == Role.OWNER || role == Role.ADMIN; }
+    /** Community staff (owner, admins, moderators): sees all members, invites, posts announcements. */
+    public boolean canModerate() { return isAdmin() || role == Role.MODERATOR; }
+    /** 3 Dec: may this member create a group in the circle under its policy (ADMINS / MODERATORS / MEMBERS)? */
+    public boolean mayCreateGroups(String policy) { return isActive() && mayCreateGroups(role, policy); }
+    public static boolean mayCreateGroups(Role role, String policy) {
+        if (role == null) return false;
+        if (role == Role.OWNER || role == Role.ADMIN) return true;
+        if ("MODERATORS".equals(policy)) return role == Role.MODERATOR;
+        return "MEMBERS".equals(policy);
+    }
+    /** Rank for "who may act on whom": higher manages lower. */
+    public int rank() { return switch (role) { case OWNER -> 3; case ADMIN -> 2; case MODERATOR -> 1; case MEMBER -> 0; }; }
     public void setRole(Role role) { this.role = role; }
     public void setState(String state, Instant now) { this.state = state; if ("ACTIVE".equals(state)) this.joinedAt = now; }
 }

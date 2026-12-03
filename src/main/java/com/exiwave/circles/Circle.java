@@ -48,6 +48,14 @@ public class Circle {
     /** The community's announcement group (only admins post; members mirror the community). Null for old communities until created. */
     @Column(name = "announcement_group_id")
     private UUID announcementGroupId;
+    @Column(name = "avatar_updated_at") private Instant avatarUpdatedAt;
+    @Column(name = "cover_updated_at") private Instant coverUpdatedAt;
+    @Column(length = 32) private String category;
+    @Column(length = 200) private String website;
+    @Column(length = 1000) private String info;
+    @Column(length = 2000) private String rules;
+    /** Who may create groups in this circle: ADMINS (owner + admins, default), MODERATORS, MEMBERS. */
+    @Column(name = "group_create_policy", nullable = false, length = 16) private String groupCreatePolicy = "ADMINS";
     @Version
     private long version;
 
@@ -136,5 +144,25 @@ public class Circle {
         if (description != null) this.description = description;
         this.updatedAt = now;
     }
+    public Instant getAvatarUpdatedAt() { return avatarUpdatedAt; }
+    public Instant getCoverUpdatedAt() { return coverUpdatedAt; }
+    public String getCategory() { return category; }
+    public String getWebsite() { return website; }
+    public String getInfo() { return info; }
+    public String getRules() { return rules; }
+    /** Optional details (TC-247). Null = unchanged; blank = cleared. */
+    public void updateDetails(String category, String website, String info, String rules, Instant now) {
+        if (category != null) this.category = category.isBlank() ? null : category.trim();
+        if (website != null) this.website = website.isBlank() ? null : website.trim();
+        if (info != null) this.info = info.isBlank() ? null : info.trim();
+        if (rules != null) this.rules = rules.isBlank() ? null : rules.trim();
+        this.updatedAt = now;
+    }
+    public void markImage(String kind, Instant at, Instant now) {
+        if ("AVATAR".equals(kind)) this.avatarUpdatedAt = at; else this.coverUpdatedAt = at;
+        this.updatedAt = now;
+    }
+    public String getGroupCreatePolicy() { return groupCreatePolicy == null ? "ADMINS" : groupCreatePolicy; }
+    public void setGroupCreatePolicy(String policy, Instant now) { this.groupCreatePolicy = policy; this.updatedAt = now; }
     public void delete(Instant now) { this.deletedAt = now; this.updatedAt = now; }
 }

@@ -39,7 +39,12 @@ class JwtServiceTest {
         JwtService b = new JwtService(props("ffffffffffffffffffffffffffffffffffffffffff"), Clock.systemUTC());
         String token = a.issue(new AuthenticatedUser(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID())).token();
         assertThat(b.parse(token)).isEmpty();
-        assertThat(a.parse(token.substring(0, token.length() - 2) + "xx")).isEmpty();
+        // Change one character in the middle of the signature (the old "replace the last two with xx" passed by
+        // chance when the token already ended in characters that decode to the same bits — a flaky test).
+        int i = token.lastIndexOf('.') + 10;
+        char c = token.charAt(i);
+        String tampered = token.substring(0, i) + (c == 'A' ? 'B' : 'A') + token.substring(i + 1);
+        assertThat(a.parse(tampered)).isEmpty();
         assertThat(a.parse("not.a.jwt")).isEmpty();
     }
 

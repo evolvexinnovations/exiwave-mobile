@@ -78,7 +78,10 @@ public class ContactService implements RelationshipQuery, AccountDataEraser, Acc
                 .filter(u -> u.getState() == UserState.ACTIVE && !u.getId().equals(me.userId()) && !BotUsers.isBot(u.getId()))
                 .map(u -> new DiscoveredContact(keyed.get(u.getPhoneHash()), u.getId(), u.getDisplayName(), already.contains(u.getId())))
                 .toList();
-        return new DiscoverResponse(matches);
+        // TC-324: your own number is never a "match" (you can't add or invite yourself), but say that it IS yours —
+        // the phone otherwise read "no match" as "not on ExiWave" and offered to invite you.
+        String self = found.stream().filter(u -> u.getId().equals(me.userId())).map(u -> keyed.get(u.getPhoneHash())).findFirst().orElse(null);
+        return new DiscoverResponse(matches, self);
     }
 
     // ------------------------------------------------------------------ relationships

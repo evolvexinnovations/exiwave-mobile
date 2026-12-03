@@ -12,7 +12,16 @@ public final class DeviceDtos {
     private DeviceDtos() {}
 
     public record DeviceView(UUID id, String name, Platform platform, String appVersion, Instant createdAt,
-                             Instant lastSeenAt, boolean pushEnabled, boolean current, int keyVersion) {}
+                             Instant lastSeenAt, boolean pushEnabled, boolean current, int keyVersion,
+                             String model, String manufacturer, String osVersion, String hardwareId) {}
+
+    /**
+     * What the phone says about itself at sign-in / app start (2 Dec). Android no longer lets ordinary apps read
+     * the IMEI (Android 10+), so the device is identified by its Android ID (per app, stable until a factory
+     * reset) or iOS identifierForVendor, plus model and OS version.
+     */
+    public record DeviceIdentity(@Size(max = 64) String hardwareId, @Size(max = 64) String model, @Size(max = 64) String manufacturer,
+                                 @Size(max = 32) String osVersion, @Size(max = 32) String appVersion) {}
 
     public record RenameRequest(@NotBlank @Size(max = 80) String name) {}
 

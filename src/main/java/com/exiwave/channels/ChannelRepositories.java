@@ -31,6 +31,8 @@ public final class ChannelRepositories {
         List<ChannelEntities.Follow> findByUserId(UUID userId);
         List<ChannelEntities.Follow> findByChannelIdAndMutedFalse(UUID channelId);
         long countByChannelId(UUID channelId);
+        /** 3 Dec: admins' followers list, newest first. */
+        Page<ChannelEntities.Follow> findByChannelIdOrderByFollowedAtDesc(UUID channelId, Pageable pageable);
         @Modifying @Query("delete from ChannelFollow f where f.userId = :userId")
         int deleteByUserId(UUID userId);
     }
@@ -46,5 +48,11 @@ public final class ChannelRepositories {
         List<ChannelEntities.Reaction> findByPostIdIn(List<UUID> postIds);
         @Modifying @Query("delete from ChannelReaction r where r.userId = :userId")
         int deleteByUserId(UUID userId);
+    }
+
+    public interface VerificationRequests extends JpaRepository<ChannelVerificationRequest, UUID> {
+        java.util.Optional<ChannelVerificationRequest> findFirstByChannelIdOrderByCreatedAtDesc(UUID channelId);
+        java.util.Optional<ChannelVerificationRequest> findFirstByChannelIdAndStatus(UUID channelId, String status);
+        Page<ChannelVerificationRequest> findByStatusOrderByCreatedAtAsc(String status, Pageable pageable);
     }
 }

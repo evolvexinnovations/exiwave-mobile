@@ -18,6 +18,10 @@ public class Channel {
     @Column(name = "created_at", nullable = false) private Instant createdAt;
     @Column(name = "updated_at", nullable = false) private Instant updatedAt;
     @Column(name = "deleted_at") private Instant deletedAt;
+    /* 3 Dec: whose badge a verified channel carries, when and by which reviewer. */
+    @Column(name = "verified_org_name", length = 120) private String verifiedOrgName;
+    @Column(name = "verified_at") private Instant verifiedAt;
+    @Column(name = "verified_by") private UUID verifiedBy;
 
     protected Channel() {}
 
@@ -45,4 +49,11 @@ public class Channel {
     }
     public void markAvatar(Instant now) { this.avatarUpdatedAt = now; this.updatedAt = now; }
     public void delete(Instant now) { this.deletedAt = now; this.updatedAt = now; }
+    /** Reopen a deleted (closed) channel: public again, posts and followers as they were. */
+    public void reopen(Instant now) { this.deletedAt = null; this.updatedAt = now; }
+    public Instant getDeletedAt() { return deletedAt; }
+    public String getVerifiedOrgName() { return verifiedOrgName; }
+    public Instant getVerifiedAt() { return verifiedAt; }
+    public void verify(String orgName, UUID reviewer, Instant now) { this.verified = true; this.verifiedOrgName = orgName; this.verifiedAt = now; this.verifiedBy = reviewer; this.updatedAt = now; }
+    public void unverify(Instant now) { this.verified = false; this.verifiedOrgName = null; this.verifiedAt = null; this.verifiedBy = null; this.updatedAt = now; }
 }
