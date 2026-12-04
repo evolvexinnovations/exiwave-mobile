@@ -59,6 +59,11 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
     void setGroupAvatars(GroupRepositories.GroupAvatars groupAvatars) { this.groupAvatars = groupAvatars; }
     private static final SecureRandom RANDOM = new SecureRandom();
 
+    // Admin Console → ExiWave App (4 Dec): app-wide switches. Optional so tests building this by hand still work.
+    private com.exiwave.appadmin.FeatureSwitches features;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setFeatureSwitches(com.exiwave.appadmin.FeatureSwitches features) { this.features = features; }
+
     public GroupService(GroupRepositories.Groups groups, GroupRepositories.Members members, GroupRepositories.Invites invites,
                         UserService users, CommunicationAuthorizationService authz, RateLimiter rateLimiter, AuditService audit,
                         ApplicationEventPublisher events, Clock clock,
@@ -83,6 +88,7 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
 
     @Transactional
     public GroupView create(AuthenticatedUser me, CreateGroup req) {
+        if (features != null) features.require("GROUP_CREATE");
         rateLimiter.check("group:create:" + me.userId(), 20, Duration.ofHours(1));
         if (members.findByUserId(me.userId()).size() >= MAX_GROUPS_PER_USER) throw ApiException.badRequest("Group limit reached.");
         Instant now = clock.instant();
@@ -582,6 +588,22 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
         groups.save(g);
         members.deleteAll(members.findByGroupId(groupId));
         events.publishEvent(new DomainEvents.GroupEvent(groupId, "group.deleted", actor, null, ids));
+    }
+
+    /**
+     * Admin Console → ExiWave App: ExiWave removes a group (illegal content reported, spam ring…). Same as the
+     * owner deleting it: members' apps drop it. The caller checks the admin's role and records the reason.
+     */
+    @Transactional
+    public boolean adminRemove(UUID groupId, UUID actor) {
+        GroupChat g = groups.findById(groupId).filter(x -> !x.isDeleted()).orElse(null);
+        if (g == null) return false;
+        List<UUID> ids = memberIds(groupId);
+        g.delete(clock.instant());
+        groups.save(g);
+        members.deleteAll(members.findByGroupId(groupId));
+        events.publishEvent(new DomainEvents.GroupEvent(groupId, "group.deleted", actor, null, ids));
+        return true;
     }
 
     // ------------------------------------------------------------------ GroupMembershipQuery

@@ -24,6 +24,12 @@ exiwave:
     enabled: true
   retention:
     cleanup-interval: PT1H
+  # EXI-SIP background jobs: SipIT calls them directly.
+  sip:
+    jobs-enabled: false
+  # Admin Console → ExiWave App daily numbers: AppAdminIT calls them directly.
+  app-admin:
+    stats-enabled: false
 logging:
   level:
     com.exiwave: INFO

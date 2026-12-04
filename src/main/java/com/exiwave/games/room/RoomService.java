@@ -103,6 +103,14 @@ public class RoomService implements AccountDataEraser {
     /** Rooms in PLAYING on this instance's watch; the ticker drives their timers. */
     private final Set<UUID> active = ConcurrentHashMap.newKeySet();
 
+    // Admin Console → ExiWave App (4 Dec): app-wide switches and game bans. Optional so tests building this by hand still work.
+    private com.exiwave.appadmin.FeatureSwitches features;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setFeatureSwitches(com.exiwave.appadmin.FeatureSwitches features) { this.features = features; }
+    private com.exiwave.appadmin.GameBans gameBans;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setGameBans(com.exiwave.appadmin.GameBans gameBans) { this.gameBans = gameBans; }
+
     public RoomService(RoomRepositories.Rooms rooms, RoomRepositories.Players players, RoomRepositories.Invites invites,
                        GameRepositories.Ratings ratings, GameRepositories.Challenges challenges, List<RoomEngine> engines, BotPlayer bots,
                        UserService users, DeviceRepository devices, CommunicationAuthorizationService authz, RelationshipQuery relationships,
@@ -115,6 +123,12 @@ public class RoomService implements AccountDataEraser {
     }
 
     /** 410 for the retired public queue. */
+    /** Feature switches (all games / this game) and an admin's game ban. */
+    private void allowed(UUID userId, GameType game) {
+        if (features != null) features.requireGame(game.name());
+        if (gameBans != null) gameBans.requireAllowed(userId);
+    }
+
     public static ApiException matchmakingRetired() { return new ApiException(ErrorCode.GONE, MATCHMAKING_RETIRED); }
 
     // ------------------------------------------------------------------ lobby
@@ -122,6 +136,7 @@ public class RoomService implements AccountDataEraser {
     @Transactional
     public RoomView create(AuthenticatedUser me, CreateRoom req) {
         GameType game = roomGame(req.game());
+        allowed(me.userId(), game);
         RoomMode mode = RoomMode.parse(game, req.mode());
         RoomVisibility visibility = RoomVisibility.parse(req.visibility());
         int limit = maxFor(game);
@@ -158,6 +173,7 @@ public class RoomService implements AccountDataEraser {
     @Transactional
     public RoomView solo(AuthenticatedUser me, SoloRequest req) {
         GameType game = roomGame(req.game());
+        allowed(me.userId(), game);
         RoomMode mode = RoomMode.parse(game, req.mode());
         int botCount = switch (game) {
             case CHESS -> 1;
@@ -215,6 +231,7 @@ public class RoomService implements AccountDataEraser {
     public RoomView join(AuthenticatedUser me, UUID roomId) {
         Ctx ctx = openLobby(roomId);
         GameRoom room = ctx.room;
+        allowed(me.userId(), room.getGame());
         Optional<GameRoomPlayer> existing = ctx.player(me.userId());
         if (existing.isPresent() && !existing.get().hasLeft()) return view(ctx, me.userId());
         Optional<GameRoomInvite> invite = ctx.invite(me.userId());
@@ -485,6 +502,7 @@ public class RoomService implements AccountDataEraser {
     public RoomView rematch(AuthenticatedUser me, UUID roomId) {
         Ctx src = load(roomId);
         if (src.room.getState() != RoomState.FINISHED) throw ApiException.invalidState("Only a finished match can be replayed.");
+        allowed(me.userId(), src.room.getGame());
         if (src.player(me.userId()).isEmpty()) throw ApiException.forbidden("You're not in this room.");
         Optional<GameRoom> existing = rooms.findFirstByRematchOfOrderByCreatedAtAsc(roomId);
         if (existing.isPresent()) return view(load(existing.get().getId()), me.userId());

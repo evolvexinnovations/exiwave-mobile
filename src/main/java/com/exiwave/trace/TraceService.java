@@ -89,8 +89,24 @@ public class TraceService implements AccountDataEraser {
     public record ForwardRequest(@NotBlank @Size(max = 64) @Pattern(regexp = "[A-Za-z0-9._:-]+") String clientMessageId,
                                  UUID toUserId, UUID toGroupId, UUID originId, UUID originUserId,
                                  @Size(max = 64) @Pattern(regexp = "[A-Za-z0-9._:-]*") String sourceMessageId,
-                                 @NotNull @Min(1) @Max(100000) Integer hops) {}
-    public record ForwardResult(UUID originId, int hops, boolean manyTimes) {}
+                                 @NotNull @Min(1) @Max(100000) Integer hops,
+                                 @Size(max = 64) @Pattern(regexp = "[A-Za-z0-9_-]*") String fingerprint,
+                                 @Size(max = 7) @Pattern(regexp = "(\\d{4}-\\d{2})?") String epoch,
+                                 Boolean urlFlagged) {
+        /** Older apps send no fingerprint. */
+        public ForwardRequest(String clientMessageId, UUID toUserId, UUID toGroupId, UUID originId, UUID originUserId, String sourceMessageId, Integer hops) {
+            this(clientMessageId, toUserId, toGroupId, originId, originUserId, sourceMessageId, hops, null, null, null);
+        }
+    }
+    /** {@code risk}/{@code reasons}/{@code advice}: how this message has circulated (EXI-SIP), for the sender's own warning. */
+    public record ForwardResult(UUID originId, int hops, boolean manyTimes, String risk, List<com.exiwave.sip.Sip.Reason> reasons, String advice) {
+        public ForwardResult(UUID originId, int hops, boolean manyTimes) { this(originId, hops, manyTimes, "LOW", List.of(), ""); }
+    }
+
+    private com.exiwave.sip.ForwardIntelService forwardIntel;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setForwardIntel(com.exiwave.sip.ForwardIntelService forwardIntel) { this.forwardIntel = forwardIntel; }
 
     @Transactional
     public ForwardResult recordForward(AuthenticatedUser me, ForwardRequest req) {
@@ -106,8 +122,12 @@ public class TraceService implements AccountDataEraser {
             if (!users.existsById(req.originUserId())) throw ApiException.notFound("User");
             originId = store.originFor(req.originUserId(), req.sourceMessageId(), now);
         }
-        store.recordForward(originId, me.userId(), req.clientMessageId(), req.toUserId(), req.toGroupId(), req.hops(), now);
-        return new ForwardResult(originId, req.hops(), req.hops() >= MANY_TIMES);
+        UUID eventId = store.recordForward(originId, me.userId(), req.clientMessageId(), req.toUserId(), req.toGroupId(), req.hops(), now);
+        if (forwardIntel == null) return new ForwardResult(originId, req.hops(), req.hops() >= MANY_TIMES);
+        // Limits, fingerprint counting and risk. A refusal (limit reached, account under review) undoes the forward above.
+        var check = forwardIntel.onForward(me.userId(), com.exiwave.sip.Sip.Product.EXIWAVE, blankToNull(req.epoch()), blankToNull(req.fingerprint()),
+                Boolean.TRUE.equals(req.urlFlagged()), eventId, originId);
+        return new ForwardResult(originId, req.hops(), req.hops() >= MANY_TIMES, check.risk(), check.reasons(), check.recommendation());
     }
 
     // ---------------------------------------------------------------- super admin (audited)
@@ -155,6 +175,8 @@ public class TraceService implements AccountDataEraser {
         if (r.length() < 10) throw ApiException.badRequest("Give a reason (at least 10 characters) — it is recorded in the audit log.");
         return r.length() > 300 ? r.substring(0, 300) : r;
     }
+
+    private static String blankToNull(String s) { return s == null || s.isBlank() ? null : s; }
 
     private static String clean(String s) { return LoginEventRecorder.cut(s, 200); }
     private static Instant ts(java.sql.Timestamp t) { return t == null ? null : t.toInstant(); }

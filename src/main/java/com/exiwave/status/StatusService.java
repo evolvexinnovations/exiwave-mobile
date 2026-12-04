@@ -57,6 +57,11 @@ public class StatusService implements AccountDataEraser {
     private final StatusRepositories.Likes likes;
     private final UserRepository users;
 
+    // Admin Console → ExiWave App (4 Dec): app-wide switches. Optional so tests building this by hand still work.
+    private com.exiwave.appadmin.FeatureSwitches features;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setFeatureSwitches(com.exiwave.appadmin.FeatureSwitches features) { this.features = features; }
+
     public StatusService(StatusRepositories.Posts posts, StatusRepositories.Audiences audiences, StatusRepositories.Views views,
                          ContactRepository contacts, RelationshipQuery relationships, DeviceRepository devices, RateLimiter rateLimiter,
                          AuditService audit, ApplicationEventPublisher events, ExiWaveProperties props, Clock clock,
@@ -116,6 +121,7 @@ public class StatusService implements AccountDataEraser {
 
     @Transactional
     public OwnStatus create(AuthenticatedUser me, CreateStatus req) {
+        if (features != null) features.require("STATUS_POST");
         rateLimiter.check("status:create:" + me.userId(), 50, Duration.ofDays(1));
         byte[] body;
         try { body = Base64.getDecoder().decode(req.ciphertext()); } catch (IllegalArgumentException e) { throw ApiException.badRequest("ciphertext must be base64."); }
@@ -155,6 +161,7 @@ public class StatusService implements AccountDataEraser {
      */
     @Transactional
     public OwnStatus reshare(AuthenticatedUser me, UUID statusId, ReshareRequest req) {
+        if (features != null) features.require("STATUS_POST");
         rateLimiter.check("status:reshare:" + me.userId(), 50, Duration.ofDays(1));
         Instant now = clock.instant();
         StatusPost seen = visibleTo(me, statusId);
@@ -345,6 +352,18 @@ public class StatusService implements AccountDataEraser {
         if (!p.isReshare()) for (StatusPost r : posts.resharesOf(p.getId())) { r.delete(clock.instant()); posts.save(r); }
         if (p.getMediaTransferId() != null) transfers.releaseStatusMedia(List.of(p.getId()));   // free the photo/video right away
         audit.success(me.userId(), me.deviceId(), "STATUS_DELETED", "status", p.getId().toString());
+    }
+
+    /** Admin Console → ExiWave App: ExiWave removes a reported status (and its reshares). Caller checks role + reason. */
+    @Transactional
+    public boolean adminRemove(UUID statusId) {
+        StatusPost p = posts.findById(statusId).orElse(null);
+        if (p == null || !p.isVisible(clock.instant())) return false;
+        p.delete(clock.instant());
+        posts.save(p);
+        if (!p.isReshare()) for (StatusPost r : posts.resharesOf(p.getId())) { r.delete(clock.instant()); posts.save(r); }
+        if (p.getMediaTransferId() != null) transfers.releaseStatusMedia(List.of(p.getId()));
+        return true;
     }
 
     @Transactional

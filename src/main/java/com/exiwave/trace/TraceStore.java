@@ -85,9 +85,11 @@ public class TraceStore {
                 .stream().findFirst();
     }
 
-    public void recordForward(UUID originId, UUID forwarder, String clientMessageId, UUID toUser, UUID toGroup, int hops, Instant at) {
+    public UUID recordForward(UUID originId, UUID forwarder, String clientMessageId, UUID toUser, UUID toGroup, int hops, Instant at) {
+        UUID id = UUID.randomUUID();
         jdbc.update("insert into forward_event (id, origin_id, forwarder_user_id, client_message_id, to_user_id, to_group_id, hops, created_at) values (?,?,?,?,?,?,?,?)",
-                UUID.randomUUID(), originId, forwarder, clientMessageId, toUser, toGroup, hops, Timestamp.from(at));
+                id, originId, forwarder, clientMessageId, toUser, toGroup, hops, Timestamp.from(at));
+        return id;
     }
 
     public List<ForwardEvent> forwards(UUID originId, int limit) {

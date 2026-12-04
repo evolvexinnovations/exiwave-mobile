@@ -33,10 +33,27 @@ class UserServiceProfileTest {
         u.setPhoneE164("+919000000000", NOW);
         when(users.findById(u.getId())).thenReturn(Optional.of(u));
         when(privacy.canSeePhoto(any(), any())).thenReturn(true);
+        // 4 Dec: the number now follows the owner's phone-number privacy (default EVERYONE → allowed).
+        when(privacy.canSeePhone(any(), any())).thenReturn(true);
 
         PublicProfile p = service.publicProfile(u.getId(), UUID.randomUUID());
         assertThat(p.displayName()).isEqualTo("Ravi Kumar");
         assertThat(p.phoneNumber()).isEqualTo("+919000000000");
+    }
+
+    /** 4 Dec (EXI-SIP Privacy Guard): when the owner's choice hides the number, the profile carries none. */
+    @Test
+    void publicProfileHidesNumberWhenPrivacySaysSo() {
+        User u = new User("hash", "IN", NOW);
+        u.register("Ravi", "Kumar", "ravi@example.com", "h", 27, "India", "Telangana", "Hyderabad", false, NOW);
+        u.setPhoneE164("+919000000000", NOW);
+        when(users.findById(u.getId())).thenReturn(Optional.of(u));
+        UUID viewer = UUID.randomUUID();
+        when(privacy.canSeePhone(u.getId(), viewer)).thenReturn(false);
+
+        PublicProfile p = service.publicProfile(u.getId(), viewer);
+        assertThat(p.displayName()).isEqualTo("Ravi Kumar");
+        assertThat(p.phoneNumber()).isNull();
     }
 
     @Test

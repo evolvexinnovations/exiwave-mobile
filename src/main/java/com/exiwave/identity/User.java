@@ -56,6 +56,10 @@ public class User {
     @Enumerated(EnumType.STRING)
     @Column(name = "about_visibility", nullable = false, length = 20)
     private Visibility aboutVisibility = Visibility.EVERYONE;
+    /** 4 Dec (EXI-SIP Privacy Guard): who sees my number on my profile (V85). */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "phone_visibility", nullable = false, length = 20)
+    private Visibility phoneVisibility = Visibility.EVERYONE;
     @Column(length = 32)
     private String username;
     /** Languages the person speaks (shown under their name), comma-separated lower-case codes, e.g. "en,te". */
@@ -154,6 +158,8 @@ public class User {
     public void setGroupAddVisibility(Visibility v) { if (v != null) this.groupAddVisibility = v; }
     public Visibility getAboutVisibility() { return aboutVisibility == null ? Visibility.EVERYONE : aboutVisibility; }
     public void setAboutVisibility(Visibility v) { if (v != null) this.aboutVisibility = v; }
+    public Visibility getPhoneVisibility() { return phoneVisibility == null ? Visibility.EVERYONE : phoneVisibility; }
+    public void setPhoneVisibility(Visibility v) { if (v != null) this.phoneVisibility = v; }
     public Instant getDeletionRequestedAt() { return deletionRequestedAt; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
@@ -220,6 +226,7 @@ public class User {
         this.username = null;
         this.languages = "";
         this.aboutVisibility = Visibility.EVERYONE;
+        this.phoneVisibility = Visibility.EVERYONE;
         this.state = UserState.DELETED;
         this.updatedAt = now;
     }

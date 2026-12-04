@@ -1,0 +1,443 @@
+package com.exiwave.appadmin;
+
+import com.exiwave.common.audit.AuditService;
+import com.exiwave.common.error.ApiException;
+import com.exiwave.common.security.AuthenticatedUser;
+import com.exiwave.connect.access.ConnectAccess;
+import com.exiwave.games.GameType;
+import com.exiwave.groups.GroupService;
+import com.exiwave.sip.SipAdminService;
+import com.exiwave.status.StatusService;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.sql.Date;
+import java.sql.Timestamp;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * Admin Console → ExiWave App (4 Dec): people, groups, communities, channels, status, games, analytics and
+ * feature switches for the messaging app. Chats and status are end-to-end encrypted, so admins see names,
+ * sizes, dates and counts — never what people wrote. Channel posts are public, so those are shown.
+ * Reading: any platform role. Looking at one person or one group's members: a reason, audited.
+ * Changes: a reason, audited. Feature switches: super admin.
+ */
+@Service
+public class AppAdminService {
+    private final JdbcTemplate jdbc;
+    private final ConnectAccess access;
+    private final AuditService audit;
+    private final FeatureSwitches features;
+    private final GroupService groups;
+    private final StatusService statuses;
+    private final UsageStats usage;
+    private final Clock clock;
+
+    public AppAdminService(JdbcTemplate jdbc, ConnectAccess access, AuditService audit, FeatureSwitches features, GroupService groups,
+                           StatusService statuses, UsageStats usage, Clock clock) {
+        this.jdbc = jdbc;
+        this.access = access;
+        this.audit = audit;
+        this.features = features;
+        this.groups = groups;
+        this.statuses = statuses;
+        this.usage = usage;
+        this.clock = clock;
+    }
+
+    static String reason(String r) { return SipAdminService.reason(r); }
+    static int clampPage(int p) { return Math.max(0, Math.min(p, 10_000)); }
+    static String like(String q) { return q == null || q.isBlank() ? null : "%" + q.trim().toLowerCase(Locale.ROOT).replace("%", "").replace("_", "\\_") + "%"; }
+
+    // ── analytics ────────────────────────────────────────────────────────────────────────────────────────
+    public static final List<String> SERIES = List.of("active_users", "sign_ups", "messages_direct", "messages_group", "calls", "calls_connected",
+            "groups_created", "status_posts", "channel_posts", "games_finished", "sign_ins");
+
+    public record Overview(Map<String, Long> totals, List<String> days, Map<String, List<Long>> series, List<Map<String, Object>> appVersions,
+                           List<Map<String, Object>> platforms) {}
+
+    @Transactional
+    public Overview overview(AuthenticatedUser me, int daysParam) {
+        access.requirePlatform(me);
+        int days = Math.max(7, Math.min(daysParam, 180));
+        LocalDate today = LocalDate.now(clock.withZone(UsageStats.ZONE));
+        LocalDate from = today.minusDays(days - 1);
+        Instant now = clock.instant();
+        Map<String, Long> totals = new LinkedHashMap<>();
+        totals.put("people", n("select count(*) from app_user where state <> 'DELETED'"));
+        totals.put("active7d", n("select count(distinct user_id) from device where revoked_at is null and last_seen_at > ?", ts(now.minus(Duration.ofDays(7)))));
+        totals.put("active30d", n("select count(distinct user_id) from device where revoked_at is null and last_seen_at > ?", ts(now.minus(Duration.ofDays(30)))));
+        totals.put("groups", n("select count(*) from group_chat where deleted_at is null"));
+        totals.put("communities", n("select count(*) from circle where deleted_at is null"));
+        totals.put("channels", n("select count(*) from channel where deleted_at is null"));
+        totals.put("liveStatus", n("select count(*) from status_post where deleted_at is null and expires_at > ?", ts(now)));
+        totals.put("gamesPlaying", n("select (select count(*) from game_challenge where state = 'ACCEPTED') + (select count(*) from game_room where state = 'PLAYING')"));
+        totals.put("suspended", n("select count(*) from app_user where state = 'SUSPENDED'"));
+        totals.put("gameBans", n("select count(*) from game_ban where until is null or until > ?", ts(now)));
+        // Today's numbers straight from the tables so the dashboard is current, the rest from the daily rows.
+        usage.flush();
+        usage.snapshot(today);
+        List<String> labels = new ArrayList<>();
+        Map<String, Map<String, Long>> byDay = new LinkedHashMap<>();
+        for (LocalDate d = from; !d.isAfter(today); d = d.plusDays(1)) { labels.add(d.toString()); byDay.put(d.toString(), new LinkedHashMap<>()); }
+        jdbc.query("select day, key, value from app_daily_stat where day >= ? and day <= ?", rs -> {
+            Map<String, Long> m = byDay.get(rs.getDate(1).toLocalDate().toString());
+            if (m != null) m.put(rs.getString(2), rs.getLong(3));
+        }, Date.valueOf(from), Date.valueOf(today));
+        Map<String, List<Long>> series = new LinkedHashMap<>();
+        for (String k : SERIES) series.put(k, labels.stream().map(d -> byDay.get(d).getOrDefault(k, 0L)).toList());
+        List<Map<String, Object>> versions = jdbc.queryForList("""
+                select platform, coalesce(app_version, 'unknown') as version, count(distinct user_id) as people from device
+                 where revoked_at is null and last_seen_at > ? group by platform, coalesce(app_version, 'unknown') order by people desc limit 40""",
+                ts(now.minus(Duration.ofDays(30))));
+        List<Map<String, Object>> platforms = jdbc.queryForList("""
+                select platform, count(distinct user_id) as people from device where revoked_at is null and last_seen_at > ? group by platform order by people desc""",
+                ts(now.minus(Duration.ofDays(30))));
+        return new Overview(totals, labels, series, versions, platforms);
+    }
+
+    // ── people ───────────────────────────────────────────────────────────────────────────────────────────
+    public record PersonApp(UUID userId, String displayName, String username, String state, Instant joinedAt, String trustId, String classification,
+                            List<Map<String, Object>> devices, List<Map<String, Object>> groups, List<Map<String, Object>> communities,
+                            List<Map<String, Object>> channels, List<Map<String, Object>> games, Map<String, Object> gameBan,
+                            Map<String, Long> activity, List<Map<String, Object>> reportsAgainst) {}
+
+    /** One person's use of the app (no phone number, no content). Reason required, audited. */
+    @Transactional
+    public PersonApp person(AuthenticatedUser me, UUID userId, String reasonText) {
+        access.requirePlatform(me);
+        String why = reason(reasonText);
+        List<Map<String, Object>> u = jdbc.queryForList("select display_name, username, state, created_at from app_user where id = ?", userId);
+        if (u.isEmpty()) throw ApiException.notFound("User");
+        audit.record(me.userId(), me.deviceId(), "APP_ADMIN_PERSON_VIEWED", "user", userId.toString(), "SUCCESS", why);
+        Map<String, Object> t = jdbc.query("select trust_id, classification from exi_trust_identity where user_id = ?",
+                rs -> rs.next() ? Map.<String, Object>of("id", rs.getString(1), "c", rs.getString(2)) : Map.<String, Object>of(), userId);
+        Instant now = clock.instant();
+        Map<String, Long> activity = new LinkedHashMap<>();
+        activity.put("callsLast30d", n("select count(*) from call_session where (caller_id = ? or callee_id = ?) and created_at > ?", userId, userId, ts(now.minus(Duration.ofDays(30)))));
+        activity.put("statusLive", n("select count(*) from status_post where author_id = ? and deleted_at is null and expires_at > ?", userId, ts(now)));
+        activity.put("contacts", n("select count(*) from contact where owner_id = ?", userId));
+        activity.put("blockedBy", n("select count(*) from user_block where blocked_id = ?", userId));
+        activity.put("forwardsLast30d", n("select count(*) from forward_event where forwarder_user_id = ? and created_at > ?", userId, ts(now.minus(Duration.ofDays(30)))));
+        Map<String, Object> ban = jdbc.query("select until, reason, created_at from game_ban where user_id = ? and (until is null or until > ?)",
+                rs -> rs.next() ? mapOf("until", rs.getTimestamp(1) == null ? null : rs.getTimestamp(1).toInstant(), "reason", rs.getString(2), "since", rs.getTimestamp(3).toInstant()) : null,
+                userId, ts(now));
+        return new PersonApp(userId, (String) u.get(0).get("display_name"), (String) u.get(0).get("username"), (String) u.get(0).get("state"),
+                ((Timestamp) u.get(0).get("created_at")).toInstant(), (String) t.get("id"), (String) t.get("c"),
+                jdbc.queryForList("""
+                        select platform, name, app_version as "appVersion", created_at as "addedAt", last_seen_at as "lastSeenAt", revoked_at is not null as revoked
+                          from device where user_id = ? order by created_at desc limit 20""", userId),
+                jdbc.queryForList("""
+                        select g.id, g.name, m.role, m.joined_at as "joinedAt", (select count(*) from group_member x where x.group_id = g.id) as members
+                          from group_member m join group_chat g on g.id = m.group_id where m.user_id = ? and g.deleted_at is null order by m.joined_at desc limit 100""", userId),
+                jdbc.queryForList("""
+                        select c.id, c.name, m.role from circle_member m join circle c on c.id = m.circle_id
+                         where m.user_id = ? and m.state = 'ACTIVE' and c.deleted_at is null order by c.name limit 100""", userId),
+                jdbc.queryForList("""
+                        select c.id, c.name, c.verified, (select count(*) from channel_follow f where f.channel_id = c.id) as followers, c.deleted_at is not null as closed
+                          from channel c where c.owner_id = ? order by c.created_at desc""", userId),
+                jdbc.queryForList("select game, rating, wins, losses, draws, updated_at as \"updatedAt\" from game_rating where user_id = ? order by game", userId),
+                ban, activity,
+                jdbc.queryForList("""
+                        select category, state, created_at as "createdAt", decision from abuse_report where reported_user_id = ? order by created_at desc limit 50""", userId));
+    }
+
+    // ── groups and communities ───────────────────────────────────────────────────────────────────────────
+    public record Page(List<Map<String, Object>> items, int page, boolean hasMore) {}
+
+    @Transactional(readOnly = true)
+    public Page groupsList(AuthenticatedUser me, String q, String sort, int page) {
+        access.requirePlatform(me);
+        String order = "members".equals(sort) ? "members desc" : "reports".equals(sort) ? "reports desc, g.created_at desc" : "g.created_at desc";
+        int pg = clampPage(page);
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                select g.id, g.name, g.created_at as "createdAt", u.display_name as "createdBy", g.created_by as "createdById",
+                       (select count(*) from group_member m where m.group_id = g.id) as members,
+                       (select count(*) from abuse_report r where r.group_id = g.id) as reports,
+                       g.only_admins_post as "onlyAdminsPost"
+                  from group_chat g left join app_user u on u.id = g.created_by
+                 where g.deleted_at is null and (cast(? as varchar) is null or lower(g.name) like cast(? as varchar))
+                 order by""" + " " + order + " limit 51 offset ?", like(q), like(q), pg * 50);
+        return page(rows, pg);
+    }
+
+    @Transactional
+    public Map<String, Object> group(AuthenticatedUser me, UUID groupId, String reasonText) {
+        access.requirePlatform(me);
+        String why = reason(reasonText);
+        List<Map<String, Object>> g = jdbc.queryForList("""
+                select g.id, g.name, g.description, g.created_at as "createdAt", g.deleted_at as "deletedAt", g.only_admins_post as "onlyAdminsPost",
+                       g.only_admins_invite as "onlyAdminsInvite" from group_chat g where g.id = ?""", groupId);
+        if (g.isEmpty()) throw ApiException.notFound("Group");
+        audit.record(me.userId(), me.deviceId(), "APP_ADMIN_GROUP_VIEWED", "group", groupId.toString(), "SUCCESS", why);
+        Map<String, Object> out = new LinkedHashMap<>(g.get(0));
+        out.put("members", jdbc.queryForList("""
+                select m.user_id as "userId", u.display_name as "displayName", m.role, m.joined_at as "joinedAt", t.trust_id as "trustId"
+                  from group_member m join app_user u on u.id = m.user_id left join exi_trust_identity t on t.user_id = m.user_id
+                 where m.group_id = ? order by case m.role when 'OWNER' then 0 when 'ADMIN' then 1 else 2 end, m.joined_at limit 2000""", groupId));
+        out.put("reports", jdbc.queryForList("select category, note, state, created_at as \"createdAt\" from abuse_report where group_id = ? order by created_at desc limit 50", groupId));
+        return out;
+    }
+
+    @Transactional
+    public Map<String, Object> removeGroup(AuthenticatedUser me, UUID groupId, String reasonText) {
+        access.requirePlatform(me);
+        String why = reason(reasonText);
+        if (!groups.adminRemove(groupId, me.userId())) throw ApiException.notFound("Group");
+        audit.record(me.userId(), me.deviceId(), "APP_ADMIN_GROUP_REMOVED", "group", groupId.toString(), "SUCCESS", why);
+        jdbc.update("update abuse_report set state = 'ACTIONED', decision = ?, reviewed_by = ?, reviewed_at = ? where group_id = ? and state = 'OPEN'",
+                "Group removed: " + why, me.userId(), ts(clock.instant()), groupId);
+        return Map.of("removed", true);
+    }
+
+    @Transactional(readOnly = true)
+    public Page communities(AuthenticatedUser me, String q, int page) {
+        access.requirePlatform(me);
+        int pg = clampPage(page);
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                select c.id, c.name, c.kind, c.sector, c.verification_status as "verification", c.created_at as "createdAt", u.display_name as "createdBy",
+                       (select count(*) from circle_member m where m.circle_id = c.id and m.state = 'ACTIVE') as members
+                  from circle c left join app_user u on u.id = c.created_by
+                 where c.deleted_at is null and (cast(? as varchar) is null or lower(c.name) like cast(? as varchar))
+                 order by members desc, c.created_at desc limit 51 offset ?""", like(q), like(q), pg * 50);
+        return page(rows, pg);
+    }
+
+    // ── channels ─────────────────────────────────────────────────────────────────────────────────────────
+    @Transactional(readOnly = true)
+    public Page channels(AuthenticatedUser me, String q, String state, int page) {
+        access.requirePlatform(me);
+        String where = switch (state == null ? "" : state.toUpperCase(Locale.ROOT)) {
+            case "TAKEN_DOWN" -> "c.taken_down_at is not null";
+            case "CLOSED" -> "c.deleted_at is not null and c.taken_down_at is null";
+            case "VERIFIED" -> "c.deleted_at is null and c.verified";
+            default -> "c.deleted_at is null";
+        };
+        int pg = clampPage(page);
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                select c.id, c.name, c.description, c.verified, c.verified_org_name as "verifiedOrg", c.created_at as "createdAt", c.owner_id as "ownerId",
+                       u.display_name as "owner", c.deleted_at as "closedAt", c.taken_down_at as "takenDownAt", c.taken_down_reason as "takenDownReason",
+                       (select count(*) from channel_follow f where f.channel_id = c.id) as followers,
+                       (select count(*) from channel_post p where p.channel_id = c.id and p.deleted_at is null) as posts,
+                       (select max(p.created_at) from channel_post p where p.channel_id = c.id and p.deleted_at is null) as "lastPostAt",
+                       (select count(*) from abuse_report r where r.channel_id = c.id) as reports
+                  from channel c left join app_user u on u.id = c.owner_id
+                 where""" + " " + where + " and (cast(? as varchar) is null or lower(c.name) like cast(? as varchar)) order by followers desc, c.created_at desc limit 51 offset ?",
+                like(q), like(q), pg * 50);
+        return page(rows, pg);
+    }
+
+    /** Channel posts are public (anyone can follow), so reviewers can read them. */
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> channelPosts(AuthenticatedUser me, UUID channelId) {
+        access.requirePlatform(me);
+        return jdbc.queryForList("""
+                select p.id, p.text, p.link_url as "linkUrl", p.image_type is not null as "hasImage", p.created_at as "createdAt", p.edited_at as "editedAt",
+                       u.display_name as "author" from channel_post p left join app_user u on u.id = p.author_id
+                 where p.channel_id = ? and p.deleted_at is null order by p.created_at desc limit 100""", channelId);
+    }
+
+    @Transactional
+    public Map<String, Object> takeDownChannel(AuthenticatedUser me, UUID channelId, String reasonText) {
+        access.requirePlatform(me);
+        String why = reason(reasonText);
+        Timestamp now = ts(clock.instant());
+        int n = jdbc.update("update channel set taken_down_at = ?, taken_down_reason = ?, deleted_at = coalesce(deleted_at, ?), updated_at = ? where id = ? and taken_down_at is null",
+                now, why, now, now, channelId);
+        if (n == 0) throw ApiException.notFound("Channel");
+        audit.record(me.userId(), me.deviceId(), "APP_ADMIN_CHANNEL_TAKEN_DOWN", "channel", channelId.toString(), "SUCCESS", why);
+        jdbc.update("update abuse_report set state = 'ACTIONED', decision = ?, reviewed_by = ?, reviewed_at = ? where channel_id = ? and state = 'OPEN'",
+                "Channel taken down: " + why, me.userId(), now, channelId);
+        return Map.of("takenDown", true);
+    }
+
+    @Transactional
+    public Map<String, Object> restoreChannel(AuthenticatedUser me, UUID channelId, String reasonText) {
+        access.requirePlatform(me);
+        String why = reason(reasonText);
+        Timestamp now = ts(clock.instant());
+        int n = jdbc.update("update channel set taken_down_at = null, taken_down_reason = null, deleted_at = null, updated_at = ? where id = ? and taken_down_at is not null", now, channelId);
+        if (n == 0) throw ApiException.notFound("Channel");
+        audit.record(me.userId(), me.deviceId(), "APP_ADMIN_CHANNEL_RESTORED", "channel", channelId.toString(), "SUCCESS", why);
+        return Map.of("restored", true);
+    }
+
+    @Transactional
+    public Map<String, Object> removeChannelPost(AuthenticatedUser me, UUID channelId, UUID postId, String reasonText) {
+        access.requirePlatform(me);
+        String why = reason(reasonText);
+        int n = jdbc.update("update channel_post set deleted_at = ? where id = ? and channel_id = ? and deleted_at is null", ts(clock.instant()), postId, channelId);
+        if (n == 0) throw ApiException.notFound("Post");
+        audit.record(me.userId(), me.deviceId(), "APP_ADMIN_CHANNEL_POST_REMOVED", "channel-post", postId.toString(), "SUCCESS", why);
+        return Map.of("removed", true);
+    }
+
+    // ── status (end-to-end encrypted: only reported ones can be removed, never read) ──────────────────────
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> reportedStatus(AuthenticatedUser me) {
+        access.requirePlatform(me);
+        return jdbc.queryForList("""
+                select r.status_id as "statusId", s.author_id as "authorId", u.display_name as "author", count(*) as reports, max(r.created_at) as "lastReportAt",
+                       string_agg(distinct r.category, ', ') as categories, bool_or(s.deleted_at is null and s.expires_at > now()) as live
+                  from abuse_report r join status_post s on s.id = r.status_id left join app_user u on u.id = s.author_id
+                 where r.status_id is not null group by r.status_id, s.author_id, u.display_name order by max(r.created_at) desc limit 200""");
+    }
+
+    @Transactional
+    public Map<String, Object> removeStatus(AuthenticatedUser me, UUID statusId, String reasonText) {
+        access.requirePlatform(me);
+        String why = reason(reasonText);
+        if (!statuses.adminRemove(statusId)) throw ApiException.notFound("Status");
+        audit.record(me.userId(), me.deviceId(), "APP_ADMIN_STATUS_REMOVED", "status", statusId.toString(), "SUCCESS", why);
+        jdbc.update("update abuse_report set state = 'ACTIONED', decision = ?, reviewed_by = ?, reviewed_at = ? where status_id = ? and state = 'OPEN'",
+                "Status removed: " + why, me.userId(), ts(clock.instant()), statusId);
+        return Map.of("removed", true);
+    }
+
+    // ── games ────────────────────────────────────────────────────────────────────────────────────────────
+    public static List<String> liveGames() {
+        return Arrays.stream(GameType.values()).filter(g -> !g.isRetired()).map(Enum::name).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> gameStats(AuthenticatedUser me, int daysParam) {
+        access.requirePlatform(me);
+        int days = Math.max(1, Math.min(daysParam, 180));
+        Timestamp since = ts(clock.instant().minus(Duration.ofDays(days)));
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (String g : liveGames()) {
+            boolean room = GameType.valueOf(g).isRoomGame();
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("game", g);
+            m.put("room", room);
+            m.put("enabled", features.isOn("GAMES") && (!FeatureSwitches.known("GAME_" + g) || features.isOn("GAME_" + g)));
+            if (room) {
+                m.put("finished", n("select count(*) from game_room where game = ? and state = 'FINISHED' and finished_at > ?", g, since));
+                m.put("started", n("select count(*) from game_room where game = ? and created_at > ?", g, since));
+                m.put("playingNow", n("select count(*) from game_room where game = ? and state = 'PLAYING'", g));
+                m.put("players", n("select count(distinct p.user_id) from game_room_player p join game_room r on r.id = p.room_id where r.game = ? and r.created_at > ? and not p.bot", g, since));
+            } else {
+                m.put("finished", n("select count(*) from game_challenge where game = ? and state = 'FINISHED' and finished_at > ?", g, since));
+                m.put("started", n("select count(*) from game_challenge where game = ? and created_at > ?", g, since));
+                m.put("playingNow", n("select count(*) from game_challenge where game = ? and state = 'ACCEPTED'", g));
+                m.put("players", n("""
+                        select count(distinct u) from (select challenger_id as u from game_challenge where game = ? and created_at > ?
+                                                      union select opponent_id from game_challenge where game = ? and created_at > ?) x""", g, since, g, since));
+            }
+            m.put("rated", n("select count(*) from game_rating where game = ?", g));
+            out.add(m);
+        }
+        return out;
+    }
+
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> leaderboard(AuthenticatedUser me, String game) {
+        access.requirePlatform(me);
+        String g = parseGame(game);
+        return jdbc.queryForList("""
+                select r.user_id as "userId", u.display_name as "displayName", t.trust_id as "trustId", r.rating, r.wins, r.losses, r.draws,
+                       r.best_streak as "bestStreak", r.updated_at as "updatedAt",
+                       exists (select 1 from game_ban b where b.user_id = r.user_id and (b.until is null or b.until > now())) as banned
+                  from game_rating r join app_user u on u.id = r.user_id left join exi_trust_identity t on t.user_id = r.user_id
+                 where r.game = ? and u.state <> 'DELETED' order by r.rating desc, r.wins desc limit 100""", g);
+    }
+
+    @Transactional
+    public Map<String, Object> resetRating(AuthenticatedUser me, UUID userId, String game, String reasonText) {
+        access.requirePlatform(me);
+        String why = reason(reasonText);
+        String g = parseGame(game);
+        int n = jdbc.update("update game_rating set rating = 1000, wins = 0, losses = 0, draws = 0, streak = 0, best_streak = 0, level = 1, updated_at = ? where user_id = ? and game = ?",
+                ts(clock.instant()), userId, g);
+        if (n == 0) throw ApiException.notFound("Rating");
+        audit.record(me.userId(), me.deviceId(), "APP_ADMIN_RATING_RESET", "user", userId.toString(), "SUCCESS", g + " | " + why);
+        return Map.of("reset", true);
+    }
+
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> gameBans(AuthenticatedUser me) {
+        access.requirePlatform(me);
+        return jdbc.queryForList("""
+                select b.user_id as "userId", u.display_name as "displayName", t.trust_id as "trustId", b.until, b.reason, b.created_at as "createdAt"
+                  from game_ban b join app_user u on u.id = b.user_id left join exi_trust_identity t on t.user_id = b.user_id
+                 where b.until is null or b.until > now() order by b.created_at desc""");
+    }
+
+    @Transactional
+    public Map<String, Object> banFromGames(AuthenticatedUser me, UUID userId, Integer days, String reasonText) {
+        access.requirePlatform(me);
+        String why = reason(reasonText);
+        if (me.userId().equals(userId)) throw ApiException.badRequest("You can't ban yourself.");
+        if (n("select count(*) from app_user where id = ?", userId) == 0) throw ApiException.notFound("User");
+        if (days != null && (days < 1 || days > 3650)) throw ApiException.badRequest("Ban for 1 to 3650 days, or leave it empty for until lifted.");
+        Instant now = clock.instant();
+        Timestamp until = days == null ? null : ts(now.plus(Duration.ofDays(days)));
+        jdbc.update("""
+                insert into game_ban (user_id, until, reason, created_by, created_at) values (?,?,?,?,?)
+                on conflict (user_id) do update set until = excluded.until, reason = excluded.reason, created_by = excluded.created_by, created_at = excluded.created_at""",
+                userId, until, why, me.userId(), ts(now));
+        audit.record(me.userId(), me.deviceId(), "APP_ADMIN_GAME_BAN", "user", userId.toString(), "SUCCESS", (days == null ? "until lifted" : days + " days") + " | " + why);
+        return Map.of("banned", true);
+    }
+
+    @Transactional
+    public Map<String, Object> liftGameBan(AuthenticatedUser me, UUID userId, String reasonText) {
+        access.requirePlatform(me);
+        String why = reason(reasonText);
+        if (jdbc.update("delete from game_ban where user_id = ?", userId) == 0) throw ApiException.notFound("Ban");
+        audit.record(me.userId(), me.deviceId(), "APP_ADMIN_GAME_BAN_LIFTED", "user", userId.toString(), "SUCCESS", why);
+        return Map.of("lifted", true);
+    }
+
+    static String parseGame(String game) {
+        String g = game == null ? "" : game.trim().toUpperCase(Locale.ROOT);
+        if (!liveGames().contains(g)) throw ApiException.badRequest("Unknown game.");
+        return g;
+    }
+
+    // ── feature switches ─────────────────────────────────────────────────────────────────────────────────
+    @Transactional(readOnly = true)
+    public List<FeatureSwitches.View> switches(AuthenticatedUser me) {
+        access.requirePlatform(me);
+        return features.list();
+    }
+
+    @Transactional
+    public List<FeatureSwitches.View> setSwitch(AuthenticatedUser me, String key, boolean enabled, String message, String reasonText) {
+        access.requireSuperAdmin(me);
+        String why = reason(reasonText);
+        features.save(key, enabled, message, me.userId());
+        audit.record(me.userId(), me.deviceId(), "APP_ADMIN_SWITCH_SAVED", "feature", key, "SUCCESS", (enabled ? "ON" : "OFF") + " | " + why);
+        return features.list();
+    }
+
+    // ── helpers ──────────────────────────────────────────────────────────────────────────────────────────
+    private Page page(List<Map<String, Object>> rows, int pg) {
+        boolean more = rows.size() > 50;
+        return new Page(more ? rows.subList(0, 50) : rows, pg, more);
+    }
+
+    private long n(String sql, Object... args) {
+        Long v = jdbc.queryForObject(sql, Long.class, args);
+        return v == null ? 0 : v;
+    }
+
+    private static Timestamp ts(Instant i) { return Timestamp.from(i); }
+
+    private static Map<String, Object> mapOf(Object... kv) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        for (int i = 0; i < kv.length; i += 2) m.put((String) kv[i], kv[i + 1]);
+        return m;
+    }
+}

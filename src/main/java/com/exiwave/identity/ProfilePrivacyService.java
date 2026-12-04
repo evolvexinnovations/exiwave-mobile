@@ -34,6 +34,18 @@ public class ProfilePrivacyService {
         };
     }
 
+    /**
+     * Phone-number privacy (4 Dec, EXI-SIP Privacy Guard): EVERYONE; CONTACTS = people the owner has saved;
+     * NOBODY. You always see your own. People who already have the number in their phone book still know it.
+     */
+    @Transactional(readOnly = true)
+    public boolean canSeePhone(UUID ownerId, UUID viewerId) {
+        if (ownerId == null) return false;
+        if (ownerId.equals(viewerId)) return true;
+        Visibility v = users.findById(ownerId).map(User::getPhoneVisibility).orElse(Visibility.EVERYONE);
+        return allowed(v, ownerId, viewerId);
+    }
+
     /** "About" privacy: EVERYONE; CONTACTS = people the owner has saved; NOBODY. You always see your own. */
     @Transactional(readOnly = true)
     public boolean canSeeAbout(UUID ownerId, UUID viewerId) {

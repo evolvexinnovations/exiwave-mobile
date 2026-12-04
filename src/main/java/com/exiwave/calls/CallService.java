@@ -47,6 +47,11 @@ public class CallService implements AccountDataEraser {
     private final Clock clock;
     private final MeterRegistry metrics;
 
+    // Admin Console → ExiWave App (4 Dec): app-wide switches. Optional so tests building this by hand still work.
+    private com.exiwave.appadmin.FeatureSwitches features;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setFeatureSwitches(com.exiwave.appadmin.FeatureSwitches features) { this.features = features; }
+
     public CallService(CallSessionRepository calls, DeviceRepository devices, CommunicationAuthorizationService authz,
                        RateLimiter rateLimiter, ApplicationEventPublisher events, AuditService audit, ExiWaveProperties props,
                        Clock clock, MeterRegistry metrics) {
@@ -65,6 +70,7 @@ public class CallService implements AccountDataEraser {
 
     @Transactional
     public CallView initiate(AuthenticatedUser me, InitiateRequest req) {
+        if (features != null) features.require("CALLS");
         rateLimiter.check("call:init:" + me.userId(), 30, Duration.ofMinutes(10));
         if (req.calleeId().equals(me.userId())) throw ApiException.badRequest("You cannot call yourself.");
         Decision decision = authz.authorize(me.userId(), req.calleeId(), "VIDEO".equals(req.media()) ? Channel.VIDEO_CALL : Channel.CALL);

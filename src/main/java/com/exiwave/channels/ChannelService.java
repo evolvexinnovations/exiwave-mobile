@@ -44,6 +44,11 @@ public class ChannelService implements AccountDataEraser {
     private final ApplicationEventPublisher events;
     private final Clock clock;
 
+    // Admin Console → ExiWave App (4 Dec): app-wide switches. Optional so tests building this by hand still work.
+    private com.exiwave.appadmin.FeatureSwitches features;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setFeatureSwitches(com.exiwave.appadmin.FeatureSwitches features) { this.features = features; }
+
     public ChannelService(ChannelRepositories.Channels channels, ChannelRepositories.Admins admins, ChannelRepositories.Follows follows,
                           ChannelRepositories.Posts posts, ChannelRepositories.Reactions reactions, RateLimiter rateLimiter,
                           AuditService audit, ApplicationEventPublisher events, Clock clock) {
@@ -71,6 +76,7 @@ public class ChannelService implements AccountDataEraser {
 
     @Transactional
     public ChannelView create(AuthenticatedUser me, CreateChannel req) {
+        if (features != null) features.require("CHANNEL_CREATE");
         rateLimiter.check("channel:create:" + me.userId(), 5, Duration.ofDays(1));
         if (channels.countOwned(me.userId()) >= MAX_OWNED) throw ApiException.badRequest("You can own up to " + MAX_OWNED + " channels.");
         Instant now = clock.instant();
@@ -115,6 +121,7 @@ public class ChannelService implements AccountDataEraser {
         Channel c = channels.findById(id).orElseThrow(() -> ApiException.notFound("Channel"));
         if (role(id, me.userId()) == null) throw ApiException.notFound("Channel");
         if (!c.isDeleted()) return view(c, me.userId());
+        if (c.isTakenDown()) throw ApiException.forbidden("ExiWave took this channel down. It can't be reopened.");
         if (channels.countOwned(c.getOwnerId()) >= MAX_OWNED) throw ApiException.badRequest("The owner already runs " + MAX_OWNED + " channels.");
         c.reopen(clock.instant());
         channels.save(c);
@@ -203,6 +210,7 @@ public class ChannelService implements AccountDataEraser {
 
     @Transactional
     public PostView post(AuthenticatedUser me, UUID id, CreatePost req) {
+        if (features != null) features.require("CHANNEL_POST");
         active(id);
         requireAdmin(id, me.userId());
         rateLimiter.check("channel:post:" + id, 200, Duration.ofDays(1));

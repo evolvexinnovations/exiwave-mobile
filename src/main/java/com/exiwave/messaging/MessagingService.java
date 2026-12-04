@@ -77,6 +77,14 @@ public class MessagingService implements AccountDataEraser {
     /** TC-258 disappearing timers (setter-injected so unit tests can build the service without it). */
     private DisappearingService.Timers timers = key -> 0;
 
+    // Admin Console → ExiWave App → Analytics: messages per day (a count only; the server can't read them).
+    private com.exiwave.appadmin.UsageStats usage;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setUsageStats(com.exiwave.appadmin.UsageStats usage) { this.usage = usage; }
+    private void countMessage(String kind, String contentType) {
+        if (usage != null && contentType != null && !contentType.equals("receipt") && !contentType.equals("key-exchange")) usage.count("messages_" + kind);
+    }
+
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setTimers(DisappearingService.Timers timers) { if (timers != null) this.timers = timers; }
 
@@ -132,6 +140,7 @@ public class MessagingService implements AccountDataEraser {
                 .filter(d -> !d.getId().equals(me.deviceId())).forEach(targets::add);
         int[] counts = fanOut(env, targets, perDevice, now, expiresAt, Map.of(req.recipientUserId(), decision.notifyAllowed()), "message.new");
         metrics.counter("exiwave.messaging.accepted", "type", "direct").increment();
+        countMessage("direct", req.contentType());
         return new SendResult(env.getId(), env.getClientMessageId(), env.getSequence(), now, expiresAt, counts[0], counts[1], false, env.getDisappearAt());
     }
 
@@ -189,6 +198,7 @@ public class MessagingService implements AccountDataEraser {
         Set<UUID> mentioned = mentionedRecipients(req.mentions(), req.mentionAll(), recipients, req.contentType());
         int[] counts = fanOut(env, targets, perDevice, now, expiresAt, notify, "message.new", mentioned);
         metrics.counter("exiwave.messaging.accepted", "type", "group").increment();
+        countMessage("group", req.contentType());
         return new SendResult(env.getId(), env.getClientMessageId(), env.getSequence(), now, expiresAt, counts[0], counts[1], false, env.getDisappearAt());
     }
 

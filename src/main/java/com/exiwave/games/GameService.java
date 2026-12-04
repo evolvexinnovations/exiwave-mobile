@@ -47,6 +47,14 @@ public class GameService implements AccountDataEraser {
     private final ApplicationEventPublisher events;
     private final Clock clock;
 
+    // Admin Console → ExiWave App (4 Dec): app-wide switches and game bans. Optional so tests building this by hand still work.
+    private com.exiwave.appadmin.FeatureSwitches features;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setFeatureSwitches(com.exiwave.appadmin.FeatureSwitches features) { this.features = features; }
+    private com.exiwave.appadmin.GameBans gameBans;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setGameBans(com.exiwave.appadmin.GameBans gameBans) { this.gameBans = gameBans; }
+
     public GameService(GameRepositories.Challenges challenges, GameRepositories.Ratings ratings, List<GameEngine> engines, UserService users,
                        DeviceRepository devices, ContactRepository contacts, CommunicationAuthorizationService authz,
                        ApplicationEventPublisher events, Clock clock) {
@@ -68,6 +76,8 @@ public class GameService implements AccountDataEraser {
         UUID opponent = req.opponentId();
         if (opponent.equals(me.userId())) throw ApiException.badRequest("You can't challenge yourself.");
         GameType game = GameType.parse(req.game());
+        if (features != null) features.requireGame(game.name());
+        if (gameBans != null) { gameBans.requireAllowed(me.userId()); if (gameBans.banned(opponent)) throw ApiException.forbidden("This person can't play games right now."); }
         if (game.isRoomGame()) throw ApiException.badRequest(game.name() + " is played in a room (POST /games/rooms), not as a 1v1 challenge.");
         int bestOf = req.bestOf() == null ? 1 : req.bestOf();
         if (bestOf != 1 && bestOf != 3 && bestOf != 5) throw ApiException.badRequest("bestOf must be 1, 3 or 5.");
@@ -87,6 +97,8 @@ public class GameService implements AccountDataEraser {
     public ChallengeView accept(AuthenticatedUser me, UUID id) {
         GameChallenge c = participant(me.userId(), id);
         if (!c.getOpponentId().equals(me.userId())) throw ApiException.forbidden("Only the challenged person can accept.");
+        if (features != null) features.requireGame(c.getGame().name());
+        if (gameBans != null) gameBans.requireAllowed(me.userId());
         if (c.getState() != ChallengeState.PENDING) throw ApiException.invalidState("This challenge is no longer open.");
         Instant now = clock.instant();
         if (c.isExpired(now)) { c.expire(); challenges.save(c); throw ApiException.invalidState("This challenge has expired."); }

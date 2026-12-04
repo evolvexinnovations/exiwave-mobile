@@ -32,7 +32,7 @@ public class UserService {
         User u = require(me.userId());
         return new MeView(u.getId(), u.getDisplayName(), u.getAbout(), u.getPhoneRegion(), u.getPhoneE164(), u.getState().name(),
                 u.getAvatarUpdatedAt(), u.getPhotoVisibility(), u.getCreatedAt(), u.getDeletionRequestedAt(),
-                u.getGroupAddVisibility(), u.getAboutVisibility(), u.hasTwoStepPin(), u.getUsername(), u.getLanguages());
+                u.getGroupAddVisibility(), u.getAboutVisibility(), u.hasTwoStepPin(), u.getUsername(), u.getLanguages(), u.getPhoneVisibility());
     }
 
     @Transactional
@@ -43,6 +43,7 @@ public class UserService {
         if (req.photoVisibility() != null) u.setPhotoVisibility(req.photoVisibility());
         if (req.groupAddVisibility() != null) u.setGroupAddVisibility(req.groupAddVisibility());
         if (req.aboutVisibility() != null) u.setAboutVisibility(req.aboutVisibility());
+        if (req.phoneVisibility() != null) u.setPhoneVisibility(req.phoneVisibility());
         if (req.languages() != null) u.setLanguages(normalizeLanguages(req.languages()), clock.instant());
         users.save(u);
         return me(me);
@@ -68,7 +69,9 @@ public class UserService {
         // Hide the cache-busting timestamp when the viewer may not see the photo, so the client never fetches it.
         Instant avatarAt = privacy.canSeePhoto(userId, viewerId) ? u.getAvatarUpdatedAt() : null;
         String about = privacy.canSeeAbout(userId, viewerId) ? u.getAbout() : null;
-        return new PublicProfile(u.getId(), u.getDisplayName(), about, u.getPhoneE164(), avatarAt, u.getLanguages());
+        // 4 Dec (EXI-SIP Privacy Guard): the number only for those the owner allows.
+        String phone = privacy.canSeePhone(userId, viewerId) ? u.getPhoneE164() : null;
+        return new PublicProfile(u.getId(), u.getDisplayName(), about, phone, avatarAt, u.getLanguages());
     }
 
     /** The owner's About as {@code viewerId} may see it (null when their About privacy hides it). */

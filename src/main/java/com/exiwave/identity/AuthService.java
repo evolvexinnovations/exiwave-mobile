@@ -67,6 +67,23 @@ public class AuthService {
     @org.springframework.beans.factory.annotation.Autowired
     void setTwoStepRepository(TwoStepChallengeRepository twoStep) { this.twoStep = twoStep; }
 
+    private SignInCountryPolicy countryPolicy;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setCountryPolicy(SignInCountryPolicy countryPolicy) { this.countryPolicy = countryPolicy; }
+
+    static final String COUNTRY_MESSAGE = "ExiWave isn't available in your country yet.";
+
+    private void requireCountry(String region, boolean existingAccount) {
+        if (countryPolicy == null) return;
+        boolean ok = existingAccount ? countryPolicy.allowsExistingAccount(region) : countryPolicy.allowsNewAccount(region);
+        if (!ok) {
+            metrics.counter("exiwave.auth.country_refused", "existing", String.valueOf(existingAccount)).increment();
+            audit.record(null, null, "AUTH_COUNTRY_REFUSED", "region", region, "DENIED", existingAccount ? "existing" : "new");
+            throw new ApiException(ErrorCode.COUNTRY_NOT_AVAILABLE, COUNTRY_MESSAGE);
+        }
+    }
+
     public AuthService(UserRepository users, DeviceRepository devices, AuthSessionRepository sessions,
                        OtpChallengeRepository challenges, PhoneNumbers phones, SmsProvider sms, PasswordHasher passwords,
                        JwtService jwt, SessionRevocationService revocation, RateLimiter rateLimiter, AuditService audit,
@@ -99,6 +116,11 @@ public class AuthService {
         var otp = props.auth().otp();
         rateLimiter.check("otp:req:ip:" + clientIpHash, 20, Duration.ofMinutes(10));
         rateLimiter.check("otp:req:phone:" + phoneHash, 5, Duration.ofMinutes(15));
+        // Country rule before any SMS is sent (and paid for). Only numbers from a refused country learn anything here.
+        if (countryPolicy != null) {
+            boolean existing = users.findByPhoneHash(phoneHash).filter(u -> u.getState() != UserState.DELETED).isPresent();
+            requireCountry(phone.region(), existing);
+        }
 
         Instant now = clock.instant();
         Optional<OtpChallenge> last = challenges.findFirstByPhoneHashAndPurposeOrderByCreatedAtDesc(phoneHash, PURPOSE_SIGN_IN);
@@ -178,6 +200,7 @@ public class AuthService {
         boolean newAccount = false;
         User user = users.lockByPhoneHash(phoneHash).orElse(null);
         if (user == null) {
+            requireCountry(phone.region(), false);
             user = users.save(new User(phoneHash, phone.region(), now));
             newAccount = true;
             events.publishEvent(new DomainEvents.AccountStateChanged(user.getId(), "CREATED"));
@@ -205,6 +228,7 @@ public class AuthService {
 
     /** Account-state gate shared by every sign-in path: suspended accounts stay out; signing in cancels a pending deletion. */
     private void admitSignIn(User user, Instant now) {
+        requireCountry(user.getPhoneRegion(), true);
         switch (user.getState()) {
             case SUSPENDED -> throw new ApiException(ErrorCode.ACCOUNT_SUSPENDED, "This account is suspended.");
             case DELETION_REQUESTED -> {
@@ -357,6 +381,7 @@ public class AuthService {
         boolean newAccount;
         User user = users.lockByPhoneHash(phoneHash).orElse(null);
         if (user == null) {
+            requireCountry(phone.region(), false);
             user = new User(phoneHash, phone.region(), now);
             newAccount = true;
         } else {
@@ -405,6 +430,7 @@ public class AuthService {
             audit.record(user == null ? null : user.getId(), null, "AUTH_PASSWORD_FAILED", "user", null, "DENIED", null);
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "Incorrect email/phone or password.");
         }
+        requireCountry(user.getPhoneRegion(), true);
         switch (user.getState()) {
             case SUSPENDED -> throw new ApiException(ErrorCode.ACCOUNT_SUSPENDED, "This account is suspended.");
             case DELETION_REQUESTED -> {
