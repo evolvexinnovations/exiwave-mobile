@@ -31,6 +31,7 @@ public class GroupEventRelay {
         payload.put("event", e.type());
         payload.put("actorId", e.actorId() == null ? null : e.actorId().toString());
         payload.put("subjectId", e.subjectId() == null ? null : e.subjectId().toString());
+        if (e.detail() != null && !e.detail().isEmpty()) payload.put("detail", e.detail());
         for (UUID member : e.memberIds()) messaging.sendSystem(member, "group-event", payload, "group.event");
     }
 }

@@ -22,6 +22,11 @@ public final class TransferRepositories {
         @Query("select s.id from TransferSession s where s.senderId = :userId or s.recipientUserId = :userId")
         List<UUID> idsInvolving(UUID userId);
         long countBySenderIdAndStateIn(UUID senderId, List<String> states);
+        /** 5 Dec: abandoned uploads (created, never filled) of one sender, oldest first. */
+        @Query("select s from TransferSession s where s.senderId = :senderId and s.state = 'CREATED' and s.createdAt < :before order by s.createdAt asc")
+        List<TransferSession> findAbandoned(@org.springframework.data.repository.query.Param("senderId") UUID senderId,
+                                            @org.springframework.data.repository.query.Param("before") java.time.Instant before,
+                                            org.springframework.data.domain.Pageable page);
         List<TransferSession> findByStatusIdIn(List<UUID> statusIds);
     }
 

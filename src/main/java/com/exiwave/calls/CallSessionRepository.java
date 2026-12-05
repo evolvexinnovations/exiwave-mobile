@@ -23,7 +23,12 @@ public interface CallSessionRepository extends JpaRepository<CallSession, UUID> 
     @Query("select c from CallSession c where c.state = com.exiwave.calls.CallState.CONNECTED and c.connectedAt < :before")
     List<CallSession> findOverMaxDuration(Instant before, Pageable pageable);
 
-    @Query("select c from CallSession c where c.callerId = :userId or c.calleeId = :userId order by c.createdAt desc")
+    // 5 Dec: calls I deleted from my log (call_log_hidden) are left out.
+    @Query(value = "select * from call_session c where (c.caller_id = :userId or c.callee_id = :userId) "
+            + "and not exists (select 1 from call_log_hidden h where h.user_id = :userId and h.call_id = c.id) order by c.created_at desc",
+            countQuery = "select count(*) from call_session c where (c.caller_id = :userId or c.callee_id = :userId) "
+            + "and not exists (select 1 from call_log_hidden h where h.user_id = :userId and h.call_id = c.id)",
+            nativeQuery = true)
     Page<CallSession> history(UUID userId, Pageable pageable);
 
     @Modifying @Query("delete from CallSession c where c.state = com.exiwave.calls.CallState.ENDED and c.endedAt < :before")

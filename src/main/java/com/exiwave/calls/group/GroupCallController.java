@@ -19,7 +19,21 @@ public class GroupCallController {
     public record StartRequest(@NotNull @Pattern(regexp = "AUDIO|VIDEO") String media) {}
 
     private final GroupCallService service;
-    public GroupCallController(GroupCallService service) { this.service = service; }
+    private final GroupCallHistory history;
+    public GroupCallController(GroupCallService service, GroupCallHistory history) { this.service = service; this.history = history; }
+
+    @GetMapping("/group-calls/history")
+    @Operation(summary = "Past and current calls in my groups (newest first), with whether I joined")
+    public ApiResponse<java.util.List<GroupCallHistory.Item>> history(@AuthenticationPrincipal AuthenticatedUser me, @RequestParam(defaultValue = "50") int size) {
+        return ApiResponse.ok(history.mine(me, size));
+    }
+
+    @GetMapping("/groups/{groupId}/calls")
+    @Operation(summary = "This group's calls (newest first), for the call cards in the group chat")
+    public ApiResponse<java.util.List<GroupCallHistory.Item>> groupHistory(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID groupId,
+                                                                          @RequestParam(defaultValue = "50") int size) {
+        return ApiResponse.ok(history.forGroup(me, groupId, size));
+    }
 
     @PostMapping("/groups/{groupId}/call")
     @Operation(summary = "Start the group's call (or join the active one) and get LiveKit access")

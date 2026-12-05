@@ -19,9 +19,26 @@ public class CallController {
     private final CallService calls;
     private final com.exiwave.assistant.AssistantService assistant;
 
-    public CallController(CallService calls, com.exiwave.assistant.AssistantService assistant) {
+    private final CallLogService callLog;
+
+    public CallController(CallService calls, com.exiwave.assistant.AssistantService assistant, CallLogService callLog) {
         this.calls = calls;
         this.assistant = assistant;
+        this.callLog = callLog;
+    }
+
+    public record DeleteCallsRequest(java.util.List<UUID> ids) {}
+
+    @PostMapping("/history/delete")
+    @Operation(summary = "Delete calls from my call log (1:1 and group calls; only my log changes)")
+    public ApiResponse<java.util.Map<String, Integer>> deleteFromLog(@AuthenticationPrincipal AuthenticatedUser me, @RequestBody DeleteCallsRequest req) {
+        return ApiResponse.ok(java.util.Map.of("deleted", callLog.hide(me, req == null ? null : req.ids())));
+    }
+
+    @PostMapping("/history/clear")
+    @Operation(summary = "Clear my whole call log")
+    public ApiResponse<java.util.Map<String, Integer>> clearLog(@AuthenticationPrincipal AuthenticatedUser me) {
+        return ApiResponse.ok(java.util.Map.of("deleted", callLog.clear(me)));
     }
 
     @PostMapping

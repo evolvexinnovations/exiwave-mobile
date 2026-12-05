@@ -112,12 +112,26 @@ public class MessagingService implements AccountDataEraser {
     // ------------------------------------------------------------------ send
 
     @Transactional
-    public SendResult sendDirect(AuthenticatedUser me, SendDirectRequest req) {
+    public SendResult sendDirect(AuthenticatedUser me, SendDirectRequest req) { return sendDirect(me, req, false); }
+
+    /**
+     * 5 Dec (owner: "few messages are not displaying in web and mobile"): a message reaches a device only if the
+     * sender encrypted it for that device. A sender with an out-of-date device list (a phone set up a minute ago,
+     * keys re-published) silently left that device with something it can't read. With {@code deviceCheck} (the
+     * apps send "X-Device-Check: 1" on the first try) the send is refused with STALE_DEVICES naming whose
+     * devices are missing; the app fetches fresh keys and sends again (the retry goes without the check, so one
+     * broken device can never block a message). Old apps don't send the header and behave as before.
+     */
+    @Transactional
+    public SendResult sendDirect(AuthenticatedUser me, SendDirectRequest req, boolean deviceCheck) {
         rateLimiter.check("msg:send:" + me.userId(), 600, Duration.ofMinutes(1));
         if (SYSTEM_CONTENT_TYPES.contains(req.contentType())) throw ApiException.badRequest("Reserved content type.");
         Optional<MessageEnvelope> existing = envelopes.findBySenderIdAndClientMessageId(me.userId(), req.clientMessageId());
         if (existing.isPresent()) return duplicate(existing.get());
-        if (me.userId().equals(req.recipientUserId())) return sendToSelf(me, req);
+        if (me.userId().equals(req.recipientUserId())) {
+            if (deviceCheck) requireAllDevices(me, req.deviceCiphertexts(), List.of());
+            return sendToSelf(me, req);
+        }
 
         Decision decision = authz.authorize(me.userId(), req.recipientUserId(), Channel.MESSAGE);
         if (!decision.authorized()) {
@@ -125,6 +139,7 @@ public class MessagingService implements AccountDataEraser {
             // details.reason lets the app explain WHICH privacy setting refused it (never a block).
             throw MessageDenial.exception(decision);
         }
+        if (deviceCheck) requireAllDevices(me, req.deviceCiphertexts(), List.of(req.recipientUserId()));
         byte[] shared = decode(req.ciphertext());
         Map<UUID, byte[]> perDevice = decodeMap(req.deviceCiphertexts());
         Instant now = clock.instant();
@@ -161,6 +176,26 @@ public class MessagingService implements AccountDataEraser {
         return new SendResult(env.getId(), env.getClientMessageId(), env.getSequence(), now, expiresAt, counts[0], counts[1], false, env.getDisappearAt());
     }
 
+    /**
+     * Refuse (409 STALE_DEVICES) when an active device of a recipient — or another device of mine — has published
+     * keys but got no ciphertext of its own. details.userIds = whose key lists to refresh (comma-separated).
+     * Only for end-to-end sends (a request without per-device ciphertexts is left alone).
+     */
+    private void requireAllDevices(AuthenticatedUser me, Map<UUID, String> deviceCiphertexts, List<UUID> recipients) {
+        if (deviceCiphertexts == null || deviceCiphertexts.isEmpty()) return;
+        java.util.Set<UUID> stale = new java.util.LinkedHashSet<>();
+        List<Device> targets = recipients.isEmpty() ? new ArrayList<>() : new ArrayList<>(devices.findActiveByUserIds(recipients));
+        targets.addAll(otherDevices(me));
+        for (Device d : targets) {
+            boolean hasKeys = d.getIdentityKey() != null && !d.getIdentityKey().isBlank() && d.getSignedPrekey() != null && !d.getSignedPrekey().isBlank();
+            if (hasKeys && !deviceCiphertexts.containsKey(d.getId())) stale.add(d.getUserId());
+        }
+        if (stale.isEmpty()) return;
+        metrics.counter("exiwave.messaging.stale_devices").increment();
+        throw new ApiException(ErrorCode.STALE_DEVICES, "Some devices were missed. Refresh their keys and send again.",
+                Map.of("userIds", String.join(",", stale.stream().map(UUID::toString).toList())));
+    }
+
     /** The caller's active devices except the one making the request. */
     private List<Device> otherDevices(AuthenticatedUser me) {
         return devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(me.userId()).stream()
@@ -168,7 +203,11 @@ public class MessagingService implements AccountDataEraser {
     }
 
     @Transactional
-    public SendResult sendGroup(AuthenticatedUser me, SendGroupRequest req) {
+    public SendResult sendGroup(AuthenticatedUser me, SendGroupRequest req) { return sendGroup(me, req, false); }
+
+    /** As {@link #sendDirect(AuthenticatedUser, SendDirectRequest, boolean)}: every member's devices must be covered. */
+    @Transactional
+    public SendResult sendGroup(AuthenticatedUser me, SendGroupRequest req, boolean deviceCheck) {
         rateLimiter.check("msg:send:" + me.userId(), 600, Duration.ofMinutes(1));
         if (SYSTEM_CONTENT_TYPES.contains(req.contentType())) throw ApiException.badRequest("Reserved content type.");
         Optional<MessageEnvelope> existing = envelopes.findBySenderIdAndClientMessageId(me.userId(), req.clientMessageId());
@@ -180,6 +219,7 @@ public class MessagingService implements AccountDataEraser {
         // Membership authorizes the group; blocks are still absolute in both directions.
         Set<UUID> blocked = relationships.blockedEitherDirectionAmong(me.userId(), members);
         List<UUID> recipients = members.stream().filter(m -> !blocked.contains(m)).toList();
+        if (deviceCheck) requireAllDevices(me, req.deviceCiphertexts(), recipients);
 
         byte[] shared = decode(req.ciphertext());
         Map<UUID, byte[]> perDevice = decodeMap(req.deviceCiphertexts());
@@ -343,15 +383,19 @@ public class MessagingService implements AccountDataEraser {
                     target = DeliveryState.PERSISTED;
                 }
             }
-            if (d.advance(target, now)) {
+            boolean advanced = d.advance(target, now);
+            if (advanced) {
                 deliveries.save(d);
                 applied++;
                 touched.add(d.getEnvelopeId());
                 notifySender(d, before, now);
-                if (a.state() == DeliveryState.READ) envelopes.findById(d.getEnvelopeId())
-                        .filter(e -> !SYSTEM_CONTENT_TYPES.contains(e.getContentType()) && !e.getSenderId().equals(me.userId()))
-                        .ifPresent(e -> readHere.add(Map.of("envelopeId", e.getId().toString(), "clientMessageId", e.getClientMessageId())));
             }
+            // Read here → my other devices stop showing it as unread. 5 Dec: also in groups that don't collect read
+            // receipts (READ is stored as PERSISTED there, so "advanced" was false and ExiWave Web was never told).
+            boolean readHereNow = a.state() == DeliveryState.READ && (advanced || (target == DeliveryState.PERSISTED && before == DeliveryState.PERSISTED));
+            if (readHereNow) envelopes.findById(d.getEnvelopeId())
+                    .filter(e -> !SYSTEM_CONTENT_TYPES.contains(e.getContentType()) && !e.getSenderId().equals(me.userId()))
+                    .ifPresent(e -> readHere.add(Map.of("envelopeId", e.getId().toString(), "clientMessageId", e.getClientMessageId())));
         }
         // Read on this device → tell my other devices (phone ↔ ExiWave Web), so the chat stops showing as unread there.
         if (!readHere.isEmpty()) sendToMyOtherDevices(me.userId(), me.deviceId(), READ_SELF, Map.of("items", readHere), "message.receipt");

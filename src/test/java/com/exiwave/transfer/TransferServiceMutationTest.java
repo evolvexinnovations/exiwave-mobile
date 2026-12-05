@@ -83,7 +83,7 @@ class TransferServiceMutationTest {
     @Test
     void create_rateLimitsPerUser_andCountsMetric() {
         service.create(principal, new TransferService.CreateTransfer(peer, null, "a.jpg", "image/jpeg", 10, null));
-        verify(rateLimiter).check(eq("xfer:create:" + me), eq(120), eq(Duration.ofHours(1)));
+        verify(rateLimiter).check(eq("xfer:create:" + me), eq(TransferService.CREATES_PER_HOUR), eq(Duration.ofHours(1)));
         assertThat(count("exiwave.transfer.created")).isEqualTo(1.0);
     }
 
@@ -154,7 +154,7 @@ class TransferServiceMutationTest {
         when(sessions.findById(s.getId())).thenReturn(Optional.of(s));
         when(blobs.get(s.getId())).thenReturn(Optional.of(new byte[]{5, 6}));
         var d = service.download(new AuthenticatedUser(peer, UUID.randomUUID(), UUID.randomUUID()), s.getId());
-        verify(rateLimiter).check(eq("xfer:download:" + peer), eq(300), eq(Duration.ofHours(1)));
+        verify(rateLimiter).check(eq("xfer:download:" + peer), eq(TransferService.DOWNLOADS_PER_HOUR), eq(Duration.ofHours(1)));
         assertThat(count("exiwave.transfer.downloaded")).isEqualTo(1.0);
         assertThat(s.getDownloadCount()).isEqualTo(1);
         assertThat(d.contentType()).isEqualTo("image/jpeg");
@@ -286,5 +286,12 @@ class TransferServiceMutationTest {
         assertThat(TransferService.sanitize("..")).isEqualTo("file");
         assertThat(TransferService.sanitize("C:\\dir\\x.txt")).isEqualTo("x.txt");
         assertThat(TransferService.sanitize("a\u0000b\nc.txt")).isEqualTo("abc.txt");
+    }
+
+    /** 5 Dec (owner): a busy group must not hit the hourly caps — at least 600 uploads and 3000 downloads an hour. */
+    @org.junit.jupiter.api.Test
+    void hourlyCapsAreGenerous() {
+        org.assertj.core.api.Assertions.assertThat(TransferService.CREATES_PER_HOUR).isGreaterThanOrEqualTo(600);
+        org.assertj.core.api.Assertions.assertThat(TransferService.DOWNLOADS_PER_HOUR).isGreaterThanOrEqualTo(3000);
     }
 }

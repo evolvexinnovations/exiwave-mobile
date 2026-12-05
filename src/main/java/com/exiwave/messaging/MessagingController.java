@@ -42,14 +42,16 @@ public class MessagingController {
 
     @PostMapping("/direct")
     @Operation(summary = "Send to one person (policy-enforced, idempotent on clientMessageId)")
-    public ApiResponse<SendResult> sendDirect(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody SendDirectRequest req) {
-        return ApiResponse.ok(messaging.sendDirect(me, req));
+    public ApiResponse<SendResult> sendDirect(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody SendDirectRequest req,
+                                              @RequestHeader(value = "X-Device-Check", required = false) String deviceCheck) {
+        return ApiResponse.ok(messaging.sendDirect(me, req, "1".equals(deviceCheck)));
     }
 
     @PostMapping("/group")
     @Operation(summary = "Send to a group (membership-enforced; blocks still apply)")
-    public ApiResponse<SendResult> sendGroup(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody SendGroupRequest req) {
-        return ApiResponse.ok(messaging.sendGroup(me, req));
+    public ApiResponse<SendResult> sendGroup(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody SendGroupRequest req,
+                                             @RequestHeader(value = "X-Device-Check", required = false) String deviceCheck) {
+        return ApiResponse.ok(messaging.sendGroup(me, req, "1".equals(deviceCheck)));
     }
 
     @GetMapping("/sync")

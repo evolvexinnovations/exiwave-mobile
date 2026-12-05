@@ -35,6 +35,8 @@ public enum ErrorCode {
     CONFLICT(HttpStatus.CONFLICT),
     DUPLICATE_RESOURCE(HttpStatus.CONFLICT),
     INVALID_STATE(HttpStatus.CONFLICT),
+    /** 5 Dec: an end-to-end send missed a device that has keys; the client refreshes keys and retries. */
+    STALE_DEVICES(HttpStatus.CONFLICT),
 
     RATE_LIMITED(HttpStatus.TOO_MANY_REQUESTS),
     TOO_MANY_ATTEMPTS(HttpStatus.TOO_MANY_REQUESTS),

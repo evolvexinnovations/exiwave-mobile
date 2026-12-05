@@ -25,13 +25,20 @@ public class GroupAvatarService {
     private final GroupRepositories.Members members;
     private final GroupRepositories.GroupAvatars avatars;
     private final Clock clock;
+    private final org.springframework.context.ApplicationEventPublisher events;
 
     public GroupAvatarService(GroupRepositories.Groups groups, GroupRepositories.Members members,
-                              GroupRepositories.GroupAvatars avatars, Clock clock) {
+                              GroupRepositories.GroupAvatars avatars, Clock clock, org.springframework.context.ApplicationEventPublisher events) {
         this.groups = groups;
         this.members = members;
         this.avatars = avatars;
         this.clock = clock;
+        this.events = events;
+    }
+
+    /** 5 Dec (owner): a new / removed group photo shows for every member (it used to stay old until they reopened). */
+    private void tell(UUID groupId, UUID actor, String what) {
+        events.publishEvent(new com.exiwave.common.events.DomainEvents.GroupEvent(groupId, "group.updated", actor, null, members.memberIds(groupId), java.util.Map.of("photo", what)));
     }
 
     public record AvatarImage(String contentType, byte[] data, Instant updatedAt) {}
@@ -50,6 +57,7 @@ public class GroupAvatarService {
                         () -> avatars.save(new GroupAvatar(groupId, ct, data, now)));
         g.markAvatar(now);
         groups.save(g);
+        tell(groupId, me.userId(), "set");
         return now;
     }
 
@@ -68,6 +76,7 @@ public class GroupAvatarService {
         if (avatars.existsById(groupId)) avatars.deleteById(groupId);
         g.clearAvatar(clock.instant());
         groups.save(g);
+        tell(groupId, me.userId(), "removed");
     }
 
     private GroupChat active(UUID groupId) {

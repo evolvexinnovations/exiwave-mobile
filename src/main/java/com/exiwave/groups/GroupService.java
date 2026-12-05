@@ -119,9 +119,12 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
             throw new ApiException(ErrorCode.CONFLICT, "The group was changed by someone else. Refresh and try again.");
         }
         if (g.isCommunityManaged() && (Boolean.FALSE.equals(req.onlyAdminsPost()) || Boolean.FALSE.equals(req.onlyAdminsInvite()))) throw ApiException.invalidState(MANAGED);
+        // 5 Dec (owner): say WHAT changed, so every member's chat shows "X changed the group name to …" (and refreshes).
+        java.util.List<java.util.Map<String, String>> changes = GroupChanges.of(g, req.name() == null ? null : req.name().trim(), req.description(), req.onlyAdminsPost(), req.onlyAdminsInvite());
         g.update(req.name() == null ? null : req.name().trim(), req.description(), req.onlyAdminsPost(), req.onlyAdminsInvite(), clock.instant());
         groups.save(g);
-        emit(g.getId(), "group.updated", me.userId(), null);
+        if (changes.isEmpty()) emit(g.getId(), "group.updated", me.userId(), null);
+        else for (java.util.Map<String, String> d : changes) events.publishEvent(new DomainEvents.GroupEvent(g.getId(), "group.updated", me.userId(), null, memberIds(g.getId()), d));
         return view(g, me.userId());
     }
 

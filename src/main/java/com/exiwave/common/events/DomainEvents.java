@@ -23,7 +23,10 @@ public final class DomainEvents {
     public record RealtimeFrame(UUID userId, UUID deviceId, String type, Object payload) {}
 
     /** Membership/settings change in a group; messaging turns it into a queued system envelope for members. */
-    public record GroupEvent(UUID groupId, String type, UUID actorId, UUID subjectId, java.util.List<UUID> memberIds) {}
+    /** detail (5 Dec): what changed, for "group.updated" — e.g. {name: "New name"}, {description: "1"}, {photo: "set"}. */
+    public record GroupEvent(UUID groupId, String type, UUID actorId, UUID subjectId, java.util.List<UUID> memberIds, java.util.Map<String, String> detail) {
+        public GroupEvent(UUID groupId, String type, UUID actorId, UUID subjectId, java.util.List<UUID> memberIds) { this(groupId, type, actorId, subjectId, memberIds, java.util.Map.of()); }
+    }
 
     /** A device's last realtime socket closed on this instance (the app was backgrounded, closed or lost network). */
     public record DeviceDisconnected(UUID userId, UUID deviceId) {}

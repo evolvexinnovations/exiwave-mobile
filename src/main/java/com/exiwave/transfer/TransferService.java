@@ -33,7 +33,18 @@ import java.util.UUID;
  */
 @Service
 public class TransferService implements AccountDataEraser {
+    /**
+     * 5 Dec (owner: "after continuously sending images we are unable to send any image"): the cap used to count
+     * READY transfers too — files that uploaded fine and are only waiting for downloads. A group photo stays READY
+     * for 24 h (only the sender may end it), so ~50 photos in a day blocked every further send with "Too many open
+     * transfers". Now only unfinished uploads count, abandoned ones (no bytes after 15 min — a dropped connection)
+     * are cancelled to make room, and the delivered-but-waiting files have a separate, generous bound.
+     */
     private static final int MAX_OPEN_SESSIONS = 50;
+    private static final int MAX_WAITING_SESSIONS = 2000;
+    private static final Duration ABANDONED_AFTER = Duration.ofMinutes(15);
+    /** 5 Dec: was 120 uploads / 300 downloads an hour — a busy group (10 photos at a time, web + phone fetching) hit it. */
+    static final int CREATES_PER_HOUR = 600, DOWNLOADS_PER_HOUR = 3000;
 
     private final TransferRepositories.Sessions sessions;
     private final TransferBlobStore blobs;
@@ -111,7 +122,7 @@ public class TransferService implements AccountDataEraser {
 
     @Transactional
     public TransferView create(AuthenticatedUser me, CreateTransfer req) {
-        rateLimiter.check("xfer:create:" + me.userId(), 120, Duration.ofHours(1));
+        rateLimiter.check("xfer:create:" + me.userId(), CREATES_PER_HOUR, Duration.ofHours(1));
         if (req.forStatus()) {
             if (req.recipientUserId() != null || req.groupId() != null) throw ApiException.badRequest("A status media transfer has no recipient or group.");
         } else if ((req.recipientUserId() == null) == (req.groupId() == null)) throw ApiException.badRequest("Specify a recipient or a group.");
@@ -122,7 +133,16 @@ public class TransferService implements AccountDataEraser {
             throw new ApiException(ErrorCode.PAYLOAD_TOO_LARGE, "The file exceeds the limit of " + cap + " bytes.");
         }
         if (!props.transfer().allowedContentTypes().contains(req.contentType().toLowerCase())) throw new ApiException(ErrorCode.UNSUPPORTED_MEDIA_TYPE, "This file type is not supported.");
-        if (sessions.countBySenderIdAndStateIn(me.userId(), List.of("CREATED", "READY")) >= MAX_OPEN_SESSIONS) throw ApiException.badRequest("Too many open transfers.");
+        if (sessions.countBySenderIdAndStateIn(me.userId(), List.of("CREATED")) >= MAX_OPEN_SESSIONS) {
+            for (TransferSession old : sessions.findAbandoned(me.userId(), clock.instant().minus(ABANDONED_AFTER), PageRequest.of(0, MAX_OPEN_SESSIONS))) {
+                deleteContent(old);
+                old.cancel();
+                sessions.save(old);
+            }
+            if (sessions.countBySenderIdAndStateIn(me.userId(), List.of("CREATED")) >= MAX_OPEN_SESSIONS)
+                throw ApiException.rateLimited();
+        }
+        if (sessions.countBySenderIdAndStateIn(me.userId(), List.of("READY")) >= MAX_WAITING_SESSIONS) throw ApiException.rateLimited();
         if (req.forStatus()) {
             // Audience is decided when the status is posted; until then only the uploader can touch it.
         } else if (req.recipientUserId() != null && req.recipientUserId().equals(me.userId())) {
@@ -207,7 +227,7 @@ public class TransferService implements AccountDataEraser {
     public Downloaded download(AuthenticatedUser me, UUID sessionId) {
         TransferSession s = authorized(me, sessionId);
         if (!"READY".equals(s.getState())) throw ApiException.invalidState("The transfer is not ready.");
-        rateLimiter.check("xfer:download:" + me.userId(), 300, Duration.ofHours(1));
+        rateLimiter.check("xfer:download:" + me.userId(), DOWNLOADS_PER_HOUR, Duration.ofHours(1));
         if (s.isLarge()) {
             // Older app versions download through the API: stream it from storage (never fully in memory).
             java.io.InputStream in = large.open(LargeObjectStore.keyOf(s.getId()));
@@ -293,7 +313,7 @@ public class TransferService implements AccountDataEraser {
         TransferSession s = authorized(me, sessionId);
         if (!"READY".equals(s.getState())) throw ApiException.invalidState("The transfer is not ready.");
         if (!s.isLarge()) return new DownloadLink(null, null);
-        rateLimiter.check("xfer:download:" + me.userId(), 300, Duration.ofHours(1));
+        rateLimiter.check("xfer:download:" + me.userId(), DOWNLOADS_PER_HOUR, Duration.ofHours(1));
         s.downloaded();
         sessions.save(s);
         metrics.counter("exiwave.transfer.downloaded").increment();
