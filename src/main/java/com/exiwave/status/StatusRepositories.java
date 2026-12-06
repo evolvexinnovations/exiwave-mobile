@@ -16,8 +16,16 @@ public final class StatusRepositories {
         @Query("select p from StatusPost p where p.authorId = :authorId and p.deletedAt is null and p.expiresAt > :now order by p.createdAt desc")
         List<StatusPost> activeByAuthor(UUID authorId, Instant now);
 
-        @Query("select p from StatusPost p where p.authorId in :authors and p.deletedAt is null and p.expiresAt > :now order by p.createdAt desc")
+        @Query("select p from StatusPost p where p.authorId in :authors and p.deletedAt is null and p.createdAt <= :now and p.expiresAt > :now order by p.createdAt desc")
         List<StatusPost> activeByAuthors(List<UUID> authors, Instant now, Pageable pageable);
+
+        /** Scheduled statuses whose time has come and that haven't been announced (6 Dec). */
+        @Query("select p.id from StatusPost p where p.goLivePending = true and p.createdAt <= :now order by p.createdAt")
+        List<UUID> dueToGoLive(Instant now, Pageable pageable);
+
+        /** Claim one for announcing: 1 = this server announces it, 0 = another one already did. */
+        @Modifying @Query("update StatusPost p set p.goLivePending = false where p.id = :id and p.goLivePending = true")
+        int claimGoLive(UUID id);
 
         @Query("select p.id from StatusPost p where p.expiresAt < :now")
         List<UUID> expiredIds(Instant now, Pageable pageable);

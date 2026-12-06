@@ -17,6 +17,7 @@ import com.exiwave.transfer.TransferService;
 import jakarta.validation.constraints.*;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -87,15 +88,21 @@ public class StatusService implements AccountDataEraser {
                                @NotNull @Pattern(regexp = "CONTACTS|SELECTED|CONTACTS_EXCEPT") String audience,
                                @Size(max = 500) List<UUID> audienceUserIds, @Min(60) @Max(86400) Integer ttlSeconds, UUID mediaTransferId,
                                /** "Allow sharing" (TC-253). Absent (older apps) = not shareable. */
-                               Boolean allowShare) {
+                               Boolean allowShare,
+                               /** 6 Dec: scheduled status — when it goes up (absent = now). At most 7 days ahead. */
+                               Instant publishAt) {
         /** Text-only status (the original shape). */
         public CreateStatus(String contentType, String ciphertext, String audience, List<UUID> audienceUserIds, Integer ttlSeconds) {
-            this(contentType, ciphertext, audience, audienceUserIds, ttlSeconds, null, null);
+            this(contentType, ciphertext, audience, audienceUserIds, ttlSeconds, null, null, null);
         }
         public CreateStatus(String contentType, String ciphertext, String audience, List<UUID> audienceUserIds, Integer ttlSeconds, UUID mediaTransferId) {
-            this(contentType, ciphertext, audience, audienceUserIds, ttlSeconds, mediaTransferId, null);
+            this(contentType, ciphertext, audience, audienceUserIds, ttlSeconds, mediaTransferId, null, null);
+        }
+        public CreateStatus(String contentType, String ciphertext, String audience, List<UUID> audienceUserIds, Integer ttlSeconds, UUID mediaTransferId, Boolean allowShare) {
+            this(contentType, ciphertext, audience, audienceUserIds, ttlSeconds, mediaTransferId, allowShare, null);
         }
     }
+    static final Duration MAX_SCHEDULE_AHEAD = Duration.ofDays(7);
     /** Reshare someone's status to my own status (TC-253). Audience as for my own statuses; default CONTACTS. */
     public record ReshareRequest(@Pattern(regexp = "CONTACTS|SELECTED|CONTACTS_EXCEPT") String audience, @Size(max = 500) List<UUID> audienceUserIds) {}
     public record AllowShareRequest(@NotNull Boolean allowShare) {}
@@ -129,8 +136,17 @@ public class StatusService implements AccountDataEraser {
         Instant now = clock.instant();
         Duration ttl = req.ttlSeconds() == null ? props.status().ttl() : Duration.ofSeconds(req.ttlSeconds());
         if (ttl.compareTo(props.status().ttl()) > 0) ttl = props.status().ttl();
-        StatusPost draft = new StatusPost(me.userId(), req.contentType(), body, req.audience(), now, now.plus(ttl));
+        // 6 Dec: a scheduled status is one whose start is in the future. Until then only the author sees it (feed,
+        // view, like and reshare all require it to have started), and its 24 hours count from the start.
+        Instant start = now;
+        if (req.publishAt() != null && req.publishAt().isAfter(now.plusSeconds(30))) {
+            if (req.publishAt().isAfter(now.plus(MAX_SCHEDULE_AHEAD))) throw ApiException.badRequest("A status can be scheduled up to 7 days ahead.");
+            start = req.publishAt();
+        }
+        boolean scheduled = start.isAfter(now);
+        StatusPost draft = new StatusPost(me.userId(), req.contentType(), body, req.audience(), start, start.plus(ttl));
         draft.setAllowShare(Boolean.TRUE.equals(req.allowShare()));
+        if (scheduled) draft.markGoLivePending();
         if (req.mediaTransferId() != null) {
             // Validates ownership/state and aligns the relay blob's lifetime with this status (rolls back the post if it fails).
             transfers.pinToStatus(me.userId(), req.mediaTransferId(), draft.getId(), draft.getExpiresAt());
@@ -142,12 +158,49 @@ public class StatusService implements AccountDataEraser {
             if (list.isEmpty() && "SELECTED".equals(req.audience())) throw ApiException.badRequest("Select at least one person.");
             for (UUID u : new LinkedHashSet<>(list)) audiences.save(new StatusAudience(p.getId(), u));
         }
+        // A scheduled one isn't announced now (it isn't visible yet): the go-live job announces it when it starts.
+        if (!scheduled) announceToAudience(p);
+        audit.success(me.userId(), me.deviceId(), scheduled ? "STATUS_SCHEDULED" : "STATUS_CREATED", "status", p.getId().toString());
+        return own(p, null);
+    }
+
+    /** The audience's devices refresh their Status list (same as for a status posted now). */
+    private void announceToAudience(StatusPost p) {
         for (UUID viewer : resolveAudience(p)) {
             devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(viewer).forEach(d ->
-                    events.publishEvent(new DomainEvents.RealtimeFrame(viewer, d.getId(), "status.new", Map.of("statusId", p.getId().toString(), "authorId", me.userId().toString()))));
+                    events.publishEvent(new DomainEvents.RealtimeFrame(viewer, d.getId(), "status.new", Map.of("statusId", p.getId().toString(), "authorId", p.getAuthorId().toString()))));
         }
-        audit.success(me.userId(), me.deviceId(), "STATUS_CREATED", "status", p.getId().toString());
-        return own(p, null);
+    }
+
+    static final String LIVE_TYPE = "status.live";
+
+    /**
+     * 6 Dec (owner: "when a scheduled status goes live, contacts get no alert"): every few seconds, announce the
+     * scheduled statuses whose time has come — to the audience exactly as a status posted now (their Status list
+     * updates live), and to the author: "Your scheduled status is now live" (push + frame). Each one is claimed
+     * with a conditional update, so it is announced once even with several servers. One deleted or already
+     * expired before its time is only cleared, never announced.
+     */
+    @Scheduled(fixedDelayString = "${exiwave.status.go-live-interval:PT15S}", initialDelayString = "PT20S")
+    public void goLiveJob() { announceDue(); }
+
+    /** @return how many were announced (tests call this directly). */
+    @Transactional
+    public int announceDue() {
+        Instant now = clock.instant();
+        int announced = 0;
+        for (UUID id : posts.dueToGoLive(now, PageRequest.of(0, 200))) {
+            if (posts.claimGoLive(id) != 1) continue;
+            StatusPost p = posts.findById(id).orElse(null);
+            if (p == null || !p.isVisible(now)) continue;
+            announceToAudience(p);
+            Map<String, String> data = Map.of("statusId", p.getId().toString());
+            events.publishEvent(new DomainEvents.PushRequested(p.getAuthorId(), null, LIVE_TYPE, "slive:" + p.getId(), data, false, false));
+            devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(p.getAuthorId()).forEach(d ->
+                    events.publishEvent(new DomainEvents.RealtimeFrame(p.getAuthorId(), d.getId(), LIVE_TYPE, data)));
+            announced++;
+        }
+        return announced;
     }
 
     /**

@@ -5,6 +5,7 @@ import com.exiwave.transfer.StatusMediaAccess;
 import org.springframework.stereotype.Component;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.util.UUID;
 
 /**
@@ -38,9 +39,15 @@ public class StatusVisibility implements StatusMediaAccess {
         };
     }
 
-    /** Media access: the status must still be live (not deleted, not expired) and visible to the viewer. */
+    /**
+     * Media access: the status must still be live (not deleted, not expired) and visible to the viewer. Its author
+     * may also fetch the media of a status scheduled for later (to preview it); nobody else can before it starts.
+     */
     @Override
     public boolean canViewStatus(UUID statusId, UUID viewer) {
-        return posts.findById(statusId).filter(p -> p.isVisible(clock.instant())).map(p -> canView(p, viewer)).orElse(false);
+        Instant now = clock.instant();
+        return posts.findById(statusId)
+                .filter(p -> p.isVisible(now) || (p.getAuthorId().equals(viewer) && p.isAliveForAuthor(now)))
+                .map(p -> canView(p, viewer)).orElse(false);
     }
 }

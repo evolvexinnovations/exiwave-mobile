@@ -122,6 +122,7 @@ public class ExpoPushProvider implements PushProvider {
             case "circle.added" -> "Added to a circle";
             case "status.new" -> "New status";
             case "status.like" -> "Status liked";
+            case "status.live" -> "Status posted";
             case "channel.post" -> data.getOrDefault("channelName", "").isBlank() ? "Channel update" : data.get("channelName");
             case "circle.event" -> "Circle update";
             case "circle.verification" -> "Community verification";
@@ -159,6 +160,7 @@ public class ExpoPushProvider implements PushProvider {
             case "channel.post" -> "New update from a channel you follow.";
             case "group.voicechat.started" -> "A voice chat started in your group. Tap to join.";
             case "status.like" -> "Someone liked your status.";
+            case "status.live" -> "Your scheduled status is now live.";
             default -> "Open ExiWave to see what's new.";
         };
     }

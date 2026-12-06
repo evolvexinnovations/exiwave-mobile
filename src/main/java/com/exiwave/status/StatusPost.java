@@ -36,6 +36,9 @@ public class StatusPost {
     private UUID reshareOf;
     @Column(name = "original_author_id")
     private UUID originalAuthorId;
+    /** 6 Dec: posted for later and not announced yet (the go-live job announces it once it starts). */
+    @Column(name = "go_live_pending", nullable = false)
+    private boolean goLivePending;
 
     protected StatusPost() {}
 
@@ -64,6 +67,11 @@ public class StatusPost {
     public UUID getOriginalAuthorId() { return originalAuthorId; }
     public boolean isReshare() { return reshareOf != null; }
     public void markReshareOf(StatusPost original) { this.reshareOf = original.getId(); this.originalAuthorId = original.getAuthorId(); }
-    public boolean isVisible(Instant now) { return deletedAt == null && expiresAt.isAfter(now); }
+    public boolean isGoLivePending() { return goLivePending; }
+    public void markGoLivePending() { this.goLivePending = true; }
+    /** Not deleted and not expired, whether or not it has started (a scheduled status, for its author). */
+    public boolean isAliveForAuthor(Instant now) { return deletedAt == null && expiresAt.isAfter(now); }
+    /** Live: not deleted, started (6 Dec: a scheduled status starts later) and not expired. */
+    public boolean isVisible(Instant now) { return deletedAt == null && !createdAt.isAfter(now) && expiresAt.isAfter(now); }
     public void delete(Instant now) { this.deletedAt = now; this.ciphertext = new byte[0]; }
 }
