@@ -140,6 +140,7 @@ resource "aws_acm_certificate_validation" "web" {
 # Edge request handling for the website (www):
 #  - exiwave.org/anything -> https://www.exiwave.org/anything (when web_redirect_apex; keeps the #/route).
 #  - /console -> /console/ (the ExiWave Connect / Admin console, a separate build under /console/).
+#  - /call/<token> and /channel/<id> (shared links) serve the home page, which shows the "open in app" card.
 #  - any path ending in "/" serves that folder's index.html (S3 REST origins have no directory index).
 resource "aws_cloudfront_function" "web_redirect" {
   count   = local.web_enabled ? 1 : 0
@@ -158,6 +159,11 @@ resource "aws_cloudfront_function" "web_redirect" {
       if (req.uri === '/console') {
         return { statusCode: 301, statusDescription: 'Moved Permanently',
                  headers: { location: { value: '/console/' + (qs ? '?' + qs : '') } } };
+      }
+      // Shared links (/call/<token>, /channel/<id>) are answered by the home page (assets/links.js reads the path).
+      if (/^\/(call|channel)\/[^\/]+\/?$/.test(req.uri)) {
+        req.uri = '/index.html';
+        return req;
       }
       if (req.uri.length > 1 && req.uri.charAt(req.uri.length - 1) === '/') {
         req.uri = req.uri + 'index.html';
@@ -264,18 +270,20 @@ resource "aws_cloudfront_distribution" "web" {
     }
   }
 
-  # Unknown paths serve the home page.
+  # Unknown paths get the "Page not found" page with a real 404 status, so search engines don't index them as copies
+  # of the home page. (S3 behind origin access control answers 403 for a missing file.) Shared /call/ and /channel/
+  # links are rewritten to the home page by the edge function above, so they still work.
   custom_error_response {
     error_code            = 403
-    response_code         = 200
-    response_page_path    = "/index.html"
-    error_caching_min_ttl = 0
+    response_code         = 404
+    response_page_path    = "/404.html"
+    error_caching_min_ttl = 60
   }
   custom_error_response {
     error_code            = 404
-    response_code         = 200
-    response_page_path    = "/index.html"
-    error_caching_min_ttl = 0
+    response_code         = 404
+    response_page_path    = "/404.html"
+    error_caching_min_ttl = 60
   }
 
   restrictions {

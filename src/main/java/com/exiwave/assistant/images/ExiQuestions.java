@@ -38,25 +38,33 @@ public class ExiQuestions {
     LocalDate today() { return LocalDate.now(clock.withZone(zone)); }
 
     /** Take one question; empty = go ahead, otherwise the polite "come back tomorrow" answer. */
-    public Optional<Result> take(UUID userId, String language) {
-        if (!limited()) return Optional.empty();
-        if (quota.reserve(userId, KIND, today(), limit)) return Optional.empty();
+    public Optional<Result> take(UUID userId, String language) { return limited() ? take(userId, language, limit) : Optional.empty(); }
+
+    /** 6 Dec: the same with this person's own daily limit (ExiAccess: beta, owner grants). */
+    public Optional<Result> take(UUID userId, String language, int personalLimit) {
+        if (personalLimit <= 0) return Optional.empty();
+        if (quota.reserve(userId, KIND, today(), personalLimit)) return Optional.empty();
         metrics.counter("exiwave.assistant.question.limit").increment();
-        return Optional.of(new Result(Status.UNSUPPORTED, "exi.limit", message(language), Map.of("reason", "daily_limit", "limit", limit, "remaining", 0), null));
+        return Optional.of(new Result(Status.UNSUPPORTED, "exi.limit", message(language, personalLimit), Map.of("reason", "daily_limit", "limit", personalLimit, "remaining", 0), null));
     }
 
     /** The question couldn't be answered (Exi unreachable): it doesn't count. */
-    public void giveBack(UUID userId) { if (limited()) quota.refund(userId, KIND, today()); }
+    public void giveBack(UUID userId) { quota.refund(userId, KIND, today()); }
 
-    public Allowance allowance(UUID userId) {
-        if (!limited()) return new Allowance(0, 0, 0);
-        int used = Math.min(limit, quota.used(userId, KIND, today()));
-        return new Allowance(limit, used, limit - used);
+    public Allowance allowance(UUID userId) { return limited() ? allowance(userId, limit) : new Allowance(0, 0, 0); }
+
+    /** {@code personalLimit} 0 = no limit (shown as 0/0/0, as before). */
+    public Allowance allowance(UUID userId, int personalLimit) {
+        if (personalLimit <= 0) return new Allowance(0, 0, 0);
+        int used = Math.min(personalLimit, quota.used(userId, KIND, today()));
+        return new Allowance(personalLimit, used, personalLimit - used);
     }
 
-    String message(String language) {
+    String message(String language) { return message(language, limit); }
+
+    String message(String language, int personalLimit) {
         String c = language == null ? "en" : language.toLowerCase();
-        String n = String.valueOf(limit);
+        String n = String.valueOf(personalLimit);
         if (c.startsWith("hi")) return ("माफ़ कीजिए, आपने आज के सभी " + n + " Exi सवाल इस्तेमाल कर लिए हैं। कल फिर " + n + " सवाल मिलेंगे।\n\n"
                 + "तब तक आप किसी दूसरे ऐप में पूछ सकते हैं:\n1. ChatGPT, Google Gemini या Microsoft Copilot खोलें (ऐप या वेबसाइट)।\n2. अगर कहे तो साइन इन करें।\n"
                 + "3. अपना सवाल वैसे ही लिखें जैसे Exi से पूछते और भेजें।\n4. जवाब कॉपी करना हो तो उसे दबाकर रखें और Copy चुनें।");

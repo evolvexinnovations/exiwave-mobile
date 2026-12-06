@@ -111,7 +111,10 @@ public class SecurityConfig {
         cfg.setAllowedOriginPatterns(patterns);
         cfg.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         cfg.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-Client", "X-Refresh-Token",
-                "X-Request-Id", "Idempotency-Key", "X-Device-Id"));
+                "X-Request-Id", "Idempotency-Key", "X-Device-Id",
+                // 6 Dec: sends carry "X-Device-Check: 1" (5 Dec stale-devices check). Without it here the browser's
+                // preflight refused every ExiWave Web send ("Not sent") — found on the live site.
+                "X-Device-Check"));
         cfg.setExposedHeaders(List.of("X-Request-Id"));
         cfg.setAllowCredentials(false);
         cfg.setMaxAge(3600L);

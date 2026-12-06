@@ -11,16 +11,52 @@ public class AssistantConfig {
     @Bean
     public IntentParser intentParser() { return new RuleBasedIntentParser(); }
 
-    /** Exi's model: tool orchestration + answers when a provider is configured, otherwise a no-op that returns empty. */
+    /**
+     * Exi's model: tool orchestration + answers when a provider is configured, otherwise a no-op that returns empty.
+     * 6 Dec: an optional backup provider (EXIWAVE_AI_FALLBACK_*; e.g. OpenAI) answers whenever the main one fails
+     * (no credit, bad key, quota, outage). With only the backup set, the backup alone is used.
+     */
     @Bean
     public AssistantAnswerer assistantAnswerer(ExiWaveProperties props, ObjectMapper mapper,
-                                               @org.springframework.beans.factory.annotation.Value("${exiwave.assistant.max-answer-tokens:1800}") int maxAnswerTokens) {
-        if (openAiConfigured(props)) return new OpenAiCompatibleAnswerer(props, mapper).withMaxTokens(maxAnswerTokens);
+                                               @org.springframework.beans.factory.annotation.Value("${exiwave.assistant.max-answer-tokens:1800}") int maxAnswerTokens,
+                                               @org.springframework.beans.factory.annotation.Value("${exiwave.assistant.fallback.base-url:}") String fbUrl,
+                                               @org.springframework.beans.factory.annotation.Value("${exiwave.assistant.fallback.api-key:}") String fbKey,
+                                               @org.springframework.beans.factory.annotation.Value("${exiwave.assistant.fallback.model:}") String fbModel) {
+        AssistantAnswerer backup = backupConfigured(fbUrl, fbKey, fbModel)
+                ? new OpenAiCompatibleAnswerer(fbUrl.trim(), fbKey.trim(), fbModel.trim(), props.assistant().timeout(), mapper).withMaxTokens(maxAnswerTokens)
+                : null;
+        AssistantAnswerer main = null;
+        if (backup == null) { if (openAiConfigured(props)) main = new OpenAiCompatibleAnswerer(props, mapper).withMaxTokens(maxAnswerTokens); }
+        else if (mainComplete(props)) main = new OpenAiCompatibleAnswerer(props, mapper).withMaxTokens(maxAnswerTokens);
+        if (main != null && backup != null) return new FallbackAnswerer(main, backup, fbModel.trim(), java.time.Clock.systemUTC());
+        if (main != null) return main;
+        if (backup != null) return backup;
         return new AssistantAnswerer() {
             @Override public java.util.Optional<String> answer(AnswerContext ctx) { return java.util.Optional.empty(); }
             @Override public boolean enabled() { return false; }
         };
     }
+
+    /**
+     * The backup needs all three. Half-filled (e.g. URL and model set, key not stored yet) only logs a warning and runs
+     * without a backup — it must never stop the server from starting.
+     */
+    static boolean backupConfigured(String url, String key, String model) {
+        boolean any = notBlank(url) || notBlank(key) || notBlank(model);
+        if (!any) return false;
+        if (!(notBlank(url) && notBlank(key) && notBlank(model))) {
+            org.slf4j.LoggerFactory.getLogger(AssistantConfig.class).warn(
+                    "Exi backup AI provider is not used: it needs EXIWAVE_AI_FALLBACK_BASE_URL, EXIWAVE_AI_FALLBACK_API_KEY and EXIWAVE_AI_FALLBACK_MODEL (missing: {}{}{})",
+                    notBlank(url) ? "" : "BASE_URL ", notBlank(key) ? "" : "API_KEY ", notBlank(model) ? "" : "MODEL");
+            return false;
+        }
+        return true;
+    }
+    private static boolean mainComplete(ExiWaveProperties props) {
+        var a = props.assistant();
+        return "openai-compatible".equals(a.provider()) && notBlank(a.openai().baseUrl()) && notBlank(a.openai().apiKey()) && notBlank(a.openai().model());
+    }
+    private static boolean notBlank(String s) { return s != null && !s.isBlank(); }
 
     private static boolean openAiConfigured(ExiWaveProperties props) {
         var a = props.assistant();

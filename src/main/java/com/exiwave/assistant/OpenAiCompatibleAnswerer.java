@@ -95,19 +95,38 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
     @Override public Status status() { return new Status(true, model, lastOkAt, lastErrorAt, lastError); }
 
     public OpenAiCompatibleAnswerer(ExiWaveProperties props, ObjectMapper mapper) {
+        this(props.assistant().openai().baseUrl(), props.assistant().openai().apiKey(), props.assistant().openai().model(),
+                props.assistant().timeout(), mapper);
+    }
+
+    /** Any OpenAI-compatible endpoint (6 Dec: also used for the backup provider, e.g. OpenAI when Anthropic has no credit). */
+    public OpenAiCompatibleAnswerer(String baseUrl, String apiKey, String model, Duration timeout, ObjectMapper mapper) {
         var f = new org.springframework.http.client.SimpleClientHttpRequestFactory();
         f.setConnectTimeout(Duration.ofSeconds(3));
-        f.setReadTimeout(props.assistant().timeout());
-        this.client = RestClient.builder().baseUrl(props.assistant().openai().baseUrl()).requestFactory(f)
-                .defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + props.assistant().openai().apiKey()).build();
-        this.model = props.assistant().openai().model();
+        f.setReadTimeout(timeout);
+        this.client = RestClient.builder().baseUrl(baseUrl).requestFactory(f)
+                .defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey).build();
+        this.model = model;
         this.mapper = mapper;
+        this.tokensKey = tokensKeyFor(baseUrl);
         var slow = new org.springframework.http.client.SimpleClientHttpRequestFactory();
         slow.setConnectTimeout(Duration.ofSeconds(3));
         slow.setReadTimeout(Duration.ofSeconds(60));
-        this.draftClient = RestClient.builder().baseUrl(props.assistant().openai().baseUrl()).requestFactory(slow)
-                .defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + props.assistant().openai().apiKey()).build();
+        this.draftClient = RestClient.builder().baseUrl(baseUrl).requestFactory(slow)
+                .defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey).build();
     }
+
+    /**
+     * Name of the "longest answer" field. OpenAI's own API deprecated {@code max_tokens} and its newer (reasoning) models
+     * refuse it, so api.openai.com gets {@code max_completion_tokens}; other OpenAI-compatible providers (Anthropic,
+     * Together, Groq…) keep {@code max_tokens}. Package-private for tests.
+     */
+    static String tokensKeyFor(String baseUrl) {
+        String u = baseUrl == null ? "" : baseUrl.toLowerCase();
+        return u.matches("^https?://api\\.openai\\.com(/.*)?$") ? "max_completion_tokens" : "max_tokens";
+    }
+    private final String tokensKey;
+    String model() { return model; }
 
     private final RestClient draftClient;
 
@@ -119,7 +138,7 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
     public Optional<String> draft(List<Map<String, Object>> messages, int maxTokens) {
         if (messages == null || messages.isEmpty()) return Optional.empty();
         try {
-            Map<String, Object> body = Map.of("model", model, "messages", messages, "max_tokens", Math.max(256, Math.min(maxTokens, 4000)));
+            Map<String, Object> body = Map.of("model", model, "messages", messages, tokensKey, Math.max(256, Math.min(maxTokens, 4000)));
             JsonNode res = draftClient.post().uri("/chat/completions").contentType(MediaType.APPLICATION_JSON).body(body).retrieve().body(JsonNode.class);
             String content = res == null ? null : res.path("choices").path(0).path("message").path("content").asText(null);
             if (content == null || content.isBlank()) { note("empty reply from provider"); return Optional.empty(); }
@@ -136,7 +155,7 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
         if (messages == null || messages.isEmpty()) return Optional.empty();
         try {
             if (toolsUnsupported || tools.isEmpty()) return planMode(messages, tools);
-            Map<String, Object> body = new java.util.LinkedHashMap<>(Map.of("model", model, "messages", messages, "max_tokens", maxTokens));
+            Map<String, Object> body = new java.util.LinkedHashMap<>(Map.of("model", model, "messages", messages, tokensKey, maxTokens));
             body.put("tools", tools.stream().map(t -> Map.of("type", "function", "function",
                     Map.of("name", t.name(), "description", t.description(), "parameters", t.parameters()))).toList());
             body.put("tool_choice", "auto");
@@ -174,7 +193,7 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
             for (ToolSpec t : tools) sb.append("- ").append(t.name()).append(" — ").append(t.description()).append(" — ").append(mapper.writeValueAsString(t.parameters())).append('\n');
             folded.set(0, Map.of("role", "system", "content", sb.toString()));
         }
-        Map<String, Object> body = new java.util.LinkedHashMap<>(Map.of("model", model, "messages", folded, "max_tokens", maxTokens));
+        Map<String, Object> body = new java.util.LinkedHashMap<>(Map.of("model", model, "messages", folded, tokensKey, maxTokens));
         // No response_format: not portable across OpenAI-compatible providers; the prompt demands strict JSON.
         JsonNode res = client.post().uri("/chat/completions").contentType(MediaType.APPLICATION_JSON).body(body).retrieve().body(JsonNode.class);
         String content = res == null ? null : res.path("choices").path(0).path("message").path("content").asText(null);
@@ -239,7 +258,7 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
         if (ctx == null || ctx.question() == null || ctx.question().isBlank()) return Optional.empty();
         try {
             List<Map<String, String>> messages = buildMessages(ctx);
-            Map<String, Object> body = Map.of("model", model, "messages", messages, "max_tokens", maxTokens);
+            Map<String, Object> body = Map.of("model", model, "messages", messages, tokensKey, maxTokens);
             JsonNode res = client.post().uri("/chat/completions").contentType(MediaType.APPLICATION_JSON).body(body)
                     .retrieve().body(JsonNode.class);
             String content = res == null ? null : res.path("choices").path(0).path("message").path("content").asText(null);

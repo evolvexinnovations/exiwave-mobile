@@ -40,6 +40,14 @@ public abstract class AbstractIT {
 
     @Autowired protected MockMvc mvc;
     @Autowired protected ObjectMapper json;
+    @Autowired private org.springframework.jdbc.core.JdbcTemplate abstractItJdbc;
+
+    /**
+     * 6 Dec: the Exi beta (V89/V90: about 1 in 200 people get Exi) is on in a fresh database. Tests that use Exi for
+     * other reasons run with it off; ExiAccessIT switches it on in its own @BeforeEach (which runs after this one).
+     */
+    @org.junit.jupiter.api.BeforeEach
+    void exiBetaOffForOtherTests() { abstractItJdbc.update("update exi_access_settings set beta_enabled = false where id = 1"); }
 
     @DynamicPropertySource
     static void props(DynamicPropertyRegistry r) {

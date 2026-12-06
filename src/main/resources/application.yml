@@ -227,6 +227,13 @@ exiwave:
       base-url: ${EXIWAVE_AI_BASE_URL:}
       api-key: ${EXIWAVE_AI_API_KEY:}
       model: ${EXIWAVE_AI_MODEL:}
+    # Backup provider (6 Dec): used whenever the main one fails — no credit, bad key, quota, outage. Any
+    # OpenAI-compatible endpoint, e.g. OpenAI: EXIWAVE_AI_FALLBACK_BASE_URL=https://api.openai.com/v1,
+    # EXIWAVE_AI_FALLBACK_MODEL=<a current OpenAI chat model>, key in EXIWAVE_AI_FALLBACK_API_KEY. Empty = no backup.
+    fallback:
+      base-url: ${EXIWAVE_AI_FALLBACK_BASE_URL:}
+      api-key: ${EXIWAVE_AI_FALLBACK_API_KEY:}
+      model: ${EXIWAVE_AI_FALLBACK_MODEL:}
     # Long, ChatGPT-style answers need more time than quick commands; raise if your model is slow.
     timeout: ${EXIWAVE_AI_TIMEOUT:PT30S}
     daily-quota-per-user: 500

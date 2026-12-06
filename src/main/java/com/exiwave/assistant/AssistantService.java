@@ -136,14 +136,30 @@ public class AssistantService implements AccountDataEraser {
         rateLimiter.check("exi:" + me.userId(), 60, Duration.ofMinutes(1));
         rateLimiter.check("exi:day:" + me.userId(), props.assistant().dailyQuotaPerUser(), Duration.ofDays(1));
         ZoneId zone = zone(req.timezone());
-        // Daily question allowance (2 Dec): over it, a polite answer with steps for another app — and not recorded.
-        if (questions != null) {
+        // 6 Dec: who may use Exi and their own daily limit (beta places, owner grants) — see ExiAccess.
+        boolean counted = false;
+        if (access != null) {
+            ExiAccess.Decision d = access.decide(me.userId(), true);
+            if (!d.allowed()) {
+                // blocked number, or beta access taken away by an admin → "not available"; not picked in the draw → the beta note
+                boolean notPicked = "beta_not_picked".equals(d.reason());
+                String msg = notPicked ? ExiAccess.notPickedMessage(req.language()) : ExiAccess.blockedMessage(req.language());
+                return Result.of(Status.UNSUPPORTED, notPicked ? "exi.beta_not_picked" : "beta_removed".equals(d.reason()) ? "exi.beta_removed" : "exi.blocked", msg, Map.of("reason", d.reason()));
+            }
+            if (questions != null && d.dailyLimit() != null) {
+                Optional<Result> over = questions.take(me.userId(), req.language(), d.dailyLimit());
+                if (over.isPresent()) return over.get();
+                counted = true;
+            }
+        } else if (questions != null && questions.limited()) {
+            // Daily question allowance (2 Dec): over it, a polite answer with steps for another app — and not recorded.
             Optional<Result> over = questions.take(me.userId(), req.language());
             if (over.isPresent()) return over.get();
+            counted = true;
         }
         Result result = route(me, req, zone);
         // Exi couldn't be reached: that question doesn't count.
-        if (questions != null && UNREACHABLE.equals(result.message())) questions.giveBack(me.userId());
+        if (counted && UNREACHABLE.equals(result.message())) questions.giveBack(me.userId());
         if (result.status() != Status.NEEDS_CAPABILITY) {   // remembered only while Memory is on (ConversationHistoryService checks)
             conversations.record(me.userId(), "user", req.text());
             conversations.record(me.userId(), "assistant", result.message());
@@ -164,8 +180,18 @@ public class AssistantService implements AccountDataEraser {
     /** Today's allowances: pictures and questions. */
     public record Allowances(com.exiwave.assistant.images.ExiImages.Quota images, com.exiwave.assistant.images.ExiQuestions.Allowance questions) {}
     public Allowances allowances(AuthenticatedUser me) {
-        return new Allowances(imageQuota(me), questions == null ? new com.exiwave.assistant.images.ExiQuestions.Allowance(0, 0, 0) : questions.allowance(me.userId()));
+        var none = new com.exiwave.assistant.images.ExiQuestions.Allowance(0, 0, 0);
+        if (questions == null) return new Allowances(imageQuota(me), none);
+        if (access == null) return new Allowances(imageQuota(me), questions.allowance(me.userId()));
+        ExiAccess.Decision d = access.decide(me.userId(), false);
+        if (!d.allowed()) return new Allowances(imageQuota(me), new com.exiwave.assistant.images.ExiQuestions.Allowance(0, 0, 0));
+        return new Allowances(imageQuota(me), d.dailyLimit() == null ? none : questions.allowance(me.userId(), d.dailyLimit()));
     }
+
+    private ExiAccess access;
+    /** 6 Dec: beta places and owner grants (optional bean, setter injection like the allowances). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setAccess(ExiAccess access) { this.access = access; }
 
     public com.exiwave.assistant.images.ExiImages.Quota imageQuota(AuthenticatedUser me) {
         return images == null ? new com.exiwave.assistant.images.ExiImages.Quota(false, 0, 0, 0, "total") : images.quota(me.userId());
@@ -390,5 +416,6 @@ public class AssistantService implements AccountDataEraser {
         confirmations.deleteByUserId(userId);
         if (images != null) images.erase(userId);
         if (questions != null) questions.erase(userId);
+        if (access != null) access.erase(userId);
     }
 }

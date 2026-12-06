@@ -16,6 +16,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ExiImagesIT extends AbstractIT {
     @Autowired JdbcTemplate jdbc;
 
+    // These check the server-wide default allowance (20 a day); AbstractIT keeps the 6 Dec Exi beta off for them.
+
     @Test
     void allowanceIsAtomicPerAccountAndPeriod() {
         JdbcQuotaStore q = new JdbcQuotaStore(jdbc);

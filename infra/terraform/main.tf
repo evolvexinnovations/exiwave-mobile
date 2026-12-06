@@ -16,7 +16,7 @@ resource "aws_ecr_lifecycle_policy" "backend" {
 
 # Values are set out-of-band (console/CLI), never in Terraform state or source.
 resource "aws_secretsmanager_secret" "app" {
-  for_each = toset(["jwt-secret", "hash-pepper", "internal-api-token", "db-password", "redis-auth", "turn-secret", "expo-push-token", "ai-api-key", "livekit-api-key", "livekit-api-secret", "connect-secret-key", "msg91-auth-key", "youtube-api-key", "spotify-client-secret", "giphy-api-key", "razorpay-key-secret", "razorpay-webhook-secret", "image-api-key"])
+  for_each = toset(["jwt-secret", "hash-pepper", "internal-api-token", "db-password", "redis-auth", "turn-secret", "expo-push-token", "ai-api-key", "livekit-api-key", "livekit-api-secret", "connect-secret-key", "msg91-auth-key", "youtube-api-key", "spotify-client-secret", "giphy-api-key", "razorpay-key-secret", "razorpay-webhook-secret", "image-api-key", "ai-fallback-api-key"])
   name     = "${local.name}/${each.key}"
 }
 
@@ -275,6 +275,8 @@ locals {
     { name = "EXIWAVE_AI_PROVIDER", value = var.ai_provider },    # "openai-compatible" turns on @Exi Q&A
     { name = "EXIWAVE_AI_BASE_URL", value = var.ai_base_url },
     { name = "EXIWAVE_AI_MODEL", value = var.ai_model },
+    { name = "EXIWAVE_AI_FALLBACK_BASE_URL", value = var.ai_fallback_base_url }, # backup AI when the main one fails (6 Dec)
+    { name = "EXIWAVE_AI_FALLBACK_MODEL", value = var.ai_fallback_model },
     # Exi pictures (key: image-api-key below). "none" = off.
     { name = "EXIWAVE_IMAGE_PROVIDER", value = var.image_provider },
     { name = "EXIWAVE_IMAGE_BASE_URL", value = var.image_base_url },
@@ -328,6 +330,7 @@ locals {
   var.msg91_secret_enabled ? [{ name = "EXIWAVE_MSG91_AUTH_KEY", valueFrom = aws_secretsmanager_secret.app["msg91-auth-key"].arn }] : [],
   # Exi media lookups (exact YouTube video / Spotify song). Same rule: store the value, then enable.
   var.youtube_secret_enabled ? [{ name = "EXIWAVE_YOUTUBE_API_KEY", valueFrom = aws_secretsmanager_secret.app["youtube-api-key"].arn }] : [],
+  var.ai_fallback_secret_enabled ? [{ name = "EXIWAVE_AI_FALLBACK_API_KEY", valueFrom = aws_secretsmanager_secret.app["ai-fallback-api-key"].arn }] : [],
   var.spotify_secret_enabled ? [{ name = "EXIWAVE_SPOTIFY_CLIENT_SECRET", valueFrom = aws_secretsmanager_secret.app["spotify-client-secret"].arn }] : [],
   # GIF and online-sticker search in chats (the key stays on the server). Same rule: store the value, then enable.
   # Exi pictures: the image provider's key (e.g. OpenAI). Same rule: store the value, then set image_secret_enabled = true.
