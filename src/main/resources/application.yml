@@ -62,7 +62,16 @@ spring:
 server:
   port: ${PORT:8080}
   shutdown: graceful
-  forward-headers-strategy: framework
+  # H-01 fix: "framework" made Spring trust the left-most (client-supplied, spoofable) X-Forwarded-For
+  # entry as the caller's address — every per-IP rate limit was bypassable with a forged header. "native"
+  # instead lets Tomcat's RemoteIpValve (below) resolve the address: it walks the header from the right,
+  # drops entries matching internal-proxies, and the right-most REMAINING entry becomes the remote address.
+  # The app's security group (infra/terraform/main.tf aws_security_group.app) only accepts inbound traffic
+  # on 8080 from the ALB's security group, so the only direct TCP peer is always the ALB's private ENI —
+  # which falls inside Tomcat's default internal-proxies pattern (RFC1918 + loopback), the AWS-standard
+  # setup for an app behind a single trusted load balancer. The ALB always appends the true client IP as
+  # the last hop, so that value — not anything a client sends — becomes getRemoteAddr().
+  forward-headers-strategy: native
   max-http-request-header-size: 16KB
   tomcat:
     max-http-form-post-size: 1MB
@@ -71,6 +80,9 @@ server:
     keep-alive-timeout: 65s
     threads:
       max: ${EXIWAVE_HTTP_THREADS:200}
+    remoteip:
+      remote-ip-header: X-Forwarded-For
+      protocol-header: X-Forwarded-Proto
   error:
     include-message: never
     include-stacktrace: never

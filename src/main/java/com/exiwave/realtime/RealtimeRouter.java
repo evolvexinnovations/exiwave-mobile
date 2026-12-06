@@ -44,14 +44,17 @@ public class RealtimeRouter {
     private final ObjectMapper mapper;
     private final MeterRegistry metrics;
     private final org.springframework.context.ApplicationEventPublisher events;
+    private final WebSocketSessionRegistry wsSessions;
     /** deviceId -> STOMP session id for sockets on this instance. */
     private final Map<UUID, String> localSessions = new ConcurrentHashMap<>();
     private final Map<String, AuthenticatedUser> sessionUsers = new ConcurrentHashMap<>();
     private final AtomicInteger connections = new AtomicInteger();
+    /** Frame.type used to ask an instance to drop a session (H-02), instead of delivering a payload. */
+    static final String REVOKE_FRAME_TYPE = "__session_revoked__";
 
     public RealtimeRouter(SimpMessagingTemplate template, PresenceService presence, StringRedisTemplate redis,
                           RedisMessageListenerContainer container, ObjectMapper mapper, MeterRegistry metrics,
-                          org.springframework.context.ApplicationEventPublisher events) {
+                          org.springframework.context.ApplicationEventPublisher events, WebSocketSessionRegistry wsSessions) {
         this.events = events;
         this.template = template;
         this.presence = presence;
@@ -59,6 +62,7 @@ public class RealtimeRouter {
         this.container = container;
         this.mapper = mapper;
         this.metrics = metrics;
+        this.wsSessions = wsSessions;
         metrics.gauge("exiwave.realtime.connections", connections);
     }
 
@@ -67,7 +71,8 @@ public class RealtimeRouter {
         MessageListener listener = (message, pattern) -> {
             try {
                 Frame f = mapper.readValue(new String(message.getBody(), StandardCharsets.UTF_8), Frame.class);
-                deliverLocal(f);
+                if (REVOKE_FRAME_TYPE.equals(f.type())) revokeLocal(f.deviceId(), f.sessionId(), f.data() == null ? null : String.valueOf(f.data()));
+                else deliverLocal(f);
             } catch (Exception e) {
                 log.warn("bad cross-instance frame", e);
             }
@@ -75,7 +80,9 @@ public class RealtimeRouter {
         container.addMessageListener(listener, new ChannelTopic(channelFor(presence.instanceId())));
     }
 
-    public record Frame(UUID userId, UUID deviceId, String type, Object data, Instant ts) {}
+    public record Frame(UUID userId, UUID deviceId, String type, Object data, Instant ts, UUID sessionId) {
+        public Frame(UUID userId, UUID deviceId, String type, Object data, Instant ts) { this(userId, deviceId, type, data, ts, null); }
+    }
 
     // ------------------------------------------------------------------ outbound
 
@@ -105,6 +112,45 @@ public class RealtimeRouter {
             metrics.counter("exiwave.realtime.frames", "route", "remote_failed").increment();
             log.warn("cross-instance publish failed for device {}: {}", frame.deviceId(), e.getClass().getSimpleName());
         }
+    }
+
+    // ------------------------------------------------------------------ revocation (H-02)
+
+    /**
+     * A session was revoked (logout, "log out this session", refresh-token theft, device revocation,
+     * account suspension/deletion) — close its socket now instead of leaving it to keep receiving frames
+     * until it happens to disconnect on its own. Fires after commit, like {@link #onFrame}, so it never
+     * races the transaction that recorded the revocation.
+     */
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    public void onSessionRevoked(DomainEvents.SessionRevoked e) {
+        if (localSessions.containsKey(e.deviceId())) {
+            revokeLocal(e.deviceId(), e.sessionId(), e.reason());
+            return;
+        }
+        String instance = presence.instanceFor(e.deviceId());
+        if (instance == null || instance.equals(presence.instanceId())) return; // not connected anywhere right now
+        try {
+            redis.convertAndSend(channelFor(instance),
+                    mapper.writeValueAsString(new Frame(e.userId(), e.deviceId(), REVOKE_FRAME_TYPE, e.reason(), Instant.now(), e.sessionId())));
+        } catch (Exception ex) {
+            log.warn("cross-instance revoke publish failed for device {}: {}", e.deviceId(), ex.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * Only closes the connection if it still belongs to the revoked session: a device may have reconnected
+     * with a brand-new (still valid) session between the revocation and this check, and that one must be
+     * left alone.
+     */
+    private void revokeLocal(UUID deviceId, UUID expectedSessionId, String reason) {
+        String stompSessionId = localSessions.get(deviceId);
+        if (stompSessionId == null) return;
+        AuthenticatedUser connected = sessionUsers.get(stompSessionId);
+        if (connected == null || !connected.sessionId().equals(expectedSessionId)) return;
+        wsSessions.close(stompSessionId, reason == null ? "Your session is no longer valid." : reason);
+        // afterConnectionClosed() -> SessionDisconnectEvent -> onDisconnected() below cleans up localSessions
+        // and sessionUsers; closing here is enough even if that race leaves a late frame routed as "stale".
     }
 
     private void deliverLocal(Frame frame) {

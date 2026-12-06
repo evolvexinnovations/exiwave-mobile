@@ -469,7 +469,7 @@ public class AuthService {
             live.stream().sorted(Comparator.comparing(AuthSession::getLastUsedAt)).limit(live.size() - max + 1).forEach(s -> {
                 s.revoke(now, "SESSION_LIMIT");
                 sessions.save(s);
-                revocation.invalidate(s.getId());
+                revocation.invalidate(s);
             });
         }
         String refresh = Hashing.randomToken(32);
@@ -593,7 +593,7 @@ public class AuthService {
         if (!user.isActive() || !device.isActive()) {
             current.revoke(now, user.isActive() ? "DEVICE_REVOKED" : "ACCOUNT_STATE");
             sessions.save(current);
-            revocation.invalidate(current.getId());
+            revocation.invalidate(current);
             throw new ApiException(user.getState() == UserState.SUSPENDED ? ErrorCode.ACCOUNT_SUSPENDED : ErrorCode.SESSION_REVOKED,
                     "Your session is no longer valid. Please sign in again.");
         }
@@ -603,7 +603,7 @@ public class AuthService {
                 Hashing.sha256Hex(newRefresh), now, now.plus(props.security().refreshTokenTtl())));
         current.rotateTo(next.getId(), now);
         sessions.save(current);
-        revocation.invalidate(current.getId());
+        revocation.invalidate(current);
         device.touch(now, null);
         devices.save(device);
         metrics.counter("exiwave.auth.refresh").increment();
@@ -615,7 +615,7 @@ public class AuthService {
         for (AuthSession s : family) {
             s.revoke(now, "REUSE_DETECTED");
             sessions.save(s);
-            revocation.invalidate(s.getId());
+            revocation.invalidate(s);
         }
         metrics.counter("exiwave.auth.refresh_reuse_detected").increment();
         audit.record(presented.getUserId(), presented.getDeviceId(), "AUTH_REFRESH_REUSE", "session", presented.getId().toString(), "DENIED", null);
@@ -629,14 +629,14 @@ public class AuthService {
             sessions.findByRefreshTokenHash(Hashing.sha256Hex(refreshToken)).ifPresent(s -> {
                 s.revoke(now, "LOGOUT");
                 sessions.save(s);
-                revocation.invalidate(s.getId());
+                revocation.invalidate(s);
                 audit.success(s.getUserId(), s.getDeviceId(), "AUTH_LOGOUT", "session", s.getId().toString());
             });
         } else if (maybeUser != null) {
             sessions.findById(maybeUser.sessionId()).ifPresent(s -> {
                 s.revoke(now, "LOGOUT");
                 sessions.save(s);
-                revocation.invalidate(s.getId());
+                revocation.invalidate(s);
             });
         }
     }
@@ -659,7 +659,7 @@ public class AuthService {
         AuthSession s = sessions.findByIdAndUserId(sessionId, me.userId()).orElseThrow(() -> ApiException.notFound("Session"));
         s.revoke(clock.instant(), "USER_REVOKED");
         sessions.save(s);
-        revocation.invalidate(s.getId());
+        revocation.invalidate(s);
         audit.success(me.userId(), me.deviceId(), "SESSION_REVOKED", "session", sessionId.toString());
     }
 
@@ -671,7 +671,7 @@ public class AuthService {
             if (exceptSessionId != null && s.getId().equals(exceptSessionId)) continue;
             s.revoke(now, reason);
             sessions.save(s);
-            revocation.invalidate(s.getId());
+            revocation.invalidate(s);
         }
     }
 
@@ -681,7 +681,7 @@ public class AuthService {
         for (AuthSession s : sessions.findByDeviceIdAndRevokedAtIsNull(deviceId)) {
             s.revoke(now, reason);
             sessions.save(s);
-            revocation.invalidate(s.getId());
+            revocation.invalidate(s);
         }
     }
 }

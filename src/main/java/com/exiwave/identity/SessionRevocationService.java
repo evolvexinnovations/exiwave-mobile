@@ -1,9 +1,11 @@
 package com.exiwave.identity;
 
+import com.exiwave.common.events.DomainEvents;
 import com.exiwave.common.security.TokenRevocationCheck;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
@@ -28,15 +30,17 @@ public class SessionRevocationService implements TokenRevocationCheck {
     private final StringRedisTemplate redis;
     private final Clock clock;
     private final MeterRegistry metrics;
+    private final ApplicationEventPublisher events;
 
     public SessionRevocationService(AuthSessionRepository sessions, DeviceRepository devices, UserRepository users,
-                                    StringRedisTemplate redis, Clock clock, MeterRegistry metrics) {
+                                    StringRedisTemplate redis, Clock clock, MeterRegistry metrics, ApplicationEventPublisher events) {
         this.sessions = sessions;
         this.devices = devices;
         this.users = users;
         this.redis = redis;
         this.clock = clock;
         this.metrics = metrics;
+        this.events = events;
     }
 
     @Override
@@ -69,17 +73,22 @@ public class SessionRevocationService implements TokenRevocationCheck {
         return active;
     }
 
-    /** Called after any revocation so the change is visible immediately on every instance. */
-    public void invalidate(UUID sessionId) {
+    /**
+     * Called after any revocation so the change is visible immediately on every instance, for both the
+     * REST revocation cache (checked on every request) and — H-02 — any open WebSocket for this session,
+     * which the realtime layer closes on receiving {@link DomainEvents.SessionRevoked}.
+     */
+    public void invalidate(AuthSession session) {
         try {
-            redis.delete(key(sessionId));
+            redis.delete(key(session.getId()));
         } catch (RuntimeException e) {
-            log.warn("could not invalidate session cache {}; revocation visible within {}s", sessionId, CACHE_TTL.toSeconds());
+            log.warn("could not invalidate session cache {}; revocation visible within {}s", session.getId(), CACHE_TTL.toSeconds());
         }
+        events.publishEvent(new DomainEvents.SessionRevoked(session.getUserId(), session.getDeviceId(), session.getId(), session.getRevokeReason()));
     }
 
     public void invalidateAll(Iterable<AuthSession> list) {
-        for (AuthSession s : list) invalidate(s.getId());
+        for (AuthSession s : list) invalidate(s);
     }
 
     private static String key(UUID sessionId) {

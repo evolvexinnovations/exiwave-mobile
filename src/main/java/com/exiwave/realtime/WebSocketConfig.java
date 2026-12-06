@@ -6,10 +6,15 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.messaging.simp.config.ChannelRegistration;
 import org.springframework.messaging.simp.config.MessageBrokerRegistry;
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.WebSocketHandler;
+import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.config.annotation.EnableWebSocketMessageBroker;
 import org.springframework.web.socket.config.annotation.StompEndpointRegistry;
 import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerConfigurer;
 import org.springframework.web.socket.config.annotation.WebSocketTransportRegistration;
+import org.springframework.web.socket.handler.WebSocketHandlerDecorator;
+import org.springframework.web.socket.handler.WebSocketHandlerDecoratorFactory;
 
 /**
  * STOMP over a native WebSocket at {@code /ws} (no SockJS), the same transport the ExiWave mobile
@@ -25,12 +30,15 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
     private final ExiWaveProperties props;
     private final StompAuthInterceptor auth;
     private final ThreadPoolTaskScheduler scheduler;
+    private final WebSocketSessionRegistry sessionRegistry;
 
     public WebSocketConfig(ExiWaveProperties props, StompAuthInterceptor auth,
-                           @Qualifier("taskScheduler") ThreadPoolTaskScheduler scheduler) {
+                           @Qualifier("taskScheduler") ThreadPoolTaskScheduler scheduler,
+                           WebSocketSessionRegistry sessionRegistry) {
         this.props = props;
         this.auth = auth;
         this.scheduler = scheduler;
+        this.sessionRegistry = sessionRegistry;
     }
 
     @Override
@@ -79,6 +87,23 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
         registration.setMessageSizeLimit(128 * 1024)      // one envelope plus headers
                 .setSendBufferSizeLimit(2 * 1024 * 1024)   // backpressure: slow consumers are disconnected
                 .setSendTimeLimit(10_000)
-                .setTimeToFirstMessage(15_000);             // must CONNECT within 15s of the upgrade
+                .setTimeToFirstMessage(15_000)              // must CONNECT within 15s of the upgrade
+                // H-02: Spring's STOMP broker can send frames to a session but has no built-in way to force-
+                // close one from server code. This decorator keeps the raw WebSocketSession reachable by its
+                // id (the same id SimpMessageHeaderAccessor uses) so RealtimeRouter can actually drop the
+                // transport when a session is revoked, not just stop routing new frames to it.
+                .addDecoratorFactory((WebSocketHandlerDecoratorFactory) handler -> new WebSocketHandlerDecorator(handler) {
+                    @Override
+                    public void afterConnectionEstablished(WebSocketSession session) throws Exception {
+                        sessionRegistry.register(session);
+                        super.afterConnectionEstablished(session);
+                    }
+
+                    @Override
+                    public void afterConnectionClosed(WebSocketSession session, CloseStatus closeStatus) throws Exception {
+                        sessionRegistry.unregister(session.getId());
+                        super.afterConnectionClosed(session, closeStatus);
+                    }
+                });
     }
 }

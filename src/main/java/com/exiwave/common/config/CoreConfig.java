@@ -66,16 +66,20 @@ public class CoreConfig {
             boolean testNumbersSet = testNumbers != null && !testNumbers.isEmpty();
             // A dev OTP code is dangerous on prod only if it works for ANY number. It is allowed
             // when locked to an explicit test-number allowlist (pre-launch, while real SMS/DLT is
-            // pending). An open dev code (no allowlist) is still refused.
+            // pending). An open dev code (no allowlist, or an explicit "*" wildcard that means the
+            // same thing) is refused outright — M-06: this used to let "*" through with only a log
+            // warning, which is exactly the every-number case the empty-list branch above refuses.
             if (devCodeSet && !testNumbersSet) {
                 throw new IllegalStateException(
                         "EXIWAVE_OTP_DEV_CODE must not be set on the prod profile unless EXIWAVE_OTP_TEST_NUMBERS "
                                 + "restricts it to an allowlist");
             }
             if (devCodeSet && testNumbers.contains("*")) {
-                log.warn("!!! OTP dev code is enabled on prod for EVERY phone number (EXIWAVE_OTP_TEST_NUMBERS=*). "
-                        + "This is only acceptable before public launch. Set a real SMS provider and remove it before launch.");
-            } else if (devCodeSet) {
+                throw new IllegalStateException(
+                        "EXIWAVE_OTP_TEST_NUMBERS must not be \"*\" on the prod profile — that opens EXIWAVE_OTP_DEV_CODE "
+                                + "to every phone number, the same as leaving it unset. List the specific test numbers instead.");
+            }
+            if (devCodeSet) {
                 log.warn("OTP dev code is enabled on prod for {} allowlisted test number(s); remove "
                         + "EXIWAVE_OTP_DEV_CODE and EXIWAVE_OTP_TEST_NUMBERS before public launch", testNumbers.size());
             }

@@ -31,6 +31,14 @@ public final class DomainEvents {
     /** A device's last realtime socket closed on this instance (the app was backgrounded, closed or lost network). */
     public record DeviceDisconnected(UUID userId, UUID deviceId) {}
 
+    /**
+     * H-02 fix: an access session was revoked (logout, "log out this session", refresh-token reuse/theft,
+     * device revocation, account suspension/deletion) — its open WebSocket, if any, must be closed now.
+     * REST already re-checks {@code TokenRevocationCheck} on every request, but the STOMP connection was
+     * authenticated once at CONNECT and otherwise kept delivering to it indefinitely.
+     */
+    public record SessionRevoked(UUID userId, UUID deviceId, UUID sessionId, String reason) {}
+
     /** A push notification should be considered for the user (subject to policy + device tokens). */
     public record PushRequested(UUID userId, UUID onlyDeviceId, String type, String dedupeKey, java.util.Map<String, String> data,
                                 boolean highPriority, boolean bypassQuietHours) {}

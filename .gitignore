@@ -10,6 +10,11 @@ target/
 infra/terraform/.terraform/
 infra/terraform/*.tfstate*
 infra/terraform/*.tfvars
+# M-09: terraform plan -out files are zip archives of the full state (account id, ARNs, resource ids).
+infra/terraform/*.plan
+infra/terraform/*.tfplan
+# M-06: one-off backups of tfvars made before a change; may carry old config (e.g. a dev-only OTP code).
+infra/terraform/*.tfvars.bak*
 dump.rdb
 
 .env.rds

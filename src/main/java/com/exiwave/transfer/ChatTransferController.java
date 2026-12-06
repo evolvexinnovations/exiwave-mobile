@@ -65,8 +65,13 @@ public class ChatTransferController {
         return ApiResponse.ok(null);
     }
 
+    /**
+     * H-01 fix: this used to read the raw X-Forwarded-For header itself and take its left-most (client-
+     * supplied, spoofable) entry — bypassing even a correct remote-address setup at the container level,
+     * since a client could rotate that header on every guess of the 6-digit transfer code. getRemoteAddr()
+     * is resolved by Tomcat's RemoteIpValve (see application.yml) and cannot be forged by the caller.
+     */
     private static String ipHash(HttpServletRequest http) {
-        String xff = http.getHeader("X-Forwarded-For");
-        return Hashing.sha256Hex(xff != null ? xff.split(",")[0].trim() : http.getRemoteAddr());
+        return Hashing.sha256Hex(http.getRemoteAddr());
     }
 }

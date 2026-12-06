@@ -1,0 +1,8 @@
+# v2 git bundle
+065be47b7615d52655f61140b11ef121152bde84 refs/heads/claude-release
+3fe2b6650d01e83d66dc059c504c30243c24cf7c refs/heads/main
+3fe2b6650d01e83d66dc059c504c30243c24cf7c refs/heads/prod/www-and-connect
+3fe2b6650d01e83d66dc059c504c30243c24cf7c refs/remotes/origin/main
+3fe2b6650d01e83d66dc059c504c30243c24cf7c refs/remotes/origin/prod/www-and-connect
+3fe2b6650d01e83d66dc059c504c30243c24cf7c HEAD
+
