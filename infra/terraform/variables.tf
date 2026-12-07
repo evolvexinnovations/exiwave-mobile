@@ -154,19 +154,19 @@ variable "turn_credential" {
 }
 
 variable "ai_provider" {
-  description = "@Exi answer provider: \"openai-compatible\" or \"none\". The API key lives in Secrets Manager (<name>/sarvam-api-key as of 7 Dec - Sarvam AI is the primary provider for now)."
+  description = "@Exi answer provider: \"openai-compatible\" or \"none\". The API key lives in Secrets Manager (<name>/ai-fallback-api-key, 7 Dec: gpt-6-luna is primary)."
   type        = string
   default     = "openai-compatible"
 }
 variable "ai_base_url" {
-  description = "OpenAI-compatible base URL (Sarvam: https://api.sarvam.ai/v1; OpenAI: https://api.openai.com/v1; Groq: https://api.groq.com/openai/v1; etc.)."
+  description = "OpenAI-compatible base URL (OpenAI: https://api.openai.com/v1; Groq: https://api.groq.com/openai/v1; Sarvam: https://api.sarvam.ai/v1; etc.)."
   type        = string
-  default     = "https://api.sarvam.ai/v1"
+  default     = "https://api.openai.com/v1"
 }
 variable "ai_model" {
-  description = "Model name for @Exi answers. Sarvam: sarvam-105b-conversations (chat/voice-agent, 32K ctx) or sarvam-105b (harder reasoning, 128K ctx)."
+  description = "Model name for @Exi answers (a current OpenAI chat model when provider is OpenAI)."
   type        = string
-  default     = "sarvam-105b-conversations"
+  default     = "gpt-4o-mini"
 }
 
 variable "livekit_url" {
