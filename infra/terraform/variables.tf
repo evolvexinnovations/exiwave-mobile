@@ -154,19 +154,19 @@ variable "turn_credential" {
 }
 
 variable "ai_provider" {
-  description = "@Exi answer provider: \"openai-compatible\" or \"none\". The API key lives in Secrets Manager (<name>/ai-api-key)."
+  description = "@Exi answer provider: \"openai-compatible\" or \"none\". The API key lives in Secrets Manager (<name>/sarvam-api-key as of 7 Dec - Sarvam AI is the primary provider for now)."
   type        = string
   default     = "openai-compatible"
 }
 variable "ai_base_url" {
-  description = "OpenAI-compatible base URL (OpenAI: https://api.openai.com/v1; Groq: https://api.groq.com/openai/v1; etc.)."
+  description = "OpenAI-compatible base URL (Sarvam: https://api.sarvam.ai/v1; OpenAI: https://api.openai.com/v1; Groq: https://api.groq.com/openai/v1; etc.)."
   type        = string
-  default     = "https://api.openai.com/v1"
+  default     = "https://api.sarvam.ai/v1"
 }
 variable "ai_model" {
-  description = "Model name for @Exi answers."
+  description = "Model name for @Exi answers. Sarvam: sarvam-105b-conversations (chat/voice-agent, 32K ctx) or sarvam-105b (harder reasoning, 128K ctx)."
   type        = string
-  default     = "gpt-4o-mini"
+  default     = "sarvam-105b-conversations"
 }
 
 variable "livekit_url" {
@@ -305,17 +305,17 @@ variable "image_secret_enabled" {
 
 # 6 Dec: backup AI provider for Exi, used whenever the main one fails (no credit, bad key, quota, outage).
 variable "ai_fallback_base_url" {
-  description = "Backup OpenAI-compatible endpoint, e.g. https://api.sarvam.ai/v1 (Sarvam) or https://api.openai.com/v1. Empty = no backup."
+  description = "Backup OpenAI-compatible endpoint, e.g. https://api.openai.com/v1. Empty = no backup."
   type        = string
   default     = ""
 }
 variable "ai_fallback_model" {
-  description = "Backup model name, e.g. sarvam-105b-conversations (Sarvam) or a current OpenAI chat model."
+  description = "Backup model name (a current OpenAI chat model when the backup is OpenAI)."
   type        = string
   default     = ""
 }
 variable "ai_fallback_secret_enabled" {
-  description = "Set true once the exiwave-<env>/sarvam-api-key secret has a value in Secrets Manager (an empty secret blocks task start)."
+  description = "Set true once the exiwave-<env>/ai-fallback-api-key secret has a value in Secrets Manager (an empty secret blocks task start)."
   type        = bool
   default     = false
 }

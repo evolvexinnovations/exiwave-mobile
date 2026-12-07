@@ -316,7 +316,7 @@ locals {
     { name = "EXIWAVE_HASH_PEPPER", valueFrom = aws_secretsmanager_secret.app["hash-pepper"].arn },
     { name = "EXIWAVE_INTERNAL_API_TOKEN", valueFrom = aws_secretsmanager_secret.app["internal-api-token"].arn },
     { name = "EXIWAVE_DB_PASSWORD", valueFrom = "${aws_db_instance.pg.master_user_secret[0].secret_arn}:password::" },
-    { name = "EXIWAVE_AI_API_KEY", valueFrom = aws_secretsmanager_secret.app["ai-api-key"].arn },  # set the value in Secrets Manager
+    { name = "EXIWAVE_AI_API_KEY", valueFrom = aws_secretsmanager_secret.app["sarvam-api-key"].arn },  # Sarvam AI (7 Dec): primary @Exi provider for now
     { name = "EXIWAVE_LIVEKIT_API_KEY", valueFrom = aws_secretsmanager_secret.app["livekit-api-key"].arn },
     { name = "EXIWAVE_LIVEKIT_API_SECRET", valueFrom = aws_secretsmanager_secret.app["livekit-api-secret"].arn },
     { name = "EXPO_PUSH_ACCESS_TOKEN", valueFrom = aws_secretsmanager_secret.app["expo-push-token"].arn },
@@ -330,9 +330,9 @@ locals {
   var.msg91_secret_enabled ? [{ name = "EXIWAVE_MSG91_AUTH_KEY", valueFrom = aws_secretsmanager_secret.app["msg91-auth-key"].arn }] : [],
   # Exi media lookups (exact YouTube video / Spotify song). Same rule: store the value, then enable.
   var.youtube_secret_enabled ? [{ name = "EXIWAVE_YOUTUBE_API_KEY", valueFrom = aws_secretsmanager_secret.app["youtube-api-key"].arn }] : [],
-  # Sarvam AI as Exi's backup chat provider (7 Dec): real key already stored in <name>/sarvam-api-key.
-  # Point ai_fallback_base_url/model at Sarvam (see variables.tf) and set ai_fallback_secret_enabled = true.
-  var.ai_fallback_secret_enabled ? [{ name = "EXIWAVE_AI_FALLBACK_API_KEY", valueFrom = aws_secretsmanager_secret.app["sarvam-api-key"].arn }] : [],
+  # Backup AI provider, used only if the primary (Sarvam, above) fails. Store a value in
+  # <name>/ai-fallback-api-key and set ai_fallback_secret_enabled = true to turn it on.
+  var.ai_fallback_secret_enabled ? [{ name = "EXIWAVE_AI_FALLBACK_API_KEY", valueFrom = aws_secretsmanager_secret.app["ai-fallback-api-key"].arn }] : [],
   var.spotify_secret_enabled ? [{ name = "EXIWAVE_SPOTIFY_CLIENT_SECRET", valueFrom = aws_secretsmanager_secret.app["spotify-client-secret"].arn }] : [],
   # GIF and online-sticker search in chats (the key stays on the server). Same rule: store the value, then enable.
   # Exi pictures: the image provider's key (e.g. OpenAI). Same rule: store the value, then set image_secret_enabled = true.
