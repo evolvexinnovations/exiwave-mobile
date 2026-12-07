@@ -218,6 +218,12 @@ variable "youtube_secret_enabled" {
   description = "Set true after storing a YouTube Data API v3 key in <name>/youtube-api-key. Lets Exi open the exact video."
 }
 
+variable "sarvam_secret_enabled" {
+  type        = bool
+  default     = false
+  description = "Set true after storing a Sarvam AI API key in <name>/sarvam-api-key. Powers whichever Sarvam capability (STT/TTS/translation/chat) is wired in."
+}
+
 variable "spotify_client_id" {
   type        = string
   default     = ""
