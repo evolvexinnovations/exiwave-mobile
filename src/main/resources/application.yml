@@ -275,6 +275,8 @@ exiwave:
     youtube-api-key: ${EXIWAVE_YOUTUBE_API_KEY:}             # Google Cloud API key with YouTube Data API v3 enabled
     spotify-client-id: ${EXIWAVE_SPOTIFY_CLIENT_ID:}          # Spotify developer app (client credentials)
     spotify-client-secret: ${EXIWAVE_SPOTIFY_CLIENT_SECRET:}
+    # Exi web search (Tavily or compatible), 7 Dec: weather/news/"latest" questions get real live data.
+    web-search-api-key: ${EXIWAVE_WEB_SEARCH_API_KEY:}
   # GIF & sticker search (proxied so the key never ships in the apps). Without a key the pickers say "not available".
   gifs:
     giphy-api-key: ${EXIWAVE_GIPHY_API_KEY:}

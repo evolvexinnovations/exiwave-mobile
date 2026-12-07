@@ -303,6 +303,12 @@ variable "image_secret_enabled" {
   default     = false
 }
 
+variable "web_search_secret_enabled" {
+  description = "Set true after storing a Tavily (or compatible) web-search API key in <name>/web-search-api-key. Lets Exi answer weather/news/\"latest\" questions with real live data instead of guessing."
+  type        = bool
+  default     = false
+}
+
 # 6 Dec: backup AI provider for Exi, used whenever the main one fails (no credit, bad key, quota, outage).
 variable "ai_fallback_base_url" {
   description = "Backup OpenAI-compatible endpoint, e.g. https://api.openai.com/v1. Empty = no backup."

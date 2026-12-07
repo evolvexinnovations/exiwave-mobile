@@ -16,7 +16,7 @@ resource "aws_ecr_lifecycle_policy" "backend" {
 
 # Values are set out-of-band (console/CLI), never in Terraform state or source.
 resource "aws_secretsmanager_secret" "app" {
-  for_each = toset(["jwt-secret", "hash-pepper", "internal-api-token", "db-password", "redis-auth", "turn-secret", "expo-push-token", "ai-api-key", "livekit-api-key", "livekit-api-secret", "connect-secret-key", "msg91-auth-key", "youtube-api-key", "spotify-client-secret", "giphy-api-key", "razorpay-key-secret", "razorpay-webhook-secret", "image-api-key", "ai-fallback-api-key", "sarvam-api-key"])
+  for_each = toset(["jwt-secret", "hash-pepper", "internal-api-token", "db-password", "redis-auth", "turn-secret", "expo-push-token", "ai-api-key", "livekit-api-key", "livekit-api-secret", "connect-secret-key", "msg91-auth-key", "youtube-api-key", "spotify-client-secret", "giphy-api-key", "razorpay-key-secret", "razorpay-webhook-secret", "image-api-key", "ai-fallback-api-key", "sarvam-api-key", "web-search-api-key"])
   name     = "${local.name}/${each.key}"
 }
 
@@ -338,6 +338,9 @@ locals {
   # Exi pictures: the image provider's key (e.g. OpenAI). Same rule: store the value, then set image_secret_enabled = true.
   var.image_secret_enabled ? [{ name = "EXIWAVE_IMAGE_API_KEY", valueFrom = aws_secretsmanager_secret.app["image-api-key"].arn }] : [],
   var.giphy_secret_enabled ? [{ name = "EXIWAVE_GIPHY_API_KEY", valueFrom = aws_secretsmanager_secret.app["giphy-api-key"].arn }] : [],
+  # Exi web search (Tavily, 7 Dec): "weather/news/latest" questions get real live data instead of a guess.
+  # Store the value in <name>/web-search-api-key, then set web_search_secret_enabled = true.
+  var.web_search_secret_enabled ? [{ name = "EXIWAVE_WEB_SEARCH_API_KEY", valueFrom = aws_secretsmanager_secret.app["web-search-api-key"].arn }] : [],
   # Razorpay key secret + webhook secret for business plan payments. Same rule: store both values, then enable.
   var.razorpay_secret_enabled ? [
     { name = "EXIWAVE_RAZORPAY_KEY_SECRET", valueFrom = aws_secretsmanager_secret.app["razorpay-key-secret"].arn },

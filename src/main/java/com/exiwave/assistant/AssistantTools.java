@@ -101,6 +101,8 @@ public class AssistantTools {
                     "list", str("List name if the user named one.")), "items")),
             new ToolSpec("generate_image", "Create ONE picture from a text description (drawings, photos, logos, wallpapers, cartoons). Each account has a small allowance; the result says how many are left. Never for sexual, violent, hateful or real-person images.",
                     obj(props("prompt", str("Detailed English description of the picture: subject, setting, style, colours, mood.")), "prompt")),
+            new ToolSpec("get_weather", "Current weather and a 3-day forecast for a place. Use whenever the user asks about weather, temperature, rain or forecast.", obj(props("place", str("City/place name, e.g. 'Hyderabad' or 'Hyderabad, India'.")), "place")),
+            new ToolSpec("web_search", "Search the live web. Use for anything current or outside your knowledge - news, scores, prices, facts about recent events, or anything you are not confident about. Cite what you find; never guess when this is available.", obj(props("query", str("Search query.")), "query")),
             new ToolSpec("ask_clarification", "Ask the user ONE short question when something essential is ambiguous (AM/PM, which contact, which date).", obj(props("question", str("The question."), "options", Map.of("type", "array", "items", Map.of("type", "string"), "description", "Optional quick-reply choices.")), "question")),
             new ToolSpec("final_answer", "Reply to the user. Use after tools have run, or directly for questions and chat.", obj(props("message", str("What to say.")), "message"))
     );
@@ -153,6 +155,10 @@ public class AssistantTools {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setImages(com.exiwave.assistant.images.ExiImages images) { this.images = images; }
 
+    private WebLookup web;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setWeb(WebLookup web) { this.web = web; }
+
     // ------------------------------------------------------------------ execution
 
     public Step execute(Ctx ctx, ToolCall call) {
@@ -163,6 +169,18 @@ public class AssistantTools {
                 case "generate_image" -> new Finish(images == null
                         ? Result.of(Status.UNSUPPORTED, "image.generate", "Sorry, I can't create images here yet.", Map.of())
                         : images.generate(ctx.me().userId(), text(a, "prompt", ""), ctx.req().language()));
+                case "get_weather" -> {
+                    if (web == null) yield failed(tool, "Weather isn't available here yet.");
+                    var r = web.weather(text(a, "place", ""));
+                    boolean ok = Boolean.TRUE.equals(r.get("ok"));
+                    yield ok ? ok(tool, "Weather for " + r.get("place"), r, r) : failed(tool, String.valueOf(r.getOrDefault("error", "Weather lookup failed.")));
+                }
+                case "web_search" -> {
+                    if (web == null) yield failed(tool, "Web search isn't available here yet.");
+                    var r = web.search(text(a, "query", ""));
+                    boolean ok = Boolean.TRUE.equals(r.get("ok"));
+                    yield ok ? ok(tool, "Search results for " + r.get("query"), r, r) : failed(tool, String.valueOf(r.getOrDefault("error", "Search failed.")));
+                }
                 case "final_answer" -> new Finish(Result.of(Status.DONE, "exi.tools", text(a, "message", "Done."), Map.of()));
                 case "ask_clarification" -> new Finish(Result.of(Status.NEEDS_CLARIFICATION, "exi.tools", text(a, "question", "Could you tell me a bit more?"),
                         a.path("options").isArray() && a.path("options").size() > 0 ? Map.of("options", list(a.path("options"))) : Map.of()));
