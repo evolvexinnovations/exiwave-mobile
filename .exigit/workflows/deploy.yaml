@@ -1,0 +1,78 @@
+# Converted from .github/workflows/deploy.yml by the ExiGit Migration Centre.
+# The source file is unchanged. Review this workflow before relying on it;
+# the migration report lists everything that was changed or left out.
+name: Deploy backend
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+env:
+  AWS_REGION: "ap-south-1"
+  ECR_REPOSITORY: "exiwave/backend"
+  ECS_CLUSTER: "exiwave-prod"
+  ECS_SERVICE: "exiwave-prod-backend"
+  ECS_TASK_FAMILY: "exiwave-prod-backend"
+  CONTAINER_NAME: "backend"
+  HEALTH_URL: "https://api.exiwave.org/actuator/health/readiness"
+concurrency:
+  group: deploy-backend
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: [exigit-job-host]
+    timeout-minutes: 30
+    steps:
+      - name: Check out the code
+        uses: exigit/checkout@v1
+      - name: 'Not converted: aws-actions/configure-aws-credentials@v4'
+        shell: sh
+        run: |-
+          echo 'This step was not converted from GitHub Actions: aws-actions/configure-aws-credentials@v4 is used here in a way ExiGit has no equivalent for (a role assumed through GitHubs OIDC, or inputs that are not an access key held in secrets).'
+          echo 'See the migration report for this repository, then replace this step.'
+          exit 1
+      - name: 'Not converted: aws-actions/amazon-ecr-login@v2'
+        shell: sh
+        run: |-
+          echo 'This step was not converted from GitHub Actions: aws-actions/amazon-ecr-login@v2 is a GitHub Marketplace action, and ExiGit runs no third-party actions.'
+          echo 'See the migration report for this repository, then replace this step.'
+          exit 1
+      - name: Build and push image (reuse if tag exists)
+        shell: sh
+        run: |-
+          GITHUB_OUTPUT="$EXIGIT_WORKSPACE/.git/exigit-outputs/build"
+          mkdir -p "${GITHUB_OUTPUT%/*}" && : > "$GITHUB_OUTPUT" && export GITHUB_OUTPUT
+          IMAGE="$REGISTRY/$ECR_REPOSITORY:${GITHUB_SHA::7}"
+          if docker manifest inspect "$IMAGE" >/dev/null 2>&1; then
+            echo "Image $IMAGE already exists in ECR; reusing it."
+          else
+            docker build -t "$IMAGE" .
+            docker push "$IMAGE"
+          fi
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+      - name: Fetch current task definition
+        shell: sh
+        run: |-
+          aws ecs describe-task-definition --task-definition "$ECS_TASK_FAMILY" \
+            --query taskDefinition --output json \
+            | jq "del(.taskDefinitionArn,.revision,.status,.requiresAttributes,.compatibilities,.registeredAt,.registeredBy,.enableFaultInjection)" \
+            > taskdef.json
+      - name: 'Not converted: Render new image into task definition'
+        shell: sh
+        run: |-
+          echo 'This step was not converted from GitHub Actions: aws-actions/amazon-ecs-render-task-definition@v1 is a GitHub Marketplace action, and ExiGit runs no third-party actions.'
+          echo 'See the migration report for this repository, then replace this step.'
+          exit 1
+      - name: 'Not converted: Deploy to ECS'
+        shell: sh
+        run: |-
+          echo 'This step was not converted from GitHub Actions: aws-actions/amazon-ecs-deploy-task-definition@v2 is a GitHub Marketplace action, and ExiGit runs no third-party actions.'
+          echo 'See the migration report for this repository, then replace this step.'
+          exit 1
+      - name: Verify health
+        shell: sh
+        run: |-
+          for i in $(seq 1 20); do
+            if curl -fsS "$HEALTH_URL" >/dev/null; then echo healthy; exit 0; fi
+            sleep 15
+          done
+          echo "health check did not pass"; exit 1

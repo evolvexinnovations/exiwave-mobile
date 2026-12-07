@@ -1,0 +1,25 @@
+# Converted from .github/workflows/ci.yml by the ExiGit Migration Centre.
+# The source file is unchanged. Review this workflow before relying on it;
+# the migration report lists everything that was changed or left out.
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  terraform-validate:
+    name: Terraform validate
+    runs-on: [exigit-job-host]
+    timeout-minutes: 10
+    steps:
+      - name: Check out the code
+        uses: exigit/checkout@v1
+      - name: Check Terraform (workflow asked for 1.9.8)
+        shell: sh
+        run: terraform version || { echo "Terraform is not available in this job image."; exit 1; }
+      - name: step 3
+        shell: sh
+        run: terraform -chdir=infra/terraform init -backend=false
+      - name: step 4
+        shell: sh
+        run: terraform -chdir=infra/terraform validate
