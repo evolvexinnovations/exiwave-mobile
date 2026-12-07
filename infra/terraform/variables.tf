@@ -218,12 +218,6 @@ variable "youtube_secret_enabled" {
   description = "Set true after storing a YouTube Data API v3 key in <name>/youtube-api-key. Lets Exi open the exact video."
 }
 
-variable "sarvam_secret_enabled" {
-  type        = bool
-  default     = false
-  description = "Set true after storing a Sarvam AI API key in <name>/sarvam-api-key. Powers whichever Sarvam capability (STT/TTS/translation/chat) is wired in."
-}
-
 variable "spotify_client_id" {
   type        = string
   default     = ""
@@ -311,17 +305,17 @@ variable "image_secret_enabled" {
 
 # 6 Dec: backup AI provider for Exi, used whenever the main one fails (no credit, bad key, quota, outage).
 variable "ai_fallback_base_url" {
-  description = "Backup OpenAI-compatible endpoint, e.g. https://api.openai.com/v1. Empty = no backup."
+  description = "Backup OpenAI-compatible endpoint, e.g. https://api.sarvam.ai/v1 (Sarvam) or https://api.openai.com/v1. Empty = no backup."
   type        = string
   default     = ""
 }
 variable "ai_fallback_model" {
-  description = "Backup model name (a current OpenAI chat model when the backup is OpenAI)."
+  description = "Backup model name, e.g. sarvam-105b-conversations (Sarvam) or a current OpenAI chat model."
   type        = string
   default     = ""
 }
 variable "ai_fallback_secret_enabled" {
-  description = "Set true once the exiwave-<env>/ai-fallback-api-key secret has a value in Secrets Manager (an empty secret blocks task start)."
+  description = "Set true once the exiwave-<env>/sarvam-api-key secret has a value in Secrets Manager (an empty secret blocks task start)."
   type        = bool
   default     = false
 }
