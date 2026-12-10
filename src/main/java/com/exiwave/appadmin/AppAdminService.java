@@ -500,14 +500,51 @@ public class AppAdminService {
         jdbc.update("insert into status_post (id, author_id, content_type, ciphertext, audience, created_at, expires_at) values (?, ?, ?, ?, ?, ?, ?)",
                 statusId, OfficialAccount.USER_ID, hasMedia ? kind : "text", payloadJson.getBytes(StandardCharsets.UTF_8),
                 OfficialAccount.STATUS_AUDIENCE_EVERYONE, nowTs, ts(now.plus(Duration.ofHours(24))));
-        audit.record(me.userId(), me.deviceId(), "APP_ADMIN_ANNOUNCEMENT_POSTED", "official-account", postId.toString(), "SUCCESS",
+        UUID announcementId = UUID.randomUUID();
+        jdbc.update("insert into official_announcement (id, text, media_url, media_type, channel_post_id, status_id, posted_by, posted_at) " +
+                        "values (?, ?, ?, ?, ?, ?, ?, ?)",
+                announcementId, body, mediaUrl, kind, postId, statusId, me.userId(), nowTs);
+        audit.record(me.userId(), me.deviceId(), "APP_ADMIN_ANNOUNCEMENT_POSTED", "official-account", announcementId.toString(), "SUCCESS",
                 why + (hasMedia ? " | media=" + kind : ""));
         // 10 Dec: closes the "chat as well" part of the original 8 Dec request (see comment above) - delivers this
         // same text (+ media, if attached) as a real direct chat message to every active user, via
         // AnnouncementChatFanOut, after this transaction commits (large fan-out; must not hold up this HTTP
         // response or this DB transaction).
-        events.publishEvent(new DomainEvents.AnnouncementPosted(body, now, mediaUrl, kind));
-        return Map.of("channelPostId", postId, "statusId", statusId);
+        events.publishEvent(new DomainEvents.AnnouncementPosted(announcementId, body, now, mediaUrl, kind));
+        return Map.of("announcementId", announcementId, "channelPostId", postId, "statusId", statusId);
+    }
+
+    // 10 Dec: "I should also able to delete that announcement" - history + delete. Deleting pulls back all
+    // three legs: the channel post and status (soft-deleted the same way ordinary moderation already does,
+    // via the removeChannelPost/removeStatus helpers above) plus the direct chat message, retracted
+    // client-side via AnnouncementChatFanOut.onAnnouncementRetracted.
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> listAnnouncements(AuthenticatedUser me) {
+        access.requireSuperAdmin(me);
+        return jdbc.queryForList(
+                "select id as \"announcementId\", text, media_type as \"mediaType\", posted_at as \"postedAt\", deleted_at as \"deletedAt\" " +
+                        "from official_announcement order by posted_at desc limit 100");
+    }
+
+    @Transactional
+    public Map<String, Object> deleteAnnouncement(AuthenticatedUser me, UUID announcementId, String reasonText) {
+        access.requireSuperAdmin(me);
+        String why = reason(reasonText);
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "select channel_post_id as \"channelPostId\", status_id as \"statusId\", deleted_at as \"deletedAt\" " +
+                        "from official_announcement where id = ?", announcementId);
+        if (rows.isEmpty()) throw ApiException.notFound("Announcement");
+        if (rows.get(0).get("deletedAt") != null) throw ApiException.badRequest("Already deleted.");
+        UUID channelPostId = (UUID) rows.get(0).get("channelPostId");
+        UUID statusId = (UUID) rows.get(0).get("statusId");
+        jdbc.update("update official_announcement set deleted_at = ?, deleted_by = ? where id = ?", ts(clock.instant()), me.userId(), announcementId);
+        // Best-effort: either leg may already be gone (an admin removed it separately via moderation) -
+        // that's not a reason to fail the whole delete.
+        try { removeChannelPost(me, OfficialAccount.CHANNEL_ID, channelPostId, why); } catch (ApiException ignored) { }
+        try { removeStatus(me, statusId, why); } catch (ApiException ignored) { }
+        audit.record(me.userId(), me.deviceId(), "APP_ADMIN_ANNOUNCEMENT_DELETED", "official-account", announcementId.toString(), "SUCCESS", why);
+        events.publishEvent(new DomainEvents.AnnouncementRetracted(announcementId, clock.instant()));
+        return Map.of("deleted", true);
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────────────────────────────────

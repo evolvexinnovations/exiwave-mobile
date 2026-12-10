@@ -67,7 +67,7 @@ public class AnnouncementChatFanOut {
             if (page.isEmpty()) break;
             for (UUID userId : page) {
                 try {
-                    messaging.sendOfficialAnnouncement(userId, e.text(), e.postedAt(), e.mediaUrl(), e.mediaType());
+                    messaging.sendOfficialAnnouncement(e.announcementId(), userId, e.text(), e.postedAt(), e.mediaUrl(), e.mediaType());
                     sent++;
                 } catch (Exception ex) {
                     failed++;
@@ -80,5 +80,40 @@ public class AnnouncementChatFanOut {
         metrics.counter("exiwave.announcement.chat_sent").increment(sent);
         if (failed > 0) metrics.counter("exiwave.announcement.chat_failed").increment(failed);
         log.info("Official announcement delivered as chat message to {} users ({} failed)", sent, failed);
+    }
+
+    /** AppAdminService.deleteAnnouncement: retract the chat message too (channel post + status were already
+     * pulled back synchronously) - same paging/population as the original send, so every device that got the
+     * announcement also gets the retraction. */
+    @Async("backgroundExecutor")
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void onAnnouncementRetracted(DomainEvents.AnnouncementRetracted e) {
+        UUID afterId = null;
+        int sent = 0, failed = 0;
+        while (true) {
+            List<UUID> page = afterId == null
+                    ? jdbc.queryForList(
+                        "select id from app_user where state = 'ACTIVE' and id <> ? order by id limit ?",
+                        UUID.class, OfficialAccount.USER_ID, BATCH_SIZE)
+                    : jdbc.queryForList(
+                        "select id from app_user where state = 'ACTIVE' and id <> ? and id > ? order by id limit ?",
+                        UUID.class, OfficialAccount.USER_ID, afterId, BATCH_SIZE);
+            if (page.isEmpty()) break;
+            for (UUID userId : page) {
+                try {
+                    messaging.sendOfficialRetraction(e.announcementId(), userId);
+                    sent++;
+                } catch (Exception ex) {
+                    failed++;
+                    log.warn("Failed to retract announcement chat message for user {}: {}", userId, ex.toString());
+                }
+            }
+            afterId = page.get(page.size() - 1);
+            if (page.size() < BATCH_SIZE) break;
+        }
+        metrics.counter("exiwave.announcement.chat_retracted").increment(sent);
+        if (failed > 0) metrics.counter("exiwave.announcement.chat_retract_failed").increment(failed);
+        log.info("Official announcement retraction delivered to {} users ({} failed)", sent, failed);
     }
 }

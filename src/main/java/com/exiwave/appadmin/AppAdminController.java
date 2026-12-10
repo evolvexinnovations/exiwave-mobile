@@ -149,6 +149,18 @@ public class AppAdminController {
         return ApiResponse.ok(app.postAnnouncement(me, req.text(), req.reason(), req.mediaKey(), req.mediaType()));
     }
 
+    @GetMapping("/announcements")
+    @Operation(summary = "Super admin: the last 100 announcements posted, newest first, with deleted ones marked")
+    public ApiResponse<List<Map<String, Object>>> announcements(@AuthenticationPrincipal AuthenticatedUser me) {
+        return ApiResponse.ok(app.listAnnouncements(me));
+    }
+
+    @PostMapping("/announcements/{announcementId}/remove")
+    @Operation(summary = "Super admin: delete an announcement already posted — pulls back the channel post, the status, and retracts the chat message sent to every user — reason required, audited")
+    public ApiResponse<Map<String, Object>> deleteAnnouncement(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID announcementId, @RequestBody Reason req) {
+        return ApiResponse.ok(app.deleteAnnouncement(me, announcementId, req.reason()));
+    }
+
     @GetMapping("/kafka-stats")
     @Operation(summary = "Super admin: consumer-group delay/lag and publish/consume counters for the Kafka message-delivery backbone (R&D phase) — {enabled:false} when Kafka is off")
     public ApiResponse<Map<String, Object>> kafkaStats(@AuthenticationPrincipal AuthenticatedUser me) {

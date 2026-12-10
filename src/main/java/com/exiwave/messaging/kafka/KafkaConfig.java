@@ -83,11 +83,18 @@ public class KafkaConfig {
         return factory;
     }
 
-    /** IAM SASL — the ECS task role authenticates; least-privilege per-topic/group IAM policy is in messaging.tf. */
+    /** IAM SASL — the ECS task role authenticates; least-privilege per-topic/group IAM policy is in messaging.tf.
+     * 10 Dec (publish-failure investigation): also force resolving every broker IP behind the bootstrap
+     * hostnames, not just the first one DNS round-robin happens to hand back - MSK's bootstrap endpoint is
+     * a DNS name backed by all brokers, and the default ("resolve_canonical_bootstrap_servers_only" off,
+     * plain java default) can leave the client stuck retrying one unreachable IP instead of trying the
+     * others, which looks identical to a total network block ("Topic ... not present in metadata"). Free to
+     * add, can't make things worse, and is AWS's own standard recommendation for MSK clients. */
     static void iamSasl(Map<String, Object> cfg) {
         cfg.put(CommonClientConfigs.SECURITY_PROTOCOL_CONFIG, "SASL_SSL");
         cfg.put(SaslConfigs.SASL_MECHANISM, "AWS_MSK_IAM");
         cfg.put(SaslConfigs.SASL_JAAS_CONFIG, "software.amazon.msk.auth.iam.IAMLoginModule required;");
         cfg.put(SaslConfigs.SASL_CLIENT_CALLBACK_HANDLER_CLASS, "software.amazon.msk.auth.iam.IAMClientCallbackHandler");
+        cfg.put(CommonClientConfigs.CLIENT_DNS_LOOKUP_CONFIG, "use_all_dns_ips");
     }
 }

@@ -56,6 +56,14 @@ public final class DomainEvents {
 
     /** Official-account announcement committed (AppAdminService.postAnnouncement); triggers AnnouncementChatFanOut
      * to also deliver it as a real direct chat message to every active user (closing the "chat as well" gap from
-     * the 8 Dec request), in addition to the Channel post + Status update already sent synchronously. */
-    public record AnnouncementPosted(String text, java.time.Instant postedAt, String mediaUrl, String mediaType) {}
+     * the 8 Dec request), in addition to the Channel post + Status update already sent synchronously.
+     * announcementId is the official_announcement row's id (V94) - carried in the chat payload too, so a later
+     * delete can find and retract exactly this message client-side (see AnnouncementRetracted below). */
+    public record AnnouncementPosted(UUID announcementId, String text, java.time.Instant postedAt, String mediaUrl, String mediaType) {}
+
+    /** AppAdminService.deleteAnnouncement: the channel post + status were already pulled back synchronously
+     * (removeChannelPost/removeStatus); this triggers AnnouncementChatFanOut to also retract the direct chat
+     * message from every active user's chat list - a plaintext "official.retract" control envelope the client
+     * matches by announcementId (see messageStore.ts), same spirit as an ordinary user's "delete for everyone". */
+    public record AnnouncementRetracted(UUID announcementId, java.time.Instant retractedAt) {}
 }

@@ -48,6 +48,10 @@ public class MessagingService implements AccountDataEraser {
     public static final String GROUP = "GROUP";
     /** Official-account announcement delivered as a real direct chat message (see official.AnnouncementChatFanOut). */
     public static final String ANNOUNCEMENT_CONTENT_TYPE = "official.announcement";
+    /** Retracts a previously-delivered announcement chat message (see official.AnnouncementChatFanOut /
+     * AppAdminService.deleteAnnouncement) - plaintext, matched client-side by announcementId, same spirit
+     * as an ordinary user's "delete" control but for this account's deliberately-unencrypted broadcast. */
+    public static final String ANNOUNCEMENT_RETRACT_CONTENT_TYPE = "official.retract";
     static final String RECEIPT = "receipt";
     /** "I read these on another device": sent to the reader's OTHER devices so their unread counts clear too. */
     static final String READ_SELF = "read-self";
@@ -276,8 +280,9 @@ public class MessagingService implements AccountDataEraser {
      * recognizes ANNOUNCEMENT_CONTENT_TYPE and renders it as an ordinary incoming text bubble from "ExiWave".
      */
     @Transactional
-    public void sendOfficialAnnouncement(UUID toUserId, String text, Instant postedAt, String mediaUrl, String mediaType) {
+    public void sendOfficialAnnouncement(UUID announcementId, UUID toUserId, String text, Instant postedAt, String mediaUrl, String mediaType) {
         Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("announcementId", announcementId.toString());
         payload.put("text", text);
         payload.put("sentAt", postedAt.toString());
         // 10 Dec: optional image/video - a plain public (CloudFront) URL, not an encrypted attachment; see
@@ -299,6 +304,25 @@ public class MessagingService implements AccountDataEraser {
                 ANNOUNCEMENT_CONTENT_TYPE, null, body, envelopes.nextSequence(), now, expiresAt));
         List<Device> targets = devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(toUserId);
         fanOut(env, targets, Map.of(), now, expiresAt, Map.of(), "message.new");
+    }
+
+    /** AppAdminService.deleteAnnouncement → AnnouncementChatFanOut: a quiet (no "new message" banner/push)
+     * retraction, same population as the original announcement send. */
+    public void sendOfficialRetraction(UUID announcementId, UUID toUserId) {
+        Map<String, Object> payload = Map.of("announcementId", announcementId.toString());
+        byte[] body;
+        try {
+            body = mapper.writeValueAsBytes(payload);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+        Instant now = clock.instant();
+        Instant expiresAt = now.plus(props.messaging().queueRetention());
+        MessageEnvelope env = envelopes.save(new MessageEnvelope(com.exiwave.official.OfficialAccount.USER_ID,
+                com.exiwave.official.OfficialAccount.USER_ID, "official-retract:" + UUID.randomUUID(), DIRECT, toUserId, null,
+                ANNOUNCEMENT_RETRACT_CONTENT_TYPE, null, body, envelopes.nextSequence(), now, expiresAt));
+        List<Device> targets = devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(toUserId);
+        fanOut(env, targets, Map.of(), now, expiresAt, Map.of(), SILENT_SYNC_PUSH);
     }
 
     /** A system envelope for my own devices except the one acting (read sync between linked devices). */
