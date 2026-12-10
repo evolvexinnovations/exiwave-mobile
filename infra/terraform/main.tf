@@ -295,6 +295,10 @@ locals {
     { name = "EXIWAVE_FLYWAY_AT_BOOT", value = "true" },  # single-task minimal deploy: the app runs Flyway on boot (no separate migration task)
     { name = "AWS_REGION", value = var.region },           # SNS client region
     { name = "EXIWAVE_TRANSFER_BUCKET", value = aws_s3_bucket.transfers.bucket },  # transfers.tf: large status videos (TC-151)
+    # 10 Dec: official announcement image/video (app.tf) - empty when app hosting isn't configured, which
+    # disables the feature (OfficialMediaStore falls back to "unavailable" the same way LargeObjectStore does).
+    { name = "EXIWAVE_APP_BUCKET", value = local.app_enabled ? aws_s3_bucket.app[0].bucket : "" },
+    { name = "EXIWAVE_APP_PUBLIC_URL", value = local.app_enabled ? "https://${var.app_domain}" : "" },
     { name = "EXIWAVE_SMS_PROVIDER", value = var.sms_provider },
     { name = "EXIWAVE_MAIL_PROVIDER", value = local.mail_on ? "ses" : "none" },  # mail.tf
     { name = "EXIWAVE_MAIL_FROM", value = var.mail_from },

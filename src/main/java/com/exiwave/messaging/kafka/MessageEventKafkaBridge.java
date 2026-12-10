@@ -33,13 +33,15 @@ public class MessageEventKafkaBridge {
     private final ExiWaveProperties props;
     private final ObjectMapper mapper;
     private final MeterRegistry metrics;
+    private final KafkaPublishHealth health;
 
     public MessageEventKafkaBridge(KafkaTemplate<String, String> exiwaveKafkaTemplate, ExiWaveProperties props,
-                                    ObjectMapper mapper, MeterRegistry metrics) {
+                                    ObjectMapper mapper, MeterRegistry metrics, KafkaPublishHealth health) {
         this.kafka = exiwaveKafkaTemplate;
         this.props = props;
         this.mapper = mapper;
         this.metrics = metrics;
+        this.health = health;
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
@@ -63,7 +65,8 @@ public class MessageEventKafkaBridge {
             // Never blocks or breaks the send path — the DB-driven delivery path (already committed) is
             // still the source of truth; a missed Kafka publish only delays the (not-yet-live) consumer path.
             metrics.counter("exiwave.kafka.publish_failed", "topic", "message.created").increment();
-            log.warn("Kafka publish failed for envelope {}: {}", e.envelopeId(), ex.getClass().getSimpleName());
+            health.recordFailure(props.kafka().topicMessageCreated(), ex);
+            log.warn("Kafka publish failed for envelope {}: {} - {}", e.envelopeId(), ex.getClass().getSimpleName(), ex.getMessage());
         }
     }
 }

@@ -23,7 +23,8 @@ public class AppAdminController {
     public record Reason(String reason) {}
     public record Ban(UUID userId, Integer days, String reason) {}
     public record Switch(boolean enabled, String message, String reason) {}
-    public record Announcement(String text, String reason) {}
+    public record Announcement(String text, String reason, String mediaKey, String mediaType) {}
+    public record MediaPresignRequest(String contentType) {}
 
     @GetMapping("/overview")
     @Operation(summary = "Totals, daily series (active people, messages, calls, games…), app versions and platforms")
@@ -136,10 +137,16 @@ public class AppAdminController {
         return ApiResponse.ok(app.setSwitch(me, key, req.enabled(), req.message(), req.reason()));
     }
 
+    @PostMapping("/announcements/media/presign")
+    @Operation(summary = "Super admin: a presigned upload URL for an announcement's optional image/video (Status + Chat legs only)")
+    public ApiResponse<Map<String, Object>> presignAnnouncementMedia(@AuthenticationPrincipal AuthenticatedUser me, @RequestBody MediaPresignRequest req) {
+        return ApiResponse.ok(app.presignAnnouncementMedia(me, req.contentType()));
+    }
+
     @PostMapping("/announcements")
     @Operation(summary = "Super admin: post a feature announcement that reaches every user — a post on the official ExiWave channel, a status everyone can see, and now a real direct chat message to every active user — reason required, audited")
     public ApiResponse<Map<String, Object>> announce(@AuthenticationPrincipal AuthenticatedUser me, @RequestBody Announcement req) {
-        return ApiResponse.ok(app.postAnnouncement(me, req.text(), req.reason()));
+        return ApiResponse.ok(app.postAnnouncement(me, req.text(), req.reason(), req.mediaKey(), req.mediaType()));
     }
 
     @GetMapping("/kafka-stats")

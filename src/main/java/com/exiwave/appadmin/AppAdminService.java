@@ -53,10 +53,11 @@ public class AppAdminService {
     // Kafka can be disabled (default), in which case no KafkaAdminStatsService bean exists at all - an
     // ObjectProvider always injects cleanly either way, and getIfAvailable() is null when it's off.
     private final ObjectProvider<KafkaAdminStatsService> kafkaStats;
+    private final com.exiwave.official.OfficialMediaStore media;
 
     public AppAdminService(JdbcTemplate jdbc, ConnectAccess access, AuditService audit, FeatureSwitches features, GroupService groups,
                            StatusService statuses, UsageStats usage, Clock clock, ApplicationEventPublisher events,
-                           ObjectProvider<KafkaAdminStatsService> kafkaStats) {
+                           ObjectProvider<KafkaAdminStatsService> kafkaStats, com.exiwave.official.OfficialMediaStore media) {
         this.jdbc = jdbc;
         this.access = access;
         this.audit = audit;
@@ -67,6 +68,7 @@ public class AppAdminService {
         this.clock = clock;
         this.events = events;
         this.kafkaStats = kafkaStats;
+        this.media = media;
     }
 
     static String reason(String r) { return SipAdminService.reason(r); }
@@ -437,13 +439,47 @@ public class AppAdminService {
 
     // ── official announcements (8 Dec: "whatsapp if any new feature launches it posts status which can be
     // viewed by all users and chat as well") ───────────────────────────────────────────────────────────
+    /** Super admin: a presigned upload URL for the announcement's optional image/video (Status + Chat legs
+     * only - the channel_post leg stays text-only, same as before). See OfficialMediaStore. */
+    public Map<String, Object> presignAnnouncementMedia(AuthenticatedUser me, String contentType) {
+        access.requireSuperAdmin(me);
+        if (!media.enabled()) throw ApiException.badRequest("Image/video isn't configured for announcements yet.");
+        String ct = contentType == null ? "" : contentType.trim().toLowerCase(Locale.ROOT);
+        String ext = switch (ct) {
+            case "image/jpeg" -> "jpg";
+            case "image/png" -> "png";
+            case "image/webp" -> "webp";
+            case "image/gif" -> "gif";
+            case "video/mp4" -> "mp4";
+            case "video/quicktime" -> "mov";
+            case "video/webm" -> "webm";
+            default -> null;
+        };
+        if (ext == null) throw ApiException.badRequest("Unsupported file type: " + contentType);
+        String kind = ct.startsWith("video/") ? "video" : "image";
+        String key = media.newKey(ext);
+        java.net.URI uploadUrl = media.presignPut(key, ct, Duration.ofMinutes(10));
+        return Map.of("key", key, "mediaType", kind, "uploadUrl", uploadUrl.toString(), "publicUrl", media.publicUrl(key));
+    }
+
     @Transactional
-    public Map<String, Object> postAnnouncement(AuthenticatedUser me, String text, String reasonText) {
+    public Map<String, Object> postAnnouncement(AuthenticatedUser me, String text, String reasonText, String mediaKey, String mediaType) {
         access.requireSuperAdmin(me);
         String why = reason(reasonText);
         String body = text == null ? "" : text.trim();
         if (body.isEmpty()) throw ApiException.badRequest("Announcement text is required.");
         if (body.length() > 2000) throw ApiException.badRequest("Announcement text is too long.");
+        // 10 Dec: optional image/video for the Status + Chat legs only (user's own distinction) - the
+        // channel_post leg below stays text-only. Verify the object is actually there before fanning out
+        // to every user, so a dropped/failed browser upload can't leave a broken link in everyone's chat.
+        boolean hasMedia = mediaKey != null && !mediaKey.isBlank();
+        String kind = hasMedia ? (("video".equals(mediaType)) ? "video" : "image") : null;
+        String mediaUrl = null;
+        if (hasMedia) {
+            if (!media.enabled()) throw ApiException.badRequest("Image/video isn't configured for announcements yet.");
+            if (media.size(mediaKey) <= 0) throw ApiException.badRequest("That upload didn't finish - please attach the file again.");
+            mediaUrl = media.publicUrl(mediaKey);
+        }
         Instant now = clock.instant();
         Timestamp nowTs = ts(now);
         UUID postId = UUID.randomUUID();
@@ -455,16 +491,22 @@ public class AppAdminService {
         // encrypted for a plain text status (only media gets a secretbox key inside the payload). This
         // account's status is deliberately plaintext, never real ciphertext: only this super-admin-gated
         // endpoint can write one (see StatusVisibility and OfficialAccount.STATUS_AUDIENCE_EVERYONE).
-        String payloadJson = "{\"kind\":\"text\",\"text\":\"" + jsonEscape(body) + "\",\"bg\":\"#4F6BFF\",\"sentAt\":\""
-                + now.toString() + "\"}";
+        // 10 Dec: when media is attached, "mediaUrl" is a plain public (CloudFront) URL, not a transferId -
+        // the mobile app's useStatusMedia() renders it directly, no secretbox/relay download involved.
+        String payloadJson = hasMedia
+                ? "{\"kind\":\"" + kind + "\",\"text\":\"" + jsonEscape(body) + "\",\"mediaUrl\":\"" + jsonEscape(mediaUrl)
+                        + "\",\"bg\":\"#4F6BFF\",\"sentAt\":\"" + now + "\"}"
+                : "{\"kind\":\"text\",\"text\":\"" + jsonEscape(body) + "\",\"bg\":\"#4F6BFF\",\"sentAt\":\"" + now + "\"}";
         jdbc.update("insert into status_post (id, author_id, content_type, ciphertext, audience, created_at, expires_at) values (?, ?, ?, ?, ?, ?, ?)",
-                statusId, OfficialAccount.USER_ID, "text", payloadJson.getBytes(StandardCharsets.UTF_8),
+                statusId, OfficialAccount.USER_ID, hasMedia ? kind : "text", payloadJson.getBytes(StandardCharsets.UTF_8),
                 OfficialAccount.STATUS_AUDIENCE_EVERYONE, nowTs, ts(now.plus(Duration.ofHours(24))));
-        audit.record(me.userId(), me.deviceId(), "APP_ADMIN_ANNOUNCEMENT_POSTED", "official-account", postId.toString(), "SUCCESS", why);
+        audit.record(me.userId(), me.deviceId(), "APP_ADMIN_ANNOUNCEMENT_POSTED", "official-account", postId.toString(), "SUCCESS",
+                why + (hasMedia ? " | media=" + kind : ""));
         // 10 Dec: closes the "chat as well" part of the original 8 Dec request (see comment above) - delivers this
-        // same text as a real direct chat message to every active user, via AnnouncementChatFanOut, after this
-        // transaction commits (large fan-out; must not hold up this HTTP response or this DB transaction).
-        events.publishEvent(new DomainEvents.AnnouncementPosted(body, now));
+        // same text (+ media, if attached) as a real direct chat message to every active user, via
+        // AnnouncementChatFanOut, after this transaction commits (large fan-out; must not hold up this HTTP
+        // response or this DB transaction).
+        events.publishEvent(new DomainEvents.AnnouncementPosted(body, now, mediaUrl, kind));
         return Map.of("channelPostId", postId, "statusId", statusId);
     }
 
@@ -509,8 +551,10 @@ public class AppAdminService {
             groupRows.add(mapOf("group", g.group(), "topic", g.topic(), "partitionCount", g.partitionCount(),
                     "lag", g.hasCommittedOffsets() ? g.lag() : null, "active", g.hasCommittedOffsets()));
         }
+        KafkaAdminStatsService.LastErrorView le = s.lastError();
+        Map<String, Object> lastError = le == null ? null : mapOf("type", le.type(), "message", le.message(), "at", le.at(), "topic", le.topic());
         return mapOf("enabled", true, "published", s.published(), "consumedTotal", s.consumedTotal(),
-                "publishFailed", s.publishFailed(), "groups", groupRows);
+                "publishFailed", s.publishFailed(), "groups", groupRows, "lastError", lastError);
     }
 
     private static Map<String, Object> mapOf(Object... kv) {

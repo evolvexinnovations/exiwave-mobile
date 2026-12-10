@@ -276,10 +276,16 @@ public class MessagingService implements AccountDataEraser {
      * recognizes ANNOUNCEMENT_CONTENT_TYPE and renders it as an ordinary incoming text bubble from "ExiWave".
      */
     @Transactional
-    public void sendOfficialAnnouncement(UUID toUserId, String text, Instant postedAt) {
+    public void sendOfficialAnnouncement(UUID toUserId, String text, Instant postedAt, String mediaUrl, String mediaType) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("text", text);
         payload.put("sentAt", postedAt.toString());
+        // 10 Dec: optional image/video - a plain public (CloudFront) URL, not an encrypted attachment; see
+        // messageStore.ts's official.announcement handling and OfficialMediaBlock (no transferId/decrypt).
+        if (mediaUrl != null && mediaType != null) {
+            payload.put("mediaUrl", mediaUrl);
+            payload.put("mediaType", mediaType);
+        }
         byte[] body;
         try {
             body = mapper.writeValueAsBytes(payload);

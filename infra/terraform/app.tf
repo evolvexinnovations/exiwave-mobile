@@ -63,6 +63,38 @@ resource "aws_s3_bucket_lifecycle_configuration" "app" {
   }
 }
 
+# 10 Dec: the super-admin announcement's optional image/video (Status + Chat legs only, not Channel
+# post - see AppAdminService.postAnnouncement / OfficialMediaStore). This account's broadcast content is
+# deliberately plaintext (same precedent as its already-unencrypted announcement text), so unlike the
+# private `transfers` bucket, objects under official/* here are served back out through this bucket's own
+# CloudFront distribution at https://<app_domain>/official/... with no expiry - chat history is permanent.
+# The console's browser uploads the bytes directly via a presigned PUT the API hands out, hence the CORS.
+resource "aws_s3_bucket_cors_configuration" "app" {
+  count  = local.app_enabled ? 1 : 0
+  bucket = aws_s3_bucket.app[0].id
+  cors_rule {
+    allowed_methods = ["PUT", "GET"]
+    allowed_origins = [for o in split(",", var.allowed_origins) : trimspace(o) if trimspace(o) != ""]
+    allowed_headers = ["*"]
+    expose_headers  = ["ETag"]
+    max_age_seconds = 3000
+  }
+}
+
+# The API (ECS task role) may only write/read under official/* - it never touches the site's own build output.
+resource "aws_iam_role_policy" "task_official_media" {
+  count = local.app_enabled ? 1 : 0
+  role  = aws_iam_role.task.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["s3:PutObject", "s3:GetObject"]
+      Resource = "${aws_s3_bucket.app[0].arn}/official/*"
+    }]
+  })
+}
+
 resource "aws_cloudfront_origin_access_control" "app" {
   count                             = local.app_enabled ? 1 : 0
   name                              = "${local.name}-app"
@@ -265,3 +297,4 @@ resource "aws_iam_role_policy" "app_deploy" {
 output "app_url" { value = local.app_enabled ? "https://${var.app_domain}" : null }
 output "app_bucket" { value = local.app_enabled ? aws_s3_bucket.app[0].bucket : null }
 output "app_distribution_id" { value = local.app_enabled ? aws_cloudfront_distribution.app[0].id : null }
+output "app_official_media_bucket" { value = local.app_enabled ? aws_s3_bucket.app[0].bucket : null }

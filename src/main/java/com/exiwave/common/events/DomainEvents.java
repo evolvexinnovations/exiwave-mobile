@@ -57,5 +57,5 @@ public final class DomainEvents {
     /** Official-account announcement committed (AppAdminService.postAnnouncement); triggers AnnouncementChatFanOut
      * to also deliver it as a real direct chat message to every active user (closing the "chat as well" gap from
      * the 8 Dec request), in addition to the Channel post + Status update already sent synchronously. */
-    public record AnnouncementPosted(String text, java.time.Instant postedAt) {}
+    public record AnnouncementPosted(String text, java.time.Instant postedAt, String mediaUrl, String mediaType) {}
 }

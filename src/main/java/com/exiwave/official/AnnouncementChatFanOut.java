@@ -67,7 +67,7 @@ public class AnnouncementChatFanOut {
             if (page.isEmpty()) break;
             for (UUID userId : page) {
                 try {
-                    messaging.sendOfficialAnnouncement(userId, e.text(), e.postedAt());
+                    messaging.sendOfficialAnnouncement(userId, e.text(), e.postedAt(), e.mediaUrl(), e.mediaType());
                     sent++;
                 } catch (Exception ex) {
                     failed++;

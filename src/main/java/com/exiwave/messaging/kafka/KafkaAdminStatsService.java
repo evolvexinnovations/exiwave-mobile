@@ -40,11 +40,13 @@ public class KafkaAdminStatsService {
 
     private final ExiWaveProperties props;
     private final MeterRegistry metrics;
+    private final KafkaPublishHealth health;
     private volatile AdminClient admin;
 
-    public KafkaAdminStatsService(ExiWaveProperties props, MeterRegistry metrics) {
+    public KafkaAdminStatsService(ExiWaveProperties props, MeterRegistry metrics, KafkaPublishHealth health) {
         this.props = props;
         this.metrics = metrics;
+        this.health = health;
     }
 
     /** Lazy and cached - never invoked during Spring startup, only when stats() actually runs. */
@@ -59,7 +61,8 @@ public class KafkaAdminStatsService {
     }
 
     public record GroupStats(String group, String topic, int partitionCount, long lag, boolean hasCommittedOffsets) {}
-    public record Stats(boolean enabled, double published, double consumedTotal, double publishFailed, List<GroupStats> groups) {}
+    public record LastErrorView(String type, String message, String at, String topic) {}
+    public record Stats(boolean enabled, double published, double consumedTotal, double publishFailed, List<GroupStats> groups, LastErrorView lastError) {}
 
     public Stats stats() {
         String topic = props.kafka().topicMessageCreated();
@@ -67,7 +70,9 @@ public class KafkaAdminStatsService {
         double published = counter("exiwave.kafka.published");
         double publishFailed = counter("exiwave.kafka.publish_failed");
         double consumedTotal = CONSUMER_GROUPS.stream().mapToDouble(g -> counterTagged("exiwave.kafka.consumed", "group", g)).sum();
-        return new Stats(true, published, consumedTotal, publishFailed, groups);
+        KafkaPublishHealth.LastError le = health.lastError();
+        LastErrorView lastError = le == null ? null : new LastErrorView(le.type(), le.message(), le.at().toString(), le.topic());
+        return new Stats(true, published, consumedTotal, publishFailed, groups, lastError);
     }
 
     private GroupStats groupLag(String group, String topic) {
