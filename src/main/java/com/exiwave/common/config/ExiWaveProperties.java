@@ -63,7 +63,7 @@ public record ExiWaveProperties(
     public record Assistant(String provider, OpenAi openai, Duration timeout, int dailyQuotaPerUser) {
         public record OpenAi(String baseUrl, String apiKey, String model) {}
     }
-    public record Retention(Duration cleanupInterval, Duration deletionGrace, Duration auditRetention) {    /** Message-delivery event backbone (Amazon MSK). Off unless EXIWAVE_KAFKA_ENABLED=true. */
+    public record Retention(Duration cleanupInterval, Duration deletionGrace, Duration auditRetention) {}
+    /** Message-delivery event backbone (Amazon MSK). Off unless EXIWAVE_KAFKA_ENABLED=true. */
     public record Kafka(boolean enabled, String bootstrapServers, String topicMessageCreated, String topicMessageReceipt) {}
-}
 }
