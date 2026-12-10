@@ -275,8 +275,11 @@ exiwave:
     youtube-api-key: ${EXIWAVE_YOUTUBE_API_KEY:}             # Google Cloud API key with YouTube Data API v3 enabled
     spotify-client-id: ${EXIWAVE_SPOTIFY_CLIENT_ID:}          # Spotify developer app (client credentials)
     spotify-client-secret: ${EXIWAVE_SPOTIFY_CLIENT_SECRET:}
-    # Exi web search (Tavily or compatible), 7 Dec: weather/news/"latest" questions get real live data.
-    web-search-api-key: ${EXIWAVE_WEB_SEARCH_API_KEY:}
+    # Exi web search, 7 Dec: weather/news/"latest" questions get real live data. Two interchangeable
+    # providers (10 Dec: Google added) - Google is tried first when both its keys are set, else Tavily.
+    web-search-api-key: ${EXIWAVE_WEB_SEARCH_API_KEY:}                    # Tavily (tavily.com) or compatible
+    google-search-api-key: ${EXIWAVE_GOOGLE_SEARCH_API_KEY:}              # Google Cloud API key, Custom Search JSON API enabled
+    google-search-engine-id: ${EXIWAVE_GOOGLE_SEARCH_ENGINE_ID:}          # "cx" id from programmablesearchengine.google.com
   # GIF & sticker search (proxied so the key never ships in the apps). Without a key the pickers say "not available".
   gifs:
     giphy-api-key: ${EXIWAVE_GIPHY_API_KEY:}
@@ -333,6 +336,13 @@ exiwave:
       connect-timeout: PT5S
       request-timeout: PT15S
       max-response-bytes: 262144
+  kafka:
+    # Message-delivery event backbone (Amazon MSK). Off unless EXIWAVE_KAFKA_ENABLED=true; the app
+    # works fully on the existing DB-driven delivery path without it (see messaging/MessagingService).
+    enabled: ${EXIWAVE_KAFKA_ENABLED:false}
+    bootstrap-servers: ${EXIWAVE_KAFKA_BOOTSTRAP_SERVERS:}
+    topic-message-created: exiwave.message.created
+    topic-message-receipt: exiwave.message.receipt
   retention:
     cleanup-interval: PT60S
     deletion-grace: P30D

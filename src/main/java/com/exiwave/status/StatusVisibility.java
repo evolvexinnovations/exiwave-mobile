@@ -1,6 +1,7 @@
 package com.exiwave.status;
 
 import com.exiwave.contacts.RelationshipQuery;
+import com.exiwave.official.OfficialAccount;
 import com.exiwave.transfer.StatusMediaAccess;
 import org.springframework.stereotype.Component;
 
@@ -30,6 +31,11 @@ public class StatusVisibility implements StatusMediaAccess {
 
     public boolean canView(StatusPost p, UUID viewer) {
         if (p.getAuthorId().equals(viewer)) return true;
+        // 8 Dec (owner): "if any new feature launches it posts status which can be viewed by all users" -
+        // the official ExiWave account's announcements reach every user, not only its contacts. Nothing
+        // but App Admin can ever create a post with this audience value (see AppAdminService), so this
+        // never lets an ordinary user's status bypass the contacts check.
+        if (OfficialAccount.STATUS_AUDIENCE_EVERYONE.equals(p.getAudience())) return true;
         if (!relationships.isContact(p.getAuthorId(), viewer)) return false;
         if (relationships.isBlockedEitherDirection(p.getAuthorId(), viewer)) return false;
         return switch (p.getAudience()) {

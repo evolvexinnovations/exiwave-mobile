@@ -177,6 +177,18 @@
       <artifactId>s3</artifactId>
     </dependency>
 
+    <!-- Kafka (Amazon MSK): message-delivery event backbone, off unless EXIWAVE_KAFKA_ENABLED=true -->
+    <dependency>
+      <groupId>org.springframework.kafka</groupId>
+      <artifactId>spring-kafka</artifactId>
+    </dependency>
+    <!-- IAM SASL auth to MSK (uses the ECS task role; no separate Kafka secret to store/rotate) -->
+    <dependency>
+      <groupId>software.amazon.msk</groupId>
+      <artifactId>aws-msk-iam-auth</artifactId>
+      <version>2.4.0</version>
+    </dependency>
+
     <!-- Tests -->
     <dependency>
       <groupId>org.springframework.boot</groupId>

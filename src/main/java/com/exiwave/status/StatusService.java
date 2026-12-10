@@ -297,18 +297,25 @@ public class StatusService implements AccountDataEraser {
         return out;
     }
 
-    /** Active statuses of my contacts that I am allowed to see. */
+    /** Active statuses of my contacts that I am allowed to see, plus official ExiWave announcements (everyone). */
     @Transactional(readOnly = true)
     public List<StatusItem> feed(AuthenticatedUser me, int limit) {
         Instant now = clock.instant();
         List<UUID> myContacts = contacts.findByOwnerIdOrderByCreatedAtDesc(me.userId(), PageRequest.of(0, 5000)).getContent()
                 .stream().map(c -> c.getContactUserId()).toList();
-        if (myContacts.isEmpty()) return List.of();
         List<StatusPost> shown = new ArrayList<>();
-        for (StatusPost p : posts.activeByAuthors(myContacts, now, PageRequest.of(0, Math.min(Math.max(limit, 1), 200) * 2))) {
-            if (!canSee(p, me.userId())) continue;
+        // 8 Dec (owner): "if any new feature launches it posts status which can be viewed by all users" - these
+        // reach every user, so they're fetched independently of the contacts list below (which can be empty).
+        for (StatusPost p : posts.activeEveryone(now, PageRequest.of(0, 5))) {
+            if (p.getAuthorId().equals(me.userId()) || !canSee(p, me.userId())) continue;
             shown.add(p);
-            if (shown.size() >= limit) break;
+        }
+        if (!myContacts.isEmpty()) {
+            for (StatusPost p : posts.activeByAuthors(myContacts, now, PageRequest.of(0, Math.min(Math.max(limit, 1), 200) * 2))) {
+                if (!canSee(p, me.userId())) continue;
+                shown.add(p);
+                if (shown.size() >= limit) break;
+            }
         }
         if (shown.isEmpty()) return List.of();
         Set<UUID> liked = new HashSet<>(likes.likedAmong(me.userId(), shown.stream().map(StatusPost::getId).toList()));

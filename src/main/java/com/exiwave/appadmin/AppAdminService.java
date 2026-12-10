@@ -3,15 +3,21 @@ package com.exiwave.appadmin;
 import com.exiwave.common.audit.AuditService;
 import com.exiwave.common.error.ApiException;
 import com.exiwave.common.security.AuthenticatedUser;
+import com.exiwave.common.events.DomainEvents;
 import com.exiwave.connect.access.ConnectAccess;
+import com.exiwave.messaging.kafka.KafkaAdminStatsService;
 import com.exiwave.games.GameType;
 import com.exiwave.groups.GroupService;
+import com.exiwave.official.OfficialAccount;
 import com.exiwave.sip.SipAdminService;
 import com.exiwave.status.StatusService;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
 import java.sql.Date;
 import java.sql.Timestamp;
 import java.time.Clock;
@@ -43,9 +49,14 @@ public class AppAdminService {
     private final StatusService statuses;
     private final UsageStats usage;
     private final Clock clock;
+    private final ApplicationEventPublisher events;
+    // Kafka can be disabled (default), in which case no KafkaAdminStatsService bean exists at all - an
+    // ObjectProvider always injects cleanly either way, and getIfAvailable() is null when it's off.
+    private final ObjectProvider<KafkaAdminStatsService> kafkaStats;
 
     public AppAdminService(JdbcTemplate jdbc, ConnectAccess access, AuditService audit, FeatureSwitches features, GroupService groups,
-                           StatusService statuses, UsageStats usage, Clock clock) {
+                           StatusService statuses, UsageStats usage, Clock clock, ApplicationEventPublisher events,
+                           ObjectProvider<KafkaAdminStatsService> kafkaStats) {
         this.jdbc = jdbc;
         this.access = access;
         this.audit = audit;
@@ -54,6 +65,8 @@ public class AppAdminService {
         this.statuses = statuses;
         this.usage = usage;
         this.clock = clock;
+        this.events = events;
+        this.kafkaStats = kafkaStats;
     }
 
     static String reason(String r) { return SipAdminService.reason(r); }
@@ -422,6 +435,39 @@ public class AppAdminService {
         return features.list();
     }
 
+    // ── official announcements (8 Dec: "whatsapp if any new feature launches it posts status which can be
+    // viewed by all users and chat as well") ───────────────────────────────────────────────────────────
+    @Transactional
+    public Map<String, Object> postAnnouncement(AuthenticatedUser me, String text, String reasonText) {
+        access.requireSuperAdmin(me);
+        String why = reason(reasonText);
+        String body = text == null ? "" : text.trim();
+        if (body.isEmpty()) throw ApiException.badRequest("Announcement text is required.");
+        if (body.length() > 2000) throw ApiException.badRequest("Announcement text is too long.");
+        Instant now = clock.instant();
+        Timestamp nowTs = ts(now);
+        UUID postId = UUID.randomUUID();
+        jdbc.update("insert into channel_post (id, channel_id, author_id, text, created_at) values (?, ?, ?, ?, ?)",
+                postId, OfficialAccount.CHANNEL_ID, OfficialAccount.USER_ID, body, nowTs);
+        UUID statusId = UUID.randomUUID();
+        // The mobile app's status payload is framed as JSON (StatusBody: kind/text/bg/sentAt) - see
+        // features/status/model.ts encodeStatusBody/decodeStatusBody - even though it isn't really
+        // encrypted for a plain text status (only media gets a secretbox key inside the payload). This
+        // account's status is deliberately plaintext, never real ciphertext: only this super-admin-gated
+        // endpoint can write one (see StatusVisibility and OfficialAccount.STATUS_AUDIENCE_EVERYONE).
+        String payloadJson = "{\"kind\":\"text\",\"text\":\"" + jsonEscape(body) + "\",\"bg\":\"#4F6BFF\",\"sentAt\":\""
+                + now.toString() + "\"}";
+        jdbc.update("insert into status_post (id, author_id, content_type, ciphertext, audience, created_at, expires_at) values (?, ?, ?, ?, ?, ?, ?)",
+                statusId, OfficialAccount.USER_ID, "text", payloadJson.getBytes(StandardCharsets.UTF_8),
+                OfficialAccount.STATUS_AUDIENCE_EVERYONE, nowTs, ts(now.plus(Duration.ofHours(24))));
+        audit.record(me.userId(), me.deviceId(), "APP_ADMIN_ANNOUNCEMENT_POSTED", "official-account", postId.toString(), "SUCCESS", why);
+        // 10 Dec: closes the "chat as well" part of the original 8 Dec request (see comment above) - delivers this
+        // same text as a real direct chat message to every active user, via AnnouncementChatFanOut, after this
+        // transaction commits (large fan-out; must not hold up this HTTP response or this DB transaction).
+        events.publishEvent(new DomainEvents.AnnouncementPosted(body, now));
+        return Map.of("channelPostId", postId, "statusId", statusId);
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────────────────────────────────
     private Page page(List<Map<String, Object>> rows, int pg) {
         boolean more = rows.size() > 50;
@@ -434,6 +480,38 @@ public class AppAdminService {
     }
 
     private static Timestamp ts(Instant i) { return Timestamp.from(i); }
+
+    /** Minimal JSON-string escaping for the official-announcement status payload (see postAnnouncement). */
+    private static String jsonEscape(String s) {
+        StringBuilder out = new StringBuilder(s.length() + 8);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"' -> out.append("\\\"");
+                case '\\' -> out.append("\\\\");
+                case '\n' -> out.append("\\n");
+                case '\r' -> out.append("\\r");
+                case '\t' -> out.append("\\t");
+                default -> { if (c < 0x20) out.append(String.format("\\u%04x", (int) c)); else out.append(c); }
+            }
+        }
+        return out.toString();
+    }
+
+    /** Super admin: consumer-group lag + publish/consume counters, or {enabled:false} when Kafka is off. */
+    public Map<String, Object> kafkaStats(AuthenticatedUser me) {
+        access.requireSuperAdmin(me);
+        KafkaAdminStatsService svc = kafkaStats.getIfAvailable();
+        if (svc == null) return Map.of("enabled", false);
+        KafkaAdminStatsService.Stats s = svc.stats();
+        List<Map<String, Object>> groupRows = new ArrayList<>();
+        for (KafkaAdminStatsService.GroupStats g : s.groups()) {
+            groupRows.add(mapOf("group", g.group(), "topic", g.topic(), "partitionCount", g.partitionCount(),
+                    "lag", g.hasCommittedOffsets() ? g.lag() : null, "active", g.hasCommittedOffsets()));
+        }
+        return mapOf("enabled", true, "published", s.published(), "consumedTotal", s.consumedTotal(),
+                "publishFailed", s.publishFailed(), "groups", groupRows);
+    }
 
     private static Map<String, Object> mapOf(Object... kv) {
         Map<String, Object> m = new LinkedHashMap<>();

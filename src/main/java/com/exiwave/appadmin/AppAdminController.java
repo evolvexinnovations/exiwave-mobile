@@ -23,6 +23,7 @@ public class AppAdminController {
     public record Reason(String reason) {}
     public record Ban(UUID userId, Integer days, String reason) {}
     public record Switch(boolean enabled, String message, String reason) {}
+    public record Announcement(String text, String reason) {}
 
     @GetMapping("/overview")
     @Operation(summary = "Totals, daily series (active people, messages, calls, games…), app versions and platforms")
@@ -133,5 +134,17 @@ public class AppAdminController {
     @Operation(summary = "Super admin: turn an app feature on or off for everyone — reason required, audited")
     public ApiResponse<List<FeatureSwitches.View>> setSwitch(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable String key, @RequestBody Switch req) {
         return ApiResponse.ok(app.setSwitch(me, key, req.enabled(), req.message(), req.reason()));
+    }
+
+    @PostMapping("/announcements")
+    @Operation(summary = "Super admin: post a feature announcement that reaches every user — a post on the official ExiWave channel, a status everyone can see, and now a real direct chat message to every active user — reason required, audited")
+    public ApiResponse<Map<String, Object>> announce(@AuthenticationPrincipal AuthenticatedUser me, @RequestBody Announcement req) {
+        return ApiResponse.ok(app.postAnnouncement(me, req.text(), req.reason()));
+    }
+
+    @GetMapping("/kafka-stats")
+    @Operation(summary = "Super admin: consumer-group delay/lag and publish/consume counters for the Kafka message-delivery backbone (R&D phase) — {enabled:false} when Kafka is off")
+    public ApiResponse<Map<String, Object>> kafkaStats(@AuthenticationPrincipal AuthenticatedUser me) {
+        return ApiResponse.ok(app.kafkaStats(me));
     }
 }

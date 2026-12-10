@@ -91,10 +91,21 @@ public class AssistantService implements AccountDataEraser {
     public record Request(@NotBlank @Size(max = 4000) String text, @Size(max = 64) String timezone,
                           @Size(max = 8) String language, @Size(max = 10) List<Turn> history,
                           /** Chat snapshot the phone built for this question (E2E: only the app can read chats). Never stored. */
-                          @Size(max = 12_000) String chats) {
+                          @Size(max = 12_000) String chats,
+                          /** 8 Dec (owner): "no upload option in exi assistant" - a photo attached to this question, base64, never stored. */
+                          @Size(max = 8_000_000) String imageBase64,
+                          /** e.g. "image/jpeg"; required and validated against an allowlist when {@code imageBase64} is set. */
+                          @Size(max = 32) String imageMime) {
         /** Backwards-compatible constructor for callers/tests that only pass text + timezone. */
-        public Request(String text, String timezone) { this(text, timezone, null, null, null); }
-        public Request(String text, String timezone, String language, List<Turn> history) { this(text, timezone, language, history, null); }
+        public Request(String text, String timezone) { this(text, timezone, null, null, null, null, null); }
+        public Request(String text, String timezone, String language, List<Turn> history) { this(text, timezone, language, history, null, null, null); }
+        public Request(String text, String timezone, String language, List<Turn> history, String chats) { this(text, timezone, language, history, chats, null, null); }
+        private static final java.util.Set<String> ALLOWED_IMAGE_MIME = java.util.Set.of("image/jpeg", "image/png", "image/webp");
+        /** A {@code data:<mime>;base64,<data>} URL for {@link ExiPrompt}, or null when no (valid) image was attached. */
+        String imageDataUrl() {
+            if (imageBase64 == null || imageBase64.isBlank() || imageMime == null || !ALLOWED_IMAGE_MIME.contains(imageMime.toLowerCase())) return null;
+            return "data:" + imageMime.toLowerCase() + ";base64," + imageBase64;
+        }
     }
     public enum Status { DONE, NEEDS_CONFIRMATION, NEEDS_CLARIFICATION, NEEDS_CAPABILITY, UNSUPPORTED, FAILED }
 
@@ -224,7 +235,7 @@ public class AssistantService implements AccountDataEraser {
                 : conversations.recent(me.userId(), 10).stream().map(t -> new AssistantAnswerer.Turn(t.role(), t.content())).toList();
         boolean memoryOn = memory.isEnabled(me.userId());
         List<Map<String, Object>> messages = ExiPrompt.messages(req.text(), req.language(), zone, clock.instant().atZone(zone), memoryOn,
-                memoryOn ? memory.recall(me.userId(), 20) : List.of(), history, req.chats());
+                memoryOn ? memory.recall(me.userId(), 20) : List.of(), history, req.chats(), req.imageDataUrl());
         AssistantTools.Ctx ctx = new AssistantTools.Ctx(me, req, zone);
         List<Action> actions = new ArrayList<>();
         for (int round = 0; round < AssistantTools.MAX_ROUNDS; round++) {

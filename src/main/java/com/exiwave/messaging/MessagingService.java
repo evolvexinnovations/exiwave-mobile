@@ -46,6 +46,8 @@ public class MessagingService implements AccountDataEraser {
     private static final Logger log = LoggerFactory.getLogger(MessagingService.class);
     public static final String DIRECT = "DIRECT";
     public static final String GROUP = "GROUP";
+    /** Official-account announcement delivered as a real direct chat message (see official.AnnouncementChatFanOut). */
+    public static final String ANNOUNCEMENT_CONTENT_TYPE = "official.announcement";
     static final String RECEIPT = "receipt";
     /** "I read these on another device": sent to the reader's OTHER devices so their unread counts clear too. */
     static final String READ_SELF = "read-self";
@@ -148,6 +150,9 @@ public class MessagingService implements AccountDataEraser {
         applyTimer(draft, timers.ttlSeconds(DisappearingService.directKey(me.userId(), req.recipientUserId())), now);
         MessageEnvelope env = envelopes.save(draft);
         Instant expiresAt = env.getExpiresAt();
+        events.publishEvent(new DomainEvents.MessageCreated(env.getId(), DIRECT,
+                DisappearingService.directKey(me.userId(), req.recipientUserId()), me.userId(), req.recipientUserId(), null,
+                req.contentType(), env.getSequence(), now));
 
         // Recipient devices plus the sender's other devices (multi-device sync of outgoing messages).
         List<Device> targets = new ArrayList<>(devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(req.recipientUserId()));
@@ -229,6 +234,9 @@ public class MessagingService implements AccountDataEraser {
         applyTimer(draft, timers.ttlSeconds(DisappearingService.groupKey(req.groupId())), now);
         MessageEnvelope env = envelopes.save(draft);
         Instant expiresAt = env.getExpiresAt();
+        events.publishEvent(new DomainEvents.MessageCreated(env.getId(), GROUP,
+                DisappearingService.groupKey(req.groupId()), me.userId(), null, req.groupId(),
+                req.contentType(), env.getSequence(), now));
 
         Map<UUID, Boolean> notify = new HashMap<>();
         for (UUID r : recipients) notify.put(r, PolicyEvaluator.notifyNow(policies.snapshot(r), me.userId(), now));
@@ -257,6 +265,34 @@ public class MessagingService implements AccountDataEraser {
                 contentType, null, body, envelopes.nextSequence(), now, expiresAt));
         List<Device> targets = devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(toUserId);
         fanOut(env, targets, Map.of(), now, expiresAt, Map.of(), frameType);
+    }
+
+    /**
+     * Official-account announcement (AppAdminService.postAnnouncement, 10 Dec): a real direct chat message from
+     * ExiWave to one user. Not E2E - the official account has no device/keys to encrypt with, so the body is
+     * server-authored plaintext JSON in the envelope's own ciphertext field, same deliberate-plaintext precedent
+     * as this account's status post (see postAnnouncement's own comment). Delivered through the existing durable
+     * envelope+delivery+fanOut path, so it carries the same guarantees as any other message. The mobile client
+     * recognizes ANNOUNCEMENT_CONTENT_TYPE and renders it as an ordinary incoming text bubble from "ExiWave".
+     */
+    @Transactional
+    public void sendOfficialAnnouncement(UUID toUserId, String text, Instant postedAt) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("text", text);
+        payload.put("sentAt", postedAt.toString());
+        byte[] body;
+        try {
+            body = mapper.writeValueAsBytes(payload);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+        Instant now = clock.instant();
+        Instant expiresAt = now.plus(props.messaging().queueRetention());
+        MessageEnvelope env = envelopes.save(new MessageEnvelope(com.exiwave.official.OfficialAccount.USER_ID,
+                com.exiwave.official.OfficialAccount.USER_ID, "official:" + UUID.randomUUID(), DIRECT, toUserId, null,
+                ANNOUNCEMENT_CONTENT_TYPE, null, body, envelopes.nextSequence(), now, expiresAt));
+        List<Device> targets = devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(toUserId);
+        fanOut(env, targets, Map.of(), now, expiresAt, Map.of(), "message.new");
     }
 
     /** A system envelope for my own devices except the one acting (read sync between linked devices). */

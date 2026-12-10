@@ -27,23 +27,36 @@ import java.util.Map;
  * can relay, never a stack trace.
  *
  * Weather: Open-Meteo (open-meteo.com) — free, no API key, geocoding + forecast.
- * Web search: Tavily (tavily.com) — needs {@code exiwave.assistant.web-search-api-key}; without it the
- * tool reports search isn't configured yet (and the model should say so rather than guess).
+ * Web search: two interchangeable providers, tried in this order:
+ *   1. Google Programmable Search (Custom Search JSON API) — needs BOTH
+ *      {@code exiwave.assistant.google-search-api-key} and {@code exiwave.assistant.google-search-engine-id}
+ *      (the Programmable Search Engine's "cx" id from programmablesearchengine.google.com).
+ *   2. Tavily (tavily.com) — needs {@code exiwave.assistant.web-search-api-key}; also gives a synthesized
+ *      "answer" alongside the result links, which Google's API doesn't provide.
+ * Without either, the tool reports search isn't configured yet (and the model should say so rather than guess).
  */
 @Component
 public class WebLookup {
     private static final Logger log = LoggerFactory.getLogger(WebLookup.class);
     private final String searchKey;
+    private final String googleKey;
+    private final String googleCx;
     private final ObjectMapper mapper;
     private final HttpClient http;
 
-    public WebLookup(@Value("${exiwave.assistant.web-search-api-key:}") String searchKey, ObjectMapper mapper) {
+    public WebLookup(@Value("${exiwave.assistant.web-search-api-key:}") String searchKey,
+                      @Value("${exiwave.assistant.google-search-api-key:}") String googleKey,
+                      @Value("${exiwave.assistant.google-search-engine-id:}") String googleCx,
+                      ObjectMapper mapper) {
         this.searchKey = searchKey == null ? "" : searchKey.trim();
+        this.googleKey = googleKey == null ? "" : googleKey.trim();
+        this.googleCx = googleCx == null ? "" : googleCx.trim();
         this.mapper = mapper;
         this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).followRedirects(HttpClient.Redirect.NORMAL).build();
     }
 
-    public boolean searchConfigured() { return !searchKey.isEmpty(); }
+    private boolean googleConfigured() { return !googleKey.isEmpty() && !googleCx.isEmpty(); }
+    public boolean searchConfigured() { return googleConfigured() || !searchKey.isEmpty(); }
 
     // ------------------------------------------------------------------ weather
 
@@ -125,7 +138,37 @@ public class WebLookup {
     public Map<String, Object> search(String query) {
         String q = query == null ? "" : query.trim();
         if (q.isEmpty()) return Map.of("ok", false, "error", "No search query given.");
-        if (!searchConfigured()) return Map.of("ok", false, "error", "Web search isn't configured on this server yet.");
+        if (googleConfigured()) return googleSearch(q);
+        if (!searchKey.isEmpty()) return tavilySearch(q);
+        return Map.of("ok", false, "error", "Web search isn't configured on this server yet.");
+    }
+
+    /** Google Programmable Search (Custom Search JSON API) — 10 Dec: "Google integration for searching". */
+    private Map<String, Object> googleSearch(String q) {
+        try {
+            JsonNode j = get("https://www.googleapis.com/customsearch/v1?key=" + enc(googleKey) + "&cx=" + enc(googleCx) + "&num=5&q=" + enc(q));
+            if (j == null) return Map.of("ok", false, "error", "Search provider didn't respond.");
+            if (j.has("error")) {
+                log.warn("google search failed for '{}': {}", q, trunc(j.path("error").toString(), 200));
+                return Map.of("ok", false, "error", "Search provider returned an error.");
+            }
+            List<Map<String, Object>> results = new ArrayList<>();
+            for (JsonNode r : j.path("items")) {
+                results.add(Map.of("title", r.path("title").asText(""), "url", r.path("link").asText(""),
+                        "snippet", trunc(r.path("snippet").asText(""), 400)));
+            }
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("ok", true);
+            out.put("query", q);
+            out.put("results", results);
+            return out;
+        } catch (Exception e) {
+            log.warn("google search failed for '{}': {}", q, e.toString());
+            return Map.of("ok", false, "error", "Search failed.");
+        }
+    }
+
+    private Map<String, Object> tavilySearch(String q) {
         try {
             Map<String, Object> reqBody = Map.of("api_key", searchKey, "query", q, "max_results", 5, "include_answer", true, "search_depth", "basic");
             HttpRequest req = HttpRequest.newBuilder(URI.create("https://api.tavily.com/search"))

@@ -18,7 +18,7 @@ class JwtServiceTest {
     private static ExiWaveProperties props(String secret) {
         return new ExiWaveProperties(
                 new ExiWaveProperties.Security(secret, "exiwave", Duration.ofMinutes(15), Duration.ofDays(30), "pepper-pepper-pepper", List.of(), ""),
-                null, null, null, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null, null, null);
     }
 
     @Test

@@ -309,6 +309,18 @@ variable "web_search_secret_enabled" {
   default     = false
 }
 
+# 10 Dec: Google Programmable Search as a web-search provider for Exi, preferred over Tavily when set.
+variable "google_search_engine_id" {
+  description = "Google Programmable Search Engine id (\"cx\") from programmablesearchengine.google.com. Not secret - blank disables Google search (Exi falls back to Tavily, if configured)."
+  type        = string
+  default     = ""
+}
+variable "google_search_secret_enabled" {
+  description = "Set true after storing a Google Cloud API key (Custom Search JSON API enabled) in <name>/google-search-api-key. Needs google_search_engine_id set too."
+  type        = bool
+  default     = false
+}
+
 # 6 Dec: backup AI provider for Exi, used whenever the main one fails (no credit, bad key, quota, outage).
 variable "ai_fallback_base_url" {
   description = "Backup OpenAI-compatible endpoint, e.g. https://api.openai.com/v1. Empty = no backup."

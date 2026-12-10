@@ -62,6 +62,17 @@ final class ExiPrompt {
      */
     static List<Map<String, Object>> messages(String text, String language, ZoneId zone, ZonedDateTime now, boolean memoryOn, List<String> facts,
                                               List<AssistantAnswerer.Turn> history, String chats) {
+        return messages(text, language, zone, now, memoryOn, facts, history, chats, null);
+    }
+
+    /**
+     * @param imageDataUrl 8 Dec (owner): "no upload option in exi assistant" - a {@code data:<mime>;base64,<data>} URL for a
+     *                      photo the user attached to this question (null = none). Sent as an image content block on the
+     *                      final user message, OpenAI vision format; providers that don't support it simply ignore the extra
+     *                      field or the request fails over to the text-only fallback in {@link AssistantService}.
+     */
+    static List<Map<String, Object>> messages(String text, String language, ZoneId zone, ZonedDateTime now, boolean memoryOn, List<String> facts,
+                                              List<AssistantAnswerer.Turn> history, String chats, String imageDataUrl) {
         StringBuilder sys = new StringBuilder(PERSONA).append('\n').append(OpenAiCompatibleAnswerer.languageRule(language));
         sys.append("\n\nCurrent time for the user: ").append(now.format(NOW)).append(". Timezone: ").append(zone.getId()).append('.');
         sys.append(memoryOn ? "\nPersonal memory is ON." : "\nPersonal memory is OFF: you cannot save or recall facts or earlier conversations. If the user asks for that, call the memory tool anyway (the app will offer to enable memory).");
@@ -80,7 +91,14 @@ final class ExiPrompt {
             if (t == null || t.content() == null || t.content().isBlank()) continue;
             out.add(Map.of("role", "assistant".equals(t.role()) ? "assistant" : "user", "content", t.content().length() > 2000 ? t.content().substring(0, 2000) : t.content()));
         }
-        out.add(Map.of("role", "user", "content", text.length() > 4000 ? text.substring(0, 4000) : text));
+        String q = text.length() > 4000 ? text.substring(0, 4000) : text;
+        if (imageDataUrl != null && !imageDataUrl.isBlank()) {
+            out.add(Map.of("role", "user", "content", List.of(
+                    Map.of("type", "text", "text", q),
+                    Map.of("type", "image_url", "image_url", Map.of("url", imageDataUrl)))));
+        } else {
+            out.add(Map.of("role", "user", "content", q));
+        }
         return out;
     }
 }
