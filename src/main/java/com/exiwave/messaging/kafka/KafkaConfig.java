@@ -2,8 +2,6 @@ package com.exiwave.messaging.kafka;
 
 import com.exiwave.common.config.ExiWaveProperties;
 import org.apache.kafka.clients.CommonClientConfigs;
-import org.apache.kafka.clients.admin.AdminClient;
-import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.common.config.SaslConfigs;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -26,20 +24,17 @@ import java.util.Map;
  * autoconfiguration), kept off entirely unless {@code exiwave.kafka.enabled=true} — the app works
  * fully on the existing DB-driven delivery path without this. IAM SASL auth to Amazon MSK: the ECS
  * task role authenticates, so there's no Kafka secret to store or rotate (see infra/terraform/messaging.tf).
+ *
+ * 10 Dec: an AdminClient bean used to live here too (for the super-admin Kafka stats tab). Moved to be
+ * built lazily inside KafkaAdminStatsService instead, on first real use, not as a Spring @Bean - creating
+ * an AdminClient validates/parses {@code bootstrap.servers} synchronously and can throw right there, which
+ * as a @Bean method would fail the WHOLE application context on startup (this is the prime suspect for the
+ * 10 Dec circuit-breaker rollback). A stats page misbehaving must never be able to take the backend down.
  */
 @Configuration
 @EnableKafka
 @ConditionalOnProperty(prefix = "exiwave.kafka", name = "enabled", havingValue = "true")
 public class KafkaConfig {
-
-    /** Used by KafkaAdminStatsService (super-admin "Kafka" tab) to read consumer-group lag — never for data flow. */
-    @Bean
-    public AdminClient exiwaveKafkaAdminClient(ExiWaveProperties props) {
-        Map<String, Object> cfg = new HashMap<>();
-        cfg.put(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, props.kafka().bootstrapServers());
-        iamSasl(cfg);
-        return AdminClient.create(cfg);
-    }
 
     @Bean
     public ProducerFactory<String, String> exiwaveKafkaProducerFactory(ExiWaveProperties props) {

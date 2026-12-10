@@ -3,6 +3,7 @@ package com.exiwave.messaging.kafka;
 import com.exiwave.common.config.ExiWaveProperties;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.apache.kafka.clients.admin.AdminClient;
+import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.ListOffsetsResult;
 import org.apache.kafka.clients.admin.OffsetSpec;
 import org.apache.kafka.common.KafkaFuture;
@@ -10,7 +11,7 @@ import org.apache.kafka.common.TopicPartition;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
-import java.util.LinkedHashMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
@@ -26,6 +27,10 @@ import java.util.stream.Collectors;
  * actually committed, read straight from the cluster via AdminClient (admin/metadata only, no data path).
  * Only exists while {@code exiwave.kafka.enabled=true} (see KafkaConfig); AppAdminService treats this
  * bean's absence as "Kafka not enabled" and reports that plainly instead of a stack trace.
+ *
+ * The AdminClient itself is built lazily here, on first real use (a super admin opening the Kafka tab),
+ * never as a Spring {@code @Bean} - see the 10 Dec note on KafkaConfig: building it eagerly risked taking
+ * the whole backend down if the cluster config was ever briefly wrong, which is exactly what happened.
  */
 @Service
 @ConditionalOnProperty(prefix = "exiwave.kafka", name = "enabled", havingValue = "true")
@@ -33,14 +38,24 @@ public class KafkaAdminStatsService {
     /** The three consumer groups scaffolded in MessageEventConsumers; kept in one place in case more are added. */
     public static final List<String> CONSUMER_GROUPS = List.of("realtime-fanout", "push-dispatch", "receipt-aggregator");
 
-    private final AdminClient admin;
     private final ExiWaveProperties props;
     private final MeterRegistry metrics;
+    private volatile AdminClient admin;
 
-    public KafkaAdminStatsService(AdminClient admin, ExiWaveProperties props, MeterRegistry metrics) {
-        this.admin = admin;
+    public KafkaAdminStatsService(ExiWaveProperties props, MeterRegistry metrics) {
         this.props = props;
         this.metrics = metrics;
+    }
+
+    /** Lazy and cached - never invoked during Spring startup, only when stats() actually runs. */
+    private synchronized AdminClient adminClient() {
+        if (admin == null) {
+            Map<String, Object> cfg = new HashMap<>();
+            cfg.put(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, props.kafka().bootstrapServers());
+            KafkaConfig.iamSasl(cfg);
+            admin = AdminClient.create(cfg);
+        }
+        return admin;
     }
 
     public record GroupStats(String group, String topic, int partitionCount, long lag, boolean hasCommittedOffsets) {}
@@ -57,12 +72,13 @@ public class KafkaAdminStatsService {
 
     private GroupStats groupLag(String group, String topic) {
         try {
+            AdminClient client = adminClient();
             Map<TopicPartition, org.apache.kafka.clients.consumer.OffsetAndMetadata> committed =
-                    get(admin.listConsumerGroupOffsets(group).partitionsToOffsetAndMetadata());
+                    get(client.listConsumerGroupOffsets(group).partitionsToOffsetAndMetadata());
             if (committed.isEmpty()) return new GroupStats(group, topic, 0, 0, false);
             Map<TopicPartition, OffsetSpec> request = committed.keySet().stream()
                     .collect(Collectors.toMap(p -> p, p -> OffsetSpec.latest()));
-            ListOffsetsResult result = admin.listOffsets(request);
+            ListOffsetsResult result = client.listOffsets(request);
             long lag = 0;
             for (TopicPartition p : committed.keySet()) {
                 long endOffset = get(result.partitionResult(p)).offset();
@@ -71,7 +87,9 @@ public class KafkaAdminStatsService {
             }
             return new GroupStats(group, topic, committed.size(), lag, true);
         } catch (Exception e) {
-            // Cluster unreachable, group never started, etc. — show "unknown" rather than breaking the whole tab.
+            // Cluster unreachable, AdminClient failed to build, group never started, etc. — show "unknown"
+            // rather than breaking the whole tab, and never let this bubble past the request that asked for it.
+            admin = null; // rebuild next time, in case the cached client itself is the broken part
             return new GroupStats(group, topic, 0, -1, false);
         }
     }
