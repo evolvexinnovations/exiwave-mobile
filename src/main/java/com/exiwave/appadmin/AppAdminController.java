@@ -23,7 +23,7 @@ public class AppAdminController {
     public record Reason(String reason) {}
     public record Ban(UUID userId, Integer days, String reason) {}
     public record Switch(boolean enabled, String message, String reason) {}
-    public record Announcement(String text, String reason, String mediaKey, String mediaType) {}
+    public record Announcement(String text, String reason, String mediaKey, String mediaType, String title, List<String> destinations) {}
     public record MediaPresignRequest(String contentType) {}
 
     @GetMapping("/overview")
@@ -146,13 +146,19 @@ public class AppAdminController {
     @PostMapping("/announcements")
     @Operation(summary = "Super admin: post a feature announcement that reaches every user — a post on the official ExiWave channel, a status everyone can see, and now a real direct chat message to every active user — reason required, audited")
     public ApiResponse<Map<String, Object>> announce(@AuthenticationPrincipal AuthenticatedUser me, @RequestBody Announcement req) {
-        return ApiResponse.ok(app.postAnnouncement(me, req.text(), req.reason(), req.mediaKey(), req.mediaType()));
+        return ApiResponse.ok(app.postAnnouncement(me, req.title(), req.text(), req.reason(), req.mediaKey(), req.mediaType(), req.destinations()));
     }
 
     @GetMapping("/announcements")
-    @Operation(summary = "Super admin: the last 100 announcements posted, newest first, with deleted ones marked")
-    public ApiResponse<List<Map<String, Object>>> announcements(@AuthenticationPrincipal AuthenticatedUser me) {
+    @Operation(summary = "Super admin: totals plus the last 200 announcements (title, destinations, media, audience, chat delivery, status views), newest first")
+    public ApiResponse<Map<String, Object>> announcements(@AuthenticationPrincipal AuthenticatedUser me) {
         return ApiResponse.ok(app.listAnnouncements(me));
+    }
+
+    @GetMapping("/announcements/audience")
+    @Operation(summary = "Super admin: who an announcement would reach right now (active users, official channel followers)")
+    public ApiResponse<Map<String, Object>> announcementAudience(@AuthenticationPrincipal AuthenticatedUser me) {
+        return ApiResponse.ok(app.announcementAudience(me));
     }
 
     @PostMapping("/announcements/{announcementId}/remove")

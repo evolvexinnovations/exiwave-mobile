@@ -79,6 +79,9 @@ public class AnnouncementChatFanOut {
         }
         metrics.counter("exiwave.announcement.chat_sent").increment(sent);
         if (failed > 0) metrics.counter("exiwave.announcement.chat_failed").increment(failed);
+        // 11 Dec: the console's delivery numbers (real counts, not estimates).
+        try { jdbc.update("update official_announcement set chat_sent = ?, chat_failed = ? where id = ?", sent, failed, e.announcementId()); }
+        catch (RuntimeException ex) { log.warn("Couldn't record announcement delivery counts: {}", ex.toString()); }
         log.info("Official announcement delivered as chat message to {} users ({} failed)", sent, failed);
     }
 

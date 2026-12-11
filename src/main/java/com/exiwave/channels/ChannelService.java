@@ -70,7 +70,9 @@ public class ChannelService implements AccountDataEraser {
                               /* 3 Dec (added last): whose verified badge this is. */
                               String verifiedOrgName) {}
     public record PostView(UUID id, UUID channelId, String text, String linkUrl, boolean hasImage, Map<String, Long> reactions,
-                           String myReaction, Instant createdAt, Instant editedAt) {}
+                           String myReaction, Instant createdAt, Instant editedAt,
+                           /* 11 Dec: official announcements' image/video (public link); null on every other post. */
+                           String mediaUrl, String mediaType) {}
 
     // ------------------------------------------------------------------ channels
 
@@ -320,7 +322,9 @@ public class ChannelService implements AccountDataEraser {
     private PostView postView(ChannelEntities.Post p, List<ChannelEntities.Reaction> rx, UUID viewer) {
         Map<String, Long> counts = rx.stream().collect(Collectors.groupingBy(r -> r.emoji, TreeMap::new, Collectors.counting()));
         String mine = rx.stream().filter(r -> r.userId.equals(viewer)).map(r -> r.emoji).findFirst().orElse(null);
-        return new PostView(p.id, p.channelId, p.text, p.linkUrl, p.imageType != null, counts, mine, p.createdAt, p.editedAt);
+        boolean official = com.exiwave.official.OfficialAccount.USER_ID.equals(p.authorId) && p.mediaUrl != null && p.mediaUrl.startsWith("https://");
+        return new PostView(p.id, p.channelId, p.text, p.linkUrl, p.imageType != null, counts, mine, p.createdAt, p.editedAt,
+                official ? p.mediaUrl : null, official ? p.mediaType : null);
     }
 
     @Override public String domain() { return "channels"; }
