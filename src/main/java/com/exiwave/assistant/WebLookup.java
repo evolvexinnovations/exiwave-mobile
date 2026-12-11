@@ -44,10 +44,20 @@ public class WebLookup {
     private final ObjectMapper mapper;
     private final HttpClient http;
 
+    private final String serperKey;
+
+    /** Without Serper (older callers and tests). */
+    public WebLookup(String searchKey, String googleKey, String googleCx, ObjectMapper mapper) {
+        this(searchKey, googleKey, googleCx, "", mapper);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
     public WebLookup(@Value("${exiwave.assistant.web-search-api-key:}") String searchKey,
                       @Value("${exiwave.assistant.google-search-api-key:}") String googleKey,
                       @Value("${exiwave.assistant.google-search-engine-id:}") String googleCx,
+                      @Value("${exiwave.assistant.serper-api-key:}") String serperKey,
                       ObjectMapper mapper) {
+        this.serperKey = serperKey == null ? "" : serperKey.trim();
         this.searchKey = searchKey == null ? "" : searchKey.trim();
         this.googleKey = googleKey == null ? "" : googleKey.trim();
         this.googleCx = googleCx == null ? "" : googleCx.trim();
@@ -56,7 +66,7 @@ public class WebLookup {
     }
 
     private boolean googleConfigured() { return !googleKey.isEmpty() && !googleCx.isEmpty(); }
-    public boolean searchConfigured() { return googleConfigured() || !searchKey.isEmpty(); }
+    public boolean searchConfigured() { return !serperKey.isEmpty() || googleConfigured() || !searchKey.isEmpty(); }
 
     // ------------------------------------------------------------------ weather
 
@@ -135,20 +145,73 @@ public class WebLookup {
 
     // ------------------------------------------------------------------ web search
 
+    /**
+     * 11 Dec (owner: "fix search first"): every configured provider is tried in turn - Serper (Google results, cheapest),
+     * then Google's own API (closed to new customers; refuses new projects), then Tavily - and the first that works answers.
+     */
     public Map<String, Object> search(String query) {
         String q = query == null ? "" : query.trim();
         if (q.isEmpty()) return Map.of("ok", false, "error", "No search query given.");
-        // 11 Dec (owner: "still showing I can't fetch from Google"): Google's Custom Search API is closed to new
-        // customers and refuses new projects (HTTP 403), so a Google failure now falls through to Tavily when a
-        // Tavily key is set, instead of Exi telling the person to go and search themselves.
+        if (!searchConfigured()) return Map.of("ok", false, "error", "Web search isn't configured on this server yet.");
+        Map<String, Object> last = null;
+        if (!serperKey.isEmpty()) { last = serperSearch(q); if (Boolean.TRUE.equals(last.get("ok"))) return last; }
         if (googleConfigured()) {
-            Map<String, Object> g = googleSearch(q);
-            if (Boolean.TRUE.equals(g.get("ok")) || searchKey.isEmpty()) return g;
-            log.info("web search: Google failed ({}), trying Tavily", g.get("error"));
-            return tavilySearch(q);
+            if (last != null) log.info("web search: Serper failed ({}), trying Google", last.get("error"));
+            last = googleSearch(q); if (Boolean.TRUE.equals(last.get("ok"))) return last;
         }
-        if (!searchKey.isEmpty()) return tavilySearch(q);
-        return Map.of("ok", false, "error", "Web search isn't configured on this server yet.");
+        if (!searchKey.isEmpty()) {
+            if (last != null) log.info("web search: {} - trying Tavily", last.get("error"));
+            last = tavilySearch(q);
+        }
+        return last;
+    }
+
+    /**
+     * Serper (serper.dev): Google's results as JSON, ~$1 per 1,000. Besides the links it returns Google's "answer box"
+     * (e.g. today's gold rate) and knowledge panel, which the model can quote directly. Results for India by default.
+     */
+    private Map<String, Object> serperSearch(String q) {
+        try {
+            Map<String, Object> reqBody = Map.of("q", q, "gl", "in", "hl", "en", "num", 6);
+            HttpRequest req = HttpRequest.newBuilder(URI.create("https://google.serper.dev/search"))
+                    .timeout(Duration.ofSeconds(6)).header("Content-Type", "application/json").header("X-API-KEY", serperKey)
+                    .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(reqBody))).build();
+            HttpResponse<String> res = http.send(req, HttpResponse.BodyHandlers.ofString());
+            if (res.statusCode() / 100 != 2) {
+                log.warn("serper search failed: HTTP {} - {}", res.statusCode(), trunc(res.body(), 200));
+                return Map.of("ok", false, "error", res.statusCode() == 429 || res.statusCode() == 402 ? "Today's search limit has been reached. Try again later."
+                        : "Search provider returned an error (HTTP " + res.statusCode() + ").");
+            }
+            return serperResult(q, mapper.readTree(res.body()));
+        } catch (java.net.http.HttpTimeoutException e) {
+            log.warn("serper search timed out for '{}'", q);
+            return Map.of("ok", false, "error", "Search provider didn't respond in time.");
+        } catch (Exception e) {
+            log.warn("serper search failed for '{}': {}", q, e.toString());
+            return Map.of("ok", false, "error", "Search failed.");
+        }
+    }
+
+    /** Serper's JSON → the same shape as the other providers (answer + results). Package-private for tests. */
+    static Map<String, Object> serperResult(String q, JsonNode j) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        out.put("query", q);
+        JsonNode box = j.path("answerBox");
+        String answer = !box.path("answer").asText("").isBlank() ? box.path("answer").asText("")
+                : !box.path("snippet").asText("").isBlank() ? box.path("snippet").asText("") : "";
+        if (answer.isBlank() && !j.path("knowledgeGraph").path("description").asText("").isBlank()) {
+            answer = j.path("knowledgeGraph").path("title").asText("") + ": " + j.path("knowledgeGraph").path("description").asText("");
+        }
+        if (!answer.isBlank()) out.put("answer", trunc(answer, 600));
+        List<Map<String, Object>> results = new ArrayList<>();
+        for (JsonNode r : j.path("organic")) {
+            if (results.size() >= 6) break;
+            results.add(Map.of("title", r.path("title").asText(""), "url", r.path("link").asText(""),
+                    "snippet", trunc(r.path("snippet").asText(""), 400)));
+        }
+        out.put("results", results);
+        return out;
     }
 
     /** Google Programmable Search (Custom Search JSON API) — 10 Dec: "Google integration for searching". */

@@ -99,8 +99,9 @@ public class ChannelService implements AccountDataEraser {
     @Transactional(readOnly = true)
     public List<ChannelView> mine(AuthenticatedUser me) {
         return follows.findByUserId(me.userId()).stream()
-                // A deleted channel stays visible to its owner/admins (marked closed) so they can reopen it (2 Dec).
-                .map(f -> channels.findById(f.channelId).filter(c -> !c.isDeleted() || role(c.getId(), me.userId()) != null).map(c -> view(c, me.userId())).orElse(null))
+                // 11 Dec (owner): a deleted channel is gone for everyone - owner and admins included (was: kept
+                // "closed" for them with a Reopen button, which let any admin bring it back).
+                .map(f -> channels.findById(f.channelId).filter(c -> !c.isDeleted()).map(c -> view(c, me.userId())).orElse(null))
                 .filter(Objects::nonNull)
                 .sorted(Comparator.comparing((ChannelView v) -> v.lastPostAt() == null ? v.createdAt() : v.lastPostAt()).reversed())
                 .toList();
@@ -109,25 +110,22 @@ public class ChannelService implements AccountDataEraser {
     @Transactional(readOnly = true)
     public ChannelView get(AuthenticatedUser me, UUID id) {
         Channel c = channels.findById(id).orElseThrow(() -> ApiException.notFound("Channel"));
-        // Closed channels: only their owner/admins can open them (to reopen); everyone else gets "not found".
-        if (c.isDeleted() && role(id, me.userId()) == null) throw ApiException.notFound("Channel");
+        // 11 Dec: deleted = gone, for everyone (owner and admins too).
+        if (c.isDeleted()) throw ApiException.notFound("Channel");
         return view(c, me.userId());
     }
 
     /**
-     * Reopen a channel the owner deleted (2 Dec). Owner or admins only; it becomes public again with its followers
-     * and posts. The owner's channel limit still applies.
+     * 11 Dec (owner): deleting a channel is final - nobody can reopen it, not the owner and not an admin (the
+     * 2 Dec "closed, can reopen" behaviour let any admin revive a channel the owner had deleted). Kept only so
+     * older apps that still show a Reopen button get a clear answer. A channel ExiWave took down can only be
+     * restored by ExiWave (Admin Console).
      */
-    @Transactional
+    @Transactional(readOnly = true)
     public ChannelView reopen(AuthenticatedUser me, UUID id) {
         Channel c = channels.findById(id).orElseThrow(() -> ApiException.notFound("Channel"));
-        if (role(id, me.userId()) == null) throw ApiException.notFound("Channel");
-        if (!c.isDeleted()) return view(c, me.userId());
         if (c.isTakenDown()) throw ApiException.forbidden("ExiWave took this channel down. It can't be reopened.");
-        if (channels.countOwned(c.getOwnerId()) >= MAX_OWNED) throw ApiException.badRequest("The owner already runs " + MAX_OWNED + " channels.");
-        c.reopen(clock.instant());
-        channels.save(c);
-        audit.success(me.userId(), me.deviceId(), "CHANNEL_REOPENED", "channel", id.toString());
+        if (c.isDeleted() || role(id, me.userId()) == null) throw ApiException.notFound("Channel");
         return view(c, me.userId());
     }
 

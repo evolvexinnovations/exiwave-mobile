@@ -7,6 +7,7 @@ import org.springframework.http.MediaType;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -71,19 +72,20 @@ class ChannelsUsernamesCallLinksIT extends AbstractIT {
         deleteAs("/api/v1/channels/" + id, owner).andExpect(status(200));
         getAs("/api/v1/channels/" + id, fan).andExpect(status(404));
 
-        // 2 Dec: a deleted channel stays with its owner/admins, marked closed; only they can reopen it, and it is public again.
-        JsonNode adminMine = data(getAs("/api/v1/channels/mine", stranger).andExpect(status(200)).andReturn());
-        JsonNode closed = null;
-        for (JsonNode c : adminMine) if (c.get("id").asText().equals(id)) closed = c;
-        assertThat(closed).isNotNull();
-        assertThat(closed.get("closedAt").isNull()).isFalse();
+        // 11 Dec (owner): deleted = gone for everyone. Not in the owner's or an admin's list, can't be opened,
+        // and nobody - owner or admin - can reopen it.
+        for (Session who : List.of(owner, stranger, fan)) {
+            JsonNode mine = data(getAs("/api/v1/channels/mine", who).andExpect(status(200)).andReturn());
+            for (JsonNode c : mine) assertThat(c.get("id").asText()).isNotEqualTo(id);
+            getAs("/api/v1/channels/" + id, who).andExpect(status(404));
+        }
         assertThat(data(getAs("/api/v1/channels/directory?q=" + tag, fan).andReturn()).get("items").size()).isZero();
+        postJson("/api/v1/channels/" + id + "/reopen", stranger).andExpect(status(404));
+        postJson("/api/v1/channels/" + id + "/reopen", owner).andExpect(status(404));
         postJson("/api/v1/channels/" + id + "/reopen", fan).andExpect(status(404));
-        postJson("/api/v1/channels/" + id + "/posts", stranger, Map.of("text", "while closed")).andExpect(status(404));
-        JsonNode reopened = data(postJson("/api/v1/channels/" + id + "/reopen", stranger).andExpect(status(200)).andReturn());
-        assertThat(reopened.path("closedAt").isMissingNode() || reopened.path("closedAt").isNull()).isTrue();
-        assertThat(data(getAs("/api/v1/channels/" + id, fan).andExpect(status(200)).andReturn()).get("name").asText()).isEqualTo(name);
-        assertThat(data(getAs("/api/v1/channels/directory?q=" + tag, fan).andReturn()).get("items").size()).isEqualTo(1);
+        postJson("/api/v1/channels/" + id + "/posts", stranger, Map.of("text", "after delete")).andExpect(status(404));
+        postJson("/api/v1/channels/" + id + "/admins", owner, Map.of("userId", fan.userId().toString())).andExpect(status(404));
+        getAs("/api/v1/channels/" + id, fan).andExpect(status(404));
     }
 
     @Test

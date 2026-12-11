@@ -337,3 +337,10 @@ variable "ai_fallback_secret_enabled" {
   type        = bool
   default     = false
 }
+
+# 11 Dec: a bigger model on the main AI provider for hard Exi questions (explain, write, code, maths, plans).
+variable "ai_big_model" {
+  description = "Model id on the main provider (same base URL and key as ai_model) for hard questions. Blank = off."
+  type        = string
+  default     = ""
+}

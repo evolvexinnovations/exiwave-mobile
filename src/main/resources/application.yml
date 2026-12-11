@@ -254,6 +254,10 @@ exiwave:
     quota-zone: ${EXIWAVE_QUOTA_ZONE:Asia/Kolkata}
     # Longest Exi answer in tokens (≈ 0.75 words each).
     max-answer-tokens: ${EXIWAVE_AI_MAX_ANSWER_TOKENS:1800}
+    # 11 Dec: a bigger model on the main provider for hard questions (explain, write, code, maths, plans, long asks).
+    # Blank = off (every question uses EXIWAVE_AI_MODEL). If it fails, the usual model answers.
+    big-model: ${EXIWAVE_AI_BIG_MODEL:}
+    big-max-answer-tokens: ${EXIWAVE_AI_BIG_MAX_ANSWER_TOKENS:4000}
     # Image creation ("draw a cat on the moon"). Off unless provider = openai-compatible and a model is set.
     # A low-cost model is enough for chat pictures. Together AI example (checked 2 Dec 2026):
     #   EXIWAVE_IMAGE_BASE_URL=https://api.together.xyz/v1  EXIWAVE_IMAGE_MODEL=black-forest-labs/FLUX.1-schnell
@@ -280,6 +284,8 @@ exiwave:
     web-search-api-key: ${EXIWAVE_WEB_SEARCH_API_KEY:}                    # Tavily (tavily.com) or compatible
     google-search-api-key: ${EXIWAVE_GOOGLE_SEARCH_API_KEY:}              # Google Cloud API key, Custom Search JSON API enabled
     google-search-engine-id: ${EXIWAVE_GOOGLE_SEARCH_ENGINE_ID:}          # "cx" id from programmablesearchengine.google.com
+    # 11 Dec: optional Serper (serper.dev) key - tried first only when set. Production uses Tavily only (owner).
+    serper-api-key: ${EXIWAVE_SERPER_API_KEY:}
   # GIF & sticker search (proxied so the key never ships in the apps). Without a key the pickers say "not available".
   gifs:
     giphy-api-key: ${EXIWAVE_GIPHY_API_KEY:}

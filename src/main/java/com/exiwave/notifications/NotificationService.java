@@ -54,6 +54,8 @@ public class NotificationService implements AccountDataEraser {
     private final Clock clock;
     private final MeterRegistry metrics;
     private final com.exiwave.messaging.chatsettings.ChatSettingsRepositories.Settings chatSettings;
+    @org.springframework.beans.factory.annotation.Autowired private com.exiwave.messaging.MessagingRepositories.Deliveries deliveries;
+    @org.springframework.beans.factory.annotation.Autowired private com.exiwave.groups.GroupRepositories.Groups groups;
 
     public NotificationService(NotificationRepositories.Outbox outbox, NotificationRepositories.Preferences preferences,
                                DeviceRepository devices, UserRepository users, PresenceService presence, PushProvider provider,
@@ -108,17 +110,52 @@ public class NotificationService implements AccountDataEraser {
                 continue;
             }
             if (!type.equals(p.type())) metrics.counter("exiwave.push.downgraded", "reason", "online").increment();
+            // 11 Dec (owner): one notification per chat with a count, and the chat's name when the person allows it.
+            Map<String, String> data = "message.new".equals(type) ? chatPushData(p.data(), d.getId(), pref) : p.data();
             String dedupe = p.dedupeKey() + ":" + d.getId();
             if (dedupe.length() > 128) dedupe = dedupe.substring(0, 128);
             if (outbox.existsByDedupeKey(dedupe)) continue;
             try {
-                outbox.save(new PushOutbox(p.userId(), d.getId(), type, dedupe, writeData(p.data()), p.highPriority(), now));
+                outbox.save(new PushOutbox(p.userId(), d.getId(), type, dedupe, writeData(data), p.highPriority(), now));
                 metrics.counter("exiwave.push.enqueued", "type", type).increment();
             } catch (DataIntegrityViolationException dup) {
                 metrics.counter("exiwave.push.skipped", "reason", "duplicate").increment();
             }
         }
     }
+
+    /**
+     * 11 Dec (owner: "when there are multiple messages it should show the count instead of showering
+     * notifications"): a closed-app message push carries
+     * <ul>
+     *   <li>{@code unread} - how many messages in this chat this phone hasn't fetched yet (so the banner can say
+     *       "3 new messages"; ExpoPushProvider also gives every push of one chat the same Android tag, so each
+     *       new one replaces the last instead of stacking), and</li>
+     *   <li>{@code chatName} - the group's name, or the sender's ExiWave profile name, unless the person chose
+     *       "Nothing" for notification previews. Never any message text: the server can't read it.</li>
+     * </ul>
+     */
+    Map<String, String> chatPushData(Map<String, String> in, UUID deviceId, NotificationPreference pref) {
+        Map<String, String> out = new LinkedHashMap<>(in == null ? Map.of() : in);
+        try {
+            boolean group = "GROUP".equals(out.get("conversationType")) && !out.getOrDefault("groupId", "").isBlank();
+            long unread = group
+                    ? deliveries.countPendingInGroup(deviceId, UUID.fromString(out.get("groupId")), CONTROL_TYPES)
+                    : out.getOrDefault("senderId", "").isBlank() ? 1 : deliveries.countPendingFromSender(deviceId, UUID.fromString(out.get("senderId")), CONTROL_TYPES);
+            out.put("unread", String.valueOf(Math.max(1, Math.min(999, unread))));
+            if (pref.showsChatName()) {
+                String name = group
+                        ? groups.findById(UUID.fromString(out.get("groupId"))).map(com.exiwave.groups.GroupChat::getName).orElse("")
+                        : users.findById(UUID.fromString(out.get("senderId"))).map(User::getDisplayName).orElse("");
+                if (name != null && !name.isBlank()) out.put("chatName", name.length() > 60 ? name.substring(0, 60) : name);
+            }
+        } catch (RuntimeException e) {
+            metrics.counter("exiwave.push.chatdata_failed").increment();
+        }
+        return out;
+    }
+
+    private static final java.util.List<String> CONTROL_TYPES = java.util.List.copyOf(com.exiwave.messaging.MessagingService.CONTROL_CONTENT_TYPES);
 
     /** Pushed even to a device with an open socket: "customer waiting" and business notices have no realtime frame of their own. */
     private static final Set<String> PUSHED_WHILE_ONLINE = Set.of("business.handoff", "connect.notify");
@@ -233,8 +270,8 @@ public class NotificationService implements AccountDataEraser {
 
     // ------------------------------------------------------------------ preferences
 
-    public record PreferenceView(boolean messages, boolean calls, boolean groups, boolean status, boolean circles, boolean reminders, boolean security) {}
-    public record UpdatePreferences(Boolean messages, Boolean calls, Boolean groups, Boolean status, Boolean circles, Boolean reminders, Boolean security) {}
+    public record PreferenceView(boolean messages, boolean calls, boolean groups, boolean status, boolean circles, boolean reminders, boolean security, String previewLevel) {}
+    public record UpdatePreferences(Boolean messages, Boolean calls, Boolean groups, Boolean status, Boolean circles, Boolean reminders, Boolean security, String previewLevel) {}
 
     @Transactional(readOnly = true)
     public PreferenceView preferences(AuthenticatedUser me) {
@@ -245,11 +282,12 @@ public class NotificationService implements AccountDataEraser {
     public PreferenceView updatePreferences(AuthenticatedUser me, UpdatePreferences req) {
         NotificationPreference p = preferences.findById(me.userId()).orElseGet(() -> new NotificationPreference(me.userId()));
         p.apply(req.messages(), req.calls(), req.groups(), req.status(), req.circles(), req.reminders(), req.security());
+        p.setPreviewLevel(req.previewLevel());
         return view(preferences.save(p));
     }
 
     private static PreferenceView view(NotificationPreference p) {
-        return new PreferenceView(p.isMessages(), p.isCalls(), p.isGroups(), p.isStatus(), p.isCircles(), p.isReminders(), p.isSecurity());
+        return new PreferenceView(p.isMessages(), p.isCalls(), p.isGroups(), p.isStatus(), p.isCircles(), p.isReminders(), p.isSecurity(), p.getPreviewLevel());
     }
 
     // ------------------------------------------------------------------ maintenance

@@ -275,6 +275,7 @@ locals {
     { name = "EXIWAVE_AI_PROVIDER", value = var.ai_provider },    # "openai-compatible" turns on @Exi Q&A
     { name = "EXIWAVE_AI_BASE_URL", value = var.ai_base_url },
     { name = "EXIWAVE_AI_MODEL", value = var.ai_model },
+    { name = "EXIWAVE_AI_BIG_MODEL", value = var.ai_big_model }, # 11 Dec: hard Exi questions; blank = off
     { name = "EXIWAVE_AI_FALLBACK_BASE_URL", value = var.ai_fallback_base_url }, # backup AI when the main one fails (6 Dec)
     { name = "EXIWAVE_AI_FALLBACK_MODEL", value = var.ai_fallback_model },
     { name = "EXIWAVE_GOOGLE_SEARCH_ENGINE_ID", value = var.google_search_engine_id }, # Exi web search (10 Dec): Google Programmable Search "cx" id (not secret)

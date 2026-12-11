@@ -30,7 +30,9 @@ class AnnouncementsIT extends AbstractIT {
     private static boolean absent(JsonNode n, String field) { return n.path(field).isMissingNode() || n.path(field).isNull(); }
 
     private boolean officialChatArrived(Session user, String text) throws Exception {
-        for (int i = 0; i < 40; i++) {
+        // 11 Dec (CI): the chat leg goes to EVERY active user in batches; the CI database holds thousands of test
+        // users, so allow up to 30 s (it took longer than the old 4 s there).
+        for (int i = 0; i < 300; i++) {
             JsonNode envs = data(getAs("/api/v1/messages/sync?limit=100", user).andExpect(status(200)).andReturn()).get("envelopes");
             for (JsonNode e : envs) if ("official.announcement".equals(e.get("contentType").asText())
                     && new String(java.util.Base64.getDecoder().decode(e.get("ciphertext").asText())).contains(text)) return true;
@@ -67,7 +69,7 @@ class AnnouncementsIT extends AbstractIT {
         assertThat(officialChatArrived(user, text)).isTrue();
         String id = r.get("announcementId").asText();
         Integer sent = null;
-        for (int i = 0; i < 50 && sent == null; i++) { sent = jdbc.queryForObject("select chat_sent from official_announcement where id = ?::uuid", Integer.class, id); if (sent == null) Thread.sleep(100); }
+        for (int i = 0; i < 300 && sent == null; i++) { sent = jdbc.queryForObject("select chat_sent from official_announcement where id = ?::uuid", Integer.class, id); if (sent == null) Thread.sleep(100); }
         assertThat(sent).isNotNull().isPositive();
 
         JsonNode list = data(getAs("/api/v1/admin/app/announcements", admin).andExpect(status(200)).andReturn());
