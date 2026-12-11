@@ -53,6 +53,11 @@ public class ExiImages {
 
     public boolean enabled() { return provider.enabled() && settings.limit() > 0; }
 
+    /** 11 Dec: people with an UNLIMITED Exi grant make pictures without a limit (still 5 a minute, against abuse). */
+    private java.util.function.Predicate<UUID> unlimited = u -> false;
+    public void setUnlimited(java.util.function.Predicate<UUID> p) { this.unlimited = p == null ? u -> false : p; }
+    private boolean unlimited(UUID userId) { try { return unlimited.test(userId); } catch (RuntimeException e) { return false; } }
+
     LocalDate period() { return period(settings.period(), settings.zone(), clock); }
 
     static LocalDate period(Period p, java.time.ZoneId zone, Clock clock) {
@@ -61,6 +66,7 @@ public class ExiImages {
     }
 
     public Quota quota(UUID userId) {
+        if (unlimited(userId)) return new Quota(enabled(), settings.limit(), 0, settings.limit(), "unlimited");
         int used = Math.min(settings.limit(), quota.used(userId, KIND, period()));
         return new Quota(enabled(), settings.limit(), used, Math.max(0, settings.limit() - used), settings.period().name().toLowerCase());
     }
@@ -111,7 +117,8 @@ public class ExiImages {
         }
         rateLimiter.check("exi:image:" + userId, 5, Duration.ofMinutes(1));
         LocalDate p = period();
-        if (!quota.reserve(userId, KIND, p, settings.limit())) {
+        boolean free = unlimited(userId);
+        if (!free && !quota.reserve(userId, KIND, p, settings.limit())) {
             metrics.counter("exiwave.assistant.image", "outcome", "quota").increment();
             String used = settings.period() == Period.DAY ? l.usedAllDay : settings.period() == Period.MONTH ? l.usedAllMonth : l.usedAll;
             return new Result(Status.UNSUPPORTED, "image.generate", used.replace("{limit}", String.valueOf(settings.limit())) + "\n\n" + l.steps(prompt),
@@ -119,13 +126,13 @@ public class ExiImages {
         }
         Optional<ImageProvider.Image> img = provider.generate(prompt);
         if (img.isEmpty()) {
-            quota.refund(userId, KIND, p);   // a failed attempt doesn't count
+            if (!free) quota.refund(userId, KIND, p);   // a failed attempt doesn't count
             metrics.counter("exiwave.assistant.image", "outcome", "failed").increment();
             return new Result(Status.FAILED, "image.generate", l.failed + "\n\n" + l.steps(prompt), Map.of("reason", "provider_failed"), null);
         }
         metrics.counter("exiwave.assistant.image", "outcome", "ok").increment();
         Quota q = quota(userId);
-        String msg = q.remaining() == 0 ? l.lastOne.replace("{limit}", String.valueOf(q.limit()))
+        String msg = free ? firstSentence(l.done) : q.remaining() == 0 ? l.lastOne.replace("{limit}", String.valueOf(q.limit()))
                 : l.done.replace("{left}", String.valueOf(q.remaining())).replace("{limit}", String.valueOf(q.limit()));
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("imageBase64", Base64.getEncoder().encodeToString(img.get().bytes()));
@@ -133,10 +140,17 @@ public class ExiImages {
         data.put("prompt", prompt);
         data.put("remaining", q.remaining());
         data.put("limit", q.limit());
+        if (free) data.put("unlimited", true);
         return new Result(Status.DONE, "image.generate", msg, data, null);
     }
 
     public void erase(UUID userId) { quota.delete(userId); }
+
+    /** "Here's your image." from "Here's your image. You have {left} of {limit} images left." (any of the 4 languages). */
+    static String firstSentence(String s) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("^.*?[.।!](?=\\s|$)").matcher(s);
+        return m.find() ? m.group() : s;
+    }
 
     /** The day/month/total label for the quota endpoint. */
     public Settings settings() { return settings; }

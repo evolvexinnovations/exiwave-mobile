@@ -76,6 +76,22 @@ class ExiImagesTest {
         assertThat(ex.generate(UUID.randomUUID(), "a dog", "en").status()).isEqualTo(Status.DONE);
     }
 
+    /** 11 Dec (owner): an UNLIMITED Exi grant means no picture limit; everyone else keeps theirs. */
+    @Test void unlimitedGrantHasNoPictureLimit() {
+        ExiImages ex = images();
+        UUID vip = UUID.randomUUID();
+        ex.setUnlimited(u -> u.equals(vip));
+        for (int i = 0; i < 25; i++) assertThat(ex.generate(vip, "a cat on the moon", "en").status()).isEqualTo(Status.DONE);
+        var r = ex.generate(vip, "one more", "en");
+        assertThat(r.message()).isEqualTo("Here's your image.");
+        assertThat(r.data()).containsEntry("unlimited", true);
+        assertThat(ex.quota(vip).period()).isEqualTo("unlimited");
+        assertThat(quota.used(vip, "image", java.time.LocalDate.of(2000, 1, 1))).isZero();
+        for (int i = 0; i < 10; i++) ex.generate(me, "x", "en");
+        assertThat(ex.generate(me, "x", "en").status()).isEqualTo(Status.UNSUPPORTED);
+        assertThat(ExiImages.firstSentence("यह रही आपकी तस्वीर। आपके पास 3 बची हैं।")).isEqualTo("यह रही आपकी तस्वीर।");
+    }
+
     @Test void failedAttemptIsNotCounted() {
         provider.fail = true;
         var r = images().generate(me, "a lighthouse", "en");

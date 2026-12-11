@@ -76,6 +76,17 @@ public class ExiAccess {
         return Decision.no(Boolean.TRUE.equals(byAdmin) ? "beta_removed" : "beta_not_picked");
     }
 
+    /**
+     * 11 Dec (owner: "give unlimited image generation access for this number"): an UNLIMITED grant (Admin Console →
+     * ExiWave App → Exi beta) also lifts the picture limit - see ExiImages.
+     */
+    public boolean hasUnlimitedGrant(UUID userId) {
+        if (jdbc == null || userId == null) return false;
+        Integer n = jdbc.queryForObject("select count(*) from exi_access_grant g join app_user u on u.phone_e164 = g.phone_e164 where u.id = ? and g.plan = 'UNLIMITED'",
+                Integer.class, userId);
+        return n != null && n > 0;
+    }
+
     /** About 1 in {@code oneIn} is picked. Package-private for tests. */
     public boolean draw(int oneIn) { return oneIn <= 1 || random.nextInt(oneIn) == 0; }
 
