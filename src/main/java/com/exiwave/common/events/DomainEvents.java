@@ -65,5 +65,5 @@ public final class DomainEvents {
      * (removeChannelPost/removeStatus); this triggers AnnouncementChatFanOut to also retract the direct chat
      * message from every active user's chat list - a plaintext "official.retract" control envelope the client
      * matches by announcementId (see messageStore.ts), same spirit as an ordinary user's "delete for everyone". */
-    public record AnnouncementRetracted(UUID announcementId, java.time.Instant retractedAt) {}
+    public record AnnouncementRetracted(UUID announcementId, java.time.Instant postedAt, java.time.Instant retractedAt) {}
 }

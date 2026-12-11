@@ -56,6 +56,11 @@ public class MessagingService implements AccountDataEraser {
     /** "I read these on another device": sent to the reader's OTHER devices so their unread counts clear too. */
     static final String READ_SELF = "read-self";
     private static final Set<String> SYSTEM_CONTENT_TYPES = Set.of(RECEIPT, "group-event", READ_SELF);
+    /** 11 Dec security: the "official." content types are server-written only (the official account's
+     * announcement and its retraction) - the apps trust them to come from ExiWave, so no client may send one. */
+    static boolean reservedForClients(String contentType) {
+        return contentType != null && (SYSTEM_CONTENT_TYPES.contains(contentType) || contentType.startsWith("official."));
+    }
     /**
      * Client control envelopes (the app's CONTROL_TYPES in messageStore.ts): they change an existing message or chat
      * setting rather than being a new message, so they must never raise a "New message" banner. They still get the
@@ -131,7 +136,7 @@ public class MessagingService implements AccountDataEraser {
     @Transactional
     public SendResult sendDirect(AuthenticatedUser me, SendDirectRequest req, boolean deviceCheck) {
         rateLimiter.check("msg:send:" + me.userId(), 600, Duration.ofMinutes(1));
-        if (SYSTEM_CONTENT_TYPES.contains(req.contentType())) throw ApiException.badRequest("Reserved content type.");
+        if (reservedForClients(req.contentType())) throw ApiException.badRequest("Reserved content type.");
         Optional<MessageEnvelope> existing = envelopes.findBySenderIdAndClientMessageId(me.userId(), req.clientMessageId());
         if (existing.isPresent()) return duplicate(existing.get());
         if (me.userId().equals(req.recipientUserId())) {
@@ -218,7 +223,7 @@ public class MessagingService implements AccountDataEraser {
     @Transactional
     public SendResult sendGroup(AuthenticatedUser me, SendGroupRequest req, boolean deviceCheck) {
         rateLimiter.check("msg:send:" + me.userId(), 600, Duration.ofMinutes(1));
-        if (SYSTEM_CONTENT_TYPES.contains(req.contentType())) throw ApiException.badRequest("Reserved content type.");
+        if (reservedForClients(req.contentType())) throw ApiException.badRequest("Reserved content type.");
         Optional<MessageEnvelope> existing = envelopes.findBySenderIdAndClientMessageId(me.userId(), req.clientMessageId());
         if (existing.isPresent()) return duplicate(existing.get());
         if (!groups.canPost(req.groupId(), me.userId())) {
@@ -308,8 +313,10 @@ public class MessagingService implements AccountDataEraser {
 
     /** AppAdminService.deleteAnnouncement → AnnouncementChatFanOut: a quiet (no "new message" banner/push)
      * retraction, same population as the original announcement send. */
-    public void sendOfficialRetraction(UUID announcementId, UUID toUserId) {
-        Map<String, Object> payload = Map.of("announcementId", announcementId.toString());
+    public void sendOfficialRetraction(UUID announcementId, Instant postedAt, UUID toUserId) {
+        // sentAt too: announcements posted before 10 Dec's announcementId field carry only {text, sentAt}
+        // in their chat copy, so the app matches those by post time instead (see messageStore.ts).
+        Map<String, Object> payload = Map.of("announcementId", announcementId.toString(), "sentAt", postedAt.toString());
         byte[] body;
         try {
             body = mapper.writeValueAsBytes(payload);

@@ -531,19 +531,22 @@ public class AppAdminService {
         access.requireSuperAdmin(me);
         String why = reason(reasonText);
         List<Map<String, Object>> rows = jdbc.queryForList(
-                "select channel_post_id as \"channelPostId\", status_id as \"statusId\", deleted_at as \"deletedAt\" " +
+                "select channel_post_id as \"channelPostId\", status_id as \"statusId\", posted_at as \"postedAt\", deleted_at as \"deletedAt\" " +
                         "from official_announcement where id = ?", announcementId);
         if (rows.isEmpty()) throw ApiException.notFound("Announcement");
         if (rows.get(0).get("deletedAt") != null) throw ApiException.badRequest("Already deleted.");
         UUID channelPostId = (UUID) rows.get(0).get("channelPostId");
         UUID statusId = (UUID) rows.get(0).get("statusId");
+        Object postedRaw = rows.get(0).get("postedAt");
+        Instant postedAt = postedRaw instanceof Timestamp t ? t.toInstant()
+                : postedRaw instanceof java.time.OffsetDateTime o ? o.toInstant() : clock.instant();
         jdbc.update("update official_announcement set deleted_at = ?, deleted_by = ? where id = ?", ts(clock.instant()), me.userId(), announcementId);
         // Best-effort: either leg may already be gone (an admin removed it separately via moderation) -
         // that's not a reason to fail the whole delete.
         try { removeChannelPost(me, OfficialAccount.CHANNEL_ID, channelPostId, why); } catch (ApiException ignored) { }
         try { removeStatus(me, statusId, why); } catch (ApiException ignored) { }
         audit.record(me.userId(), me.deviceId(), "APP_ADMIN_ANNOUNCEMENT_DELETED", "official-account", announcementId.toString(), "SUCCESS", why);
-        events.publishEvent(new DomainEvents.AnnouncementRetracted(announcementId, clock.instant()));
+        events.publishEvent(new DomainEvents.AnnouncementRetracted(announcementId, postedAt, clock.instant()));
         return Map.of("deleted", true);
     }
 

@@ -102,7 +102,7 @@ public class AnnouncementChatFanOut {
             if (page.isEmpty()) break;
             for (UUID userId : page) {
                 try {
-                    messaging.sendOfficialRetraction(e.announcementId(), userId);
+                    messaging.sendOfficialRetraction(e.announcementId(), e.postedAt(), userId);
                     sent++;
                 } catch (Exception ex) {
                     failed++;
