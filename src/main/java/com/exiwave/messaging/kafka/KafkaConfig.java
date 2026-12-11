@@ -46,6 +46,11 @@ public class KafkaConfig {
         cfg.put(ProducerConfig.ACKS_CONFIG, "all");
         cfg.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true);
         cfg.put(ProducerConfig.MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION, 5);
+        // 11 Dec: never wait long for the cluster - send() blocks up to max.block.ms for metadata (default 60 s,
+        // which is what slowed message delivery). The event path is additive; a late event is worth nothing.
+        cfg.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, 3_000);
+        cfg.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, 10_000);
+        cfg.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, 30_000);
         iamSasl(cfg);
         return new DefaultKafkaProducerFactory<>(cfg);
     }

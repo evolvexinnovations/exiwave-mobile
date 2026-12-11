@@ -17,8 +17,13 @@ import java.util.concurrent.atomic.AtomicReference;
 public class KafkaPublishHealth {
     public record LastError(String type, String message, Instant at, String topic) {}
 
+    /** 11 Dec: after a failure, publishing pauses this long (one probe per pause) instead of failing every message. */
+    static final java.time.Duration COOL_DOWN = java.time.Duration.ofSeconds(60);
+
     private final Clock clock;
     private final AtomicReference<LastError> lastError = new AtomicReference<>();
+    private final AtomicReference<Instant> pausedUntil = new AtomicReference<>(Instant.EPOCH);
+    private final java.util.concurrent.atomic.AtomicLong skipped = new java.util.concurrent.atomic.AtomicLong();
 
     public KafkaPublishHealth(Clock clock) { this.clock = clock; }
 
@@ -27,7 +32,25 @@ public class KafkaPublishHealth {
         // or an IAM/SASL auth failure) in its own exception types more often than not.
         Throwable real = ex.getCause() != null ? ex.getCause() : ex;
         lastError.set(new LastError(real.getClass().getSimpleName(), String.valueOf(real.getMessage()), clock.instant(), topic));
+        pausedUntil.set(clock.instant().plus(COOL_DOWN));
     }
+
+    /** A publish went through: stop pausing. */
+    public void recordSuccess() { pausedUntil.set(Instant.EPOCH); }
+
+    /** True while publishing is paused after a failure; the first call after the pause lets one probe through. */
+    public boolean shouldSkip() {
+        Instant until = pausedUntil.get();
+        Instant now = clock.instant();
+        if (!now.isBefore(until)) {
+            // pause over: let exactly one caller probe, the rest keep skipping until it reports back
+            if (until.equals(Instant.EPOCH) || pausedUntil.compareAndSet(until, now.plus(COOL_DOWN))) return false;
+        }
+        skipped.incrementAndGet();
+        return true;
+    }
+
+    public long skipped() { return skipped.get(); }
 
     public LastError lastError() { return lastError.get(); }
 }

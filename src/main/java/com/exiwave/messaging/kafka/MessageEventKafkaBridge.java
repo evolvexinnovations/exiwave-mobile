@@ -44,8 +44,33 @@ public class MessageEventKafkaBridge {
         this.health = health;
     }
 
+    /**
+     * 11 Dec (owner: "before it used to deliver on time, after implementing [Kafka] it's behaving like this"):
+     * this listener used to call kafka.send() right here, on the sender's request thread - and send() blocks
+     * for up to max.block.ms (was the 60 s default) waiting for topic metadata, which never arrived (the topics
+     * didn't exist). Every message send held a server thread for a minute; under a burst the thread pool ran
+     * dry and sends, key fetches, syncs and acks all slowed down or timed out. Now: the publish runs on its
+     * own small worker (never the request thread, never the shared background pool), a full queue drops the
+     * event instead of waiting, the producer gives up after 3 s (KafkaConfig), and after a failure publishing
+     * pauses for a minute (KafkaPublishHealth) instead of failing on every message.
+     */
+    private final java.util.concurrent.ThreadPoolExecutor worker = new java.util.concurrent.ThreadPoolExecutor(
+            1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS, new java.util.concurrent.ArrayBlockingQueue<>(2000),
+            r -> { Thread t = new Thread(r, "kafka-bridge"); t.setDaemon(true); return t; },
+            (r, pool) -> metricsDropped());
+
+    private void metricsDropped() { metrics.counter("exiwave.kafka.publish_dropped", "topic", "message.created").increment(); }
+
+    @jakarta.annotation.PreDestroy
+    void stop() { worker.shutdownNow(); }
+
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
     public void onMessageCreated(DomainEvents.MessageCreated e) {
+        if (health.shouldSkip()) return;
+        worker.execute(() -> publish(e));
+    }
+
+    private void publish(DomainEvents.MessageCreated e) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("envelopeId", e.envelopeId().toString());
         payload.put("conversationType", e.conversationType());
@@ -59,8 +84,15 @@ public class MessageEventKafkaBridge {
         try {
             String json = mapper.writeValueAsString(payload);
             // Keyed by conversationKey: Kafka's per-partition ordering then matches per-conversation ordering.
-            kafka.send(props.kafka().topicMessageCreated(), e.conversationKey(), json);
-            metrics.counter("exiwave.kafka.published", "topic", "message.created").increment();
+            kafka.send(props.kafka().topicMessageCreated(), e.conversationKey(), json).whenComplete((ok, err) -> {
+                if (err == null) {
+                    health.recordSuccess();
+                    metrics.counter("exiwave.kafka.published", "topic", "message.created").increment();
+                } else {
+                    metrics.counter("exiwave.kafka.publish_failed", "topic", "message.created").increment();
+                    health.recordFailure(props.kafka().topicMessageCreated(), err);
+                }
+            });
         } catch (Exception ex) {
             // Never blocks or breaks the send path — the DB-driven delivery path (already committed) is
             // still the source of truth; a missed Kafka publish only delays the (not-yet-live) consumer path.

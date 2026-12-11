@@ -102,6 +102,8 @@ public class BusinessChatRuntime {
     private final RateLimiter rateLimiter;
     private final NamedParameterJdbcTemplate jdbc;
     private final TransactionTemplate tx;
+    /** 11 Dec: to re-read the business after a message is picked up (see processOne). */
+    @jakarta.persistence.PersistenceContext private jakarta.persistence.EntityManager em;
     private final ConnectProperties props;
     private final Clock clock;
     private final MeterRegistry metrics;
@@ -242,6 +244,14 @@ public class BusinessChatRuntime {
         if (r.envelopes().isEmpty()) return Step.EMPTY;
         InboundEnvelope env = r.envelopes().get(0);
         current.set(env.envelopeId());
+        // 11 Dec (BusinessTrustIT's intermittent CI failure): the business was read BEFORE the slow key load and the
+        // sync above, so a message that arrived in that gap was answered on stale state - e.g. still answering just
+        // after the subscription ended, or after the business was paused/suspended or renewed. Re-read it now that
+        // the message is in hand, so every decision below uses the business as it is at this moment.
+        if (em != null) {
+            em.refresh(b);
+            agent = new BusinessMessenger.Agent(b, agent.principal(), agent.receive(), agent.send());
+        }
         handle(agent, env);
         messaging.ack(agent.principal(), new AckRequest(List.of(new Ack(env.envelopeId(), DeliveryState.READ))));
         return Step.DONE;
