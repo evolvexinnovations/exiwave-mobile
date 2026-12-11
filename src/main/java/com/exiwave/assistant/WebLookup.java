@@ -138,7 +138,15 @@ public class WebLookup {
     public Map<String, Object> search(String query) {
         String q = query == null ? "" : query.trim();
         if (q.isEmpty()) return Map.of("ok", false, "error", "No search query given.");
-        if (googleConfigured()) return googleSearch(q);
+        // 11 Dec (owner: "still showing I can't fetch from Google"): Google's Custom Search API is closed to new
+        // customers and refuses new projects (HTTP 403), so a Google failure now falls through to Tavily when a
+        // Tavily key is set, instead of Exi telling the person to go and search themselves.
+        if (googleConfigured()) {
+            Map<String, Object> g = googleSearch(q);
+            if (Boolean.TRUE.equals(g.get("ok")) || searchKey.isEmpty()) return g;
+            log.info("web search: Google failed ({}), trying Tavily", g.get("error"));
+            return tavilySearch(q);
+        }
         if (!searchKey.isEmpty()) return tavilySearch(q);
         return Map.of("ok", false, "error", "Web search isn't configured on this server yet.");
     }
@@ -146,12 +154,16 @@ public class WebLookup {
     /** Google Programmable Search (Custom Search JSON API) — 10 Dec: "Google integration for searching". */
     private Map<String, Object> googleSearch(String q) {
         try {
-            JsonNode j = get("https://www.googleapis.com/customsearch/v1?key=" + enc(googleKey) + "&cx=" + enc(googleCx) + "&num=5&q=" + enc(q));
-            if (j == null) return Map.of("ok", false, "error", "Search provider didn't respond.");
-            if (j.has("error")) {
-                log.warn("google search failed for '{}': {}", q, trunc(j.path("error").toString(), 200));
-                return Map.of("ok", false, "error", "Search provider returned an error.");
+            HttpRequest req = HttpRequest.newBuilder(URI.create("https://www.googleapis.com/customsearch/v1?key=" + enc(googleKey) + "&cx=" + enc(googleCx) + "&num=5&q=" + enc(q)))
+                    .timeout(Duration.ofSeconds(6)).GET().build();
+            HttpResponse<String> res = http.send(req, HttpResponse.BodyHandlers.ofString());
+            if (res.statusCode() / 100 != 2) {
+                // 11 Dec: say WHY (it used to log only the status and tell Exi "didn't respond").
+                String why = googleReason(res.body());
+                log.warn("google search failed: HTTP {} - {}", res.statusCode(), why);
+                return Map.of("ok", false, "error", googleError(res.statusCode()), "status", res.statusCode());
             }
+            JsonNode j = mapper.readTree(res.body());
             List<Map<String, Object>> results = new ArrayList<>();
             for (JsonNode r : j.path("items")) {
                 results.add(Map.of("title", r.path("title").asText(""), "url", r.path("link").asText(""),
@@ -162,10 +174,28 @@ public class WebLookup {
             out.put("query", q);
             out.put("results", results);
             return out;
+        } catch (java.net.http.HttpTimeoutException e) {
+            log.warn("google search timed out for '{}'", q);
+            return Map.of("ok", false, "error", "Search provider didn't respond in time.");
         } catch (Exception e) {
             log.warn("google search failed for '{}': {}", q, e.toString());
             return Map.of("ok", false, "error", "Search failed.");
         }
+    }
+
+    /** What the person (via Exi) is told when Google refuses. Pure, unit-tested. */
+    static String googleError(int status) {
+        return switch (status) {
+            case 403 -> "Google search isn't available to this server (Google refused access).";
+            case 429 -> "Today's search limit has been reached. Try again later.";
+            case 400 -> "Google search isn't set up correctly on this server.";
+            default -> "Search provider returned an error (HTTP " + status + ").";
+        };
+    }
+
+    /** Google's own error message from its JSON body, for the server log. */
+    private String googleReason(String body) {
+        try { return trunc(mapper.readTree(body).path("error").path("message").asText(""), 200); } catch (Exception e) { return trunc(body, 200); }
     }
 
     private Map<String, Object> tavilySearch(String q) {
