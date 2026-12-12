@@ -99,6 +99,25 @@ public class MessagingService implements AccountDataEraser {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setTimers(DisappearingService.Timers timers) { if (timers != null) this.timers = timers; }
 
+    /** 12 Dec: re-sending unreadable group messages between members (setter-injected; absent in unit tests). */
+    private GroupResendPermits resendPermits;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setResendPermits(GroupResendPermits resendPermits) { this.resendPermits = resendPermits; }
+
+    /**
+     * A direct message one-to-one privacy refused, but that only recovers a GROUP message: a "resend" request to a
+     * fellow member, or that member's copy sent back for such a request. Never across a block.
+     */
+    private boolean groupRecovery(AuthenticatedUser me, SendDirectRequest req) {
+        UUID other = req.recipientUserId();
+        if (!groups.shareGroup(me.userId(), other) || relationships.isBlockedEitherDirection(me.userId(), other)) return false;
+        if ("resend".equals(req.contentType())) {
+            if (resendPermits != null) resendPermits.grant(other, me.userId());
+            return true;
+        }
+        return !CONTROL_CONTENT_TYPES.contains(req.contentType()) && resendPermits != null && resendPermits.consume(me.userId(), other);
+    }
+
     public MessagingService(MessagingRepositories.Envelopes envelopes, MessagingRepositories.Deliveries deliveries,
                             DeviceRepository devices, DeviceService deviceService, CommunicationAuthorizationService authz,
                             PolicyService policies, RelationshipQuery relationships, GroupMembershipQuery groups,
@@ -145,11 +164,14 @@ public class MessagingService implements AccountDataEraser {
         }
 
         Decision decision = authz.authorize(me.userId(), req.recipientUserId(), Channel.MESSAGE);
-        if (!decision.authorized()) {
+        // 12 Dec: recovering an unreadable group message goes through whatever the one-to-one rules say (quietly).
+        boolean recovery = !decision.authorized() && groupRecovery(me, req);
+        if (!decision.authorized() && !recovery) {
             metrics.counter("exiwave.messaging.rejected", "reason", decision.reason().name()).increment();
             // details.reason lets the app explain WHICH privacy setting refused it (never a block).
             throw MessageDenial.exception(decision);
         }
+        if (recovery) metrics.counter("exiwave.messaging.group_recovery", "type", "resend".equals(req.contentType()) ? "request" : "copy").increment();
         if (deviceCheck) requireAllDevices(me, req.deviceCiphertexts(), List.of(req.recipientUserId()));
         byte[] shared = decode(req.ciphertext());
         Map<UUID, byte[]> perDevice = decodeMap(req.deviceCiphertexts());
@@ -167,7 +189,7 @@ public class MessagingService implements AccountDataEraser {
         List<Device> targets = new ArrayList<>(devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(req.recipientUserId()));
         devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(me.userId()).stream()
                 .filter(d -> !d.getId().equals(me.deviceId())).forEach(targets::add);
-        int[] counts = fanOut(env, targets, perDevice, now, expiresAt, Map.of(req.recipientUserId(), decision.notifyAllowed()), "message.new");
+        int[] counts = fanOut(env, targets, perDevice, now, expiresAt, Map.of(req.recipientUserId(), !recovery && decision.notifyAllowed()), "message.new");
         metrics.counter("exiwave.messaging.accepted", "type", "direct").increment();
         countMessage("direct", req.contentType());
         return new SendResult(env.getId(), env.getClientMessageId(), env.getSequence(), now, expiresAt, counts[0], counts[1], false, env.getDisappearAt());
