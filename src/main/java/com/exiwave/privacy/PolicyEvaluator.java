@@ -16,6 +16,9 @@ import java.util.UUID;
  *       contact or ALLOW rule; EVERYONE allows (MESSAGE: unknownContactMode=REJECT denies non-contacts).</li>
  *   <li>Schedule (if enabled for the channel and no active OPEN override): outside every window
  *       denies, unless the person rule has bypassSchedule.</li>
+ *   <li>Timer Rule (12 Dec): inside the recipient's [start, end) period for the channel, ONE-TO-ONE traffic is
+ *       denied (TIMER_RULE) unless an OPEN override is active or the person rule has bypassSchedule. Evaluations
+ *       made for group features pass {@code oneToOne = false} and never see it. Expiry is just {@code now >= end}.</li>
  *   <li>Do Not Disturb: CALL is denied (DO_NOT_DISTURB) unless bypassQuietHours; MESSAGE is accepted
  *       with notify=false.</li>
  *   <li>Quiet hours: accepted, notify=false (both channels) unless bypassQuietHours.</li>
@@ -29,10 +32,15 @@ public final class PolicyEvaluator {
     public record Relationship(boolean recipientHasSenderAsContact, boolean recipientBlockedSender, boolean senderBlockedRecipient) {}
 
     public static Decision evaluate(PolicySnapshot p, UUID senderId, Relationship rel, Channel channel, Instant now) {
+        return evaluate(p, senderId, rel, channel, now, true);
+    }
+
+    /** @param oneToOne false when the question comes from a group feature: Timer Rules then don't apply. */
+    public static Decision evaluate(PolicySnapshot p, UUID senderId, Relationship rel, Channel channel, Instant now, boolean oneToOne) {
         long v = p.version();
         if (channel == Channel.VIDEO_CALL) {
             // A video call is first of all a call; only VIDEO_CALL-specific person rules/overrides add to that.
-            Decision asCall = evaluate(p, senderId, rel, Channel.CALL, now);
+            Decision asCall = evaluate(p, senderId, rel, Channel.CALL, now, oneToOne);
             if (!asCall.authorized()) return asCall;
             Optional<PolicySnapshot.PersonRule> vr = p.personRules().stream()
                     .filter(r -> r.subjectUserId().equals(senderId) && r.channel() == Channel.VIDEO_CALL).findFirst();
@@ -88,6 +96,9 @@ public final class PolicyEvaluator {
         boolean openOverride = override.isPresent() && "OPEN".equals(override.get().mode());
         if (scheduleEnabled && !openOverride && !bypassSchedule && !insideAnyWindow(p, channel, local)) {
             return Decision.deny(Decision.Reason.OUTSIDE_SCHEDULE, v);
+        }
+        if (oneToOne && !openOverride && !bypassSchedule && p.timerActive(channel, now)) {
+            return Decision.deny(Decision.Reason.TIMER_RULE, v);
         }
 
         boolean dnd = p.dndEnabled() && (p.dndUntil() == null || p.dndUntil().isAfter(now));

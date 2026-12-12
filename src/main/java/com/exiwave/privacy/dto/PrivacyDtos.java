@@ -17,7 +17,13 @@ public final class PrivacyDtos {
                              boolean callScheduleEnabled, boolean messageScheduleEnabled, boolean quietHoursEnabled,
                              LocalTime quietStart, LocalTime quietEnd, boolean dndEnabled, Instant dndUntil, String timezone,
                              boolean readReceiptsEnabled, List<PersonRuleView> people, List<WindowView> schedule,
-                             List<OverrideView> overrides, Instant updatedAt) {}
+                             List<OverrideView> overrides, Instant updatedAt,
+                             /** 12 Dec: Timer Rules with their status by the SERVER's clock, and that clock. */
+                             List<TimerRuleView> timerRules, Instant serverTime) {}
+
+    /** status: SCHEDULED (not started), ACTIVE (in force now) or EXPIRED (over - no longer restricts anything). */
+    public record TimerRuleView(Channel channel, Instant startsAt, Instant endsAt, String status) {}
+    public record SetTimerRule(@NotNull Instant startsAt, @NotNull Instant endsAt) {}
 
     public record PersonRuleView(UUID userId, Channel channel, boolean allow, boolean bypassSchedule,
                                  boolean bypassQuietHours, LocalTime windowStart, LocalTime windowEnd) {}

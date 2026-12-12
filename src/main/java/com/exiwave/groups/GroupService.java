@@ -234,7 +234,8 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
                 continue;
             }
             if (count + sent >= MAX_MEMBERS) { skipped++; continue; }
-            if (!authz.authorize(me.userId(), userId, Channel.MESSAGE).authorized()) { skipped++; continue; }
+            // 12 Dec: a group feature - Timer Rules (one-to-one only) don't stop anyone being added.
+            if (!authz.authorizeForGroup(me.userId(), userId, Channel.MESSAGE).authorized()) { skipped++; continue; }
             // "Who can add me to groups": when they don't allow this person to add them, send a private
             // invite they can accept from their chats list instead (WhatsApp behaviour).
             if (profilePrivacy != null && !profilePrivacy.canAddToGroups(userId, me.userId())) {

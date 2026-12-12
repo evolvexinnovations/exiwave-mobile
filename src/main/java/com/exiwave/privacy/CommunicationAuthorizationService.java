@@ -37,6 +37,18 @@ public class CommunicationAuthorizationService {
     }
 
     public Decision authorize(UUID senderId, UUID recipientId, Channel channel) {
+        return authorize(senderId, recipientId, channel, true);
+    }
+
+    /**
+     * 12 Dec: the same question asked by a GROUP feature (adding someone to a group, group calls, ...). Timer Rules
+     * apply to one-to-one chats only, so they are left out; everything else (blocks, base policy, ...) still counts.
+     */
+    public Decision authorizeForGroup(UUID senderId, UUID recipientId, Channel channel) {
+        return authorize(senderId, recipientId, channel, false);
+    }
+
+    private Decision authorize(UUID senderId, UUID recipientId, Channel channel, boolean oneToOne) {
         return timer.record(() -> {
             try {
                 if (!users.existsActive(recipientId)) return Decision.deny(Decision.Reason.RECIPIENT_UNAVAILABLE, 0);
@@ -45,13 +57,13 @@ public class CommunicationAuthorizationService {
                         relationships.isContact(recipientId, senderId),
                         relationships.isBlocked(recipientId, senderId),
                         relationships.isBlocked(senderId, recipientId));
-                Decision d = PolicyEvaluator.evaluate(snap, senderId, rel, channel, clock.instant());
+                Decision d = PolicyEvaluator.evaluate(snap, senderId, rel, channel, clock.instant(), oneToOne);
                 if (!d.authorized() && channel == Channel.MESSAGE
                         && (d.reason() == Decision.Reason.NOT_A_CONTACT || d.reason() == Decision.Reason.UNKNOWN_REJECTED)) {
                     ReplyWindow w = replyWindow.getIfAvailable();
                     if (w != null && w.isOpen(senderId, recipientId)) {
                         d = PolicyEvaluator.evaluate(snap, senderId, new PolicyEvaluator.Relationship(true, rel.recipientBlockedSender(), rel.senderBlockedRecipient()),
-                                channel, clock.instant());
+                                channel, clock.instant(), oneToOne);
                     }
                 }
                 metrics.counter("exiwave.policy.decision", "channel", channel.name(), "authorized", String.valueOf(d.authorized()),

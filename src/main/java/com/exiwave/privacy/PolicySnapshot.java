@@ -27,8 +27,38 @@ public record PolicySnapshot(
         boolean readReceiptsEnabled,
         List<PersonRule> personRules,
         List<ScheduleWindow> windows,
-        List<TemporaryOverride> overrides
+        List<TemporaryOverride> overrides,
+        /** 12 Dec: Timer Rules (one per channel at most). May be null in snapshots cached before the field existed. */
+        List<TimerRule> timerRules
 ) {
+    /** The snapshot as it was before Timer Rule periods (no rules). */
+    public PolicySnapshot(UUID userId, long version, BasePolicy callBase, BasePolicy messageBase, String unknownContactMode,
+                          boolean callScheduleEnabled, boolean messageScheduleEnabled, boolean quietHoursEnabled,
+                          LocalTime quietStart, LocalTime quietEnd, boolean dndEnabled, Instant dndUntil, String timezone,
+                          boolean readReceiptsEnabled, List<PersonRule> personRules, List<ScheduleWindow> windows,
+                          List<TemporaryOverride> overrides) {
+        this(userId, version, callBase, messageBase, unknownContactMode, callScheduleEnabled, messageScheduleEnabled,
+                quietHoursEnabled, quietStart, quietEnd, dndEnabled, dndUntil, timezone, readReceiptsEnabled, personRules,
+                windows, overrides, List.of());
+    }
+
+    /**
+     * A Timer Rule: one-to-one calls or messages to this user are held off from {@code start} (inclusive) to
+     * {@code end} (exclusive). Absolute instants - the same moment on every device and in every timezone.
+     */
+    public record TimerRule(Channel channel, Instant start, Instant end) {
+        public boolean activeAt(Instant now) { return start != null && end != null && !now.isBefore(start) && now.isBefore(end); }
+        public String status(Instant now) { return now.isBefore(start) ? "SCHEDULED" : now.isBefore(end) ? "ACTIVE" : "EXPIRED"; }
+    }
+
+    /** The Timer Rule for a channel that is in force right now, if any (VIDEO_CALL counts as CALL). */
+    public boolean timerActive(Channel channel, Instant now) {
+        if (timerRules == null) return false;
+        Channel c = channel == Channel.VIDEO_CALL ? Channel.CALL : channel;
+        for (TimerRule r : timerRules) if (r.channel() == c && r.activeAt(now)) return true;
+        return false;
+    }
+
     /**
      * A per-person rule. When {@code allow} is true and both window bounds are set, this person may
      * reach the user ONLY within [windowStart, windowEnd) in the user's timezone (end &lt;= start
