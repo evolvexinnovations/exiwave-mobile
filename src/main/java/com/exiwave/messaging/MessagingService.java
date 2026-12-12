@@ -530,7 +530,7 @@ public class MessagingService implements AccountDataEraser {
 
     // ------------------------------------------------------------------ keys
 
-    /** Fetching someone's key bundle is a MESSAGE-channel contact attempt and is authorized as such. */
+    /** Fetching someone's key bundle is a MESSAGE-channel contact attempt and is authorized as such - except between members of the same group. */
     @Transactional
     public DeviceDtos.KeyBundles keyBundles(AuthenticatedUser me, UUID userId) {
         rateLimiter.check("keys:fetch:" + me.userId(), 120, Duration.ofMinutes(10));
@@ -540,6 +540,15 @@ public class MessagingService implements AccountDataEraser {
             return deviceService.fetchKeyBundles(userId, me.deviceId());
         }
         Decision decision = authz.authorize(me.userId(), userId, Channel.MESSAGE);
+        // 12 Dec (owner: "in groups still messages are not decrypting", all before 10:30 am with Time rules 10:30-22:00):
+        // group messages are allowed by membership alone, but encrypting one for a member needs that member's keys,
+        // and the key fetch went through the one-to-one rules (time rules, "who can message me", unknown contacts).
+        // Outside those rules the sender got no keys, so the member's phone got no copy ("Waiting for this message", E1).
+        // People in a group together may always fetch each other's keys; a block still stops it.
+        if (!decision.authorized() && groups.shareGroup(me.userId(), userId) && !relationships.isBlockedEitherDirection(me.userId(), userId)) {
+            metrics.counter("exiwave.messaging.keys_via_group").increment();
+            return deviceService.fetchKeyBundles(userId);
+        }
         if (!decision.authorized()) throw MessageDenial.exception(decision);
         return deviceService.fetchKeyBundles(userId);
     }

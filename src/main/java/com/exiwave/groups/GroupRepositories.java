@@ -38,6 +38,9 @@ public final class GroupRepositories {
         List<GroupMember> findByUserId(UUID userId);
         @Query("select m.userId from GroupMember m where m.groupId = :groupId")
         List<UUID> memberIds(UUID groupId);
+        /** 12 Dec: whether two people are both members of at least one group that still exists. */
+        @Query("select count(a) > 0 from GroupMember a, GroupMember b, GroupChat g where a.groupId = b.groupId and g.id = a.groupId and g.deletedAt is null and a.userId = :a and b.userId = :b")
+        boolean shareGroup(UUID a, UUID b);
         @Modifying @Query("delete from GroupMember m where m.userId = :userId")
         int deleteByUserId(UUID userId);
     }

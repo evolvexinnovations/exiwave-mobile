@@ -623,6 +623,12 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
 
     @Override
     @Transactional(readOnly = true)
+    public boolean shareGroup(UUID a, UUID b) {
+        return a != null && b != null && members.shareGroup(a, b);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public List<UUID> memberIds(UUID groupId) {
         return members.memberIds(groupId);
     }

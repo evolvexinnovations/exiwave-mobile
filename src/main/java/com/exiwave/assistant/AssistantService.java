@@ -95,11 +95,19 @@ public class AssistantService implements AccountDataEraser {
                           /** 8 Dec (owner): "no upload option in exi assistant" - a photo attached to this question, base64, never stored. */
                           @Size(max = 8_000_000) String imageBase64,
                           /** e.g. "image/jpeg"; required and validated against an allowlist when {@code imageBase64} is set. */
-                          @Size(max = 32) String imageMime) {
+                          @Size(max = 32) String imageMime,
+                          /** 12 Dec: the app's id for this question + answer, so "Clear this prompt" can remove them from history. */
+                          @Size(max = 64) String exchangeId) {
         /** Backwards-compatible constructor for callers/tests that only pass text + timezone. */
-        public Request(String text, String timezone) { this(text, timezone, null, null, null, null, null); }
-        public Request(String text, String timezone, String language, List<Turn> history) { this(text, timezone, language, history, null, null, null); }
-        public Request(String text, String timezone, String language, List<Turn> history, String chats) { this(text, timezone, language, history, chats, null, null); }
+        public Request(String text, String timezone) { this(text, timezone, null, null, null, null, null, null); }
+        public Request(String text, String timezone, String language, List<Turn> history) { this(text, timezone, language, history, null, null, null, null); }
+        public Request(String text, String timezone, String language, List<Turn> history, String chats) { this(text, timezone, language, history, chats, null, null, null); }
+        public Request(String text, String timezone, String language, List<Turn> history, String chats, String imageBase64, String imageMime) { this(text, timezone, language, history, chats, imageBase64, imageMime, null); }
+        /** The exchange id as a UUID, or null when absent or malformed (it is only a label for clearing). */
+        public java.util.UUID exchangeUuid() {
+            if (exchangeId == null || exchangeId.isBlank()) return null;
+            try { return java.util.UUID.fromString(exchangeId.trim()); } catch (IllegalArgumentException e) { return null; }
+        }
         private static final java.util.Set<String> ALLOWED_IMAGE_MIME = java.util.Set.of("image/jpeg", "image/png", "image/webp");
         /** A {@code data:<mime>;base64,<data>} URL for {@link ExiPrompt}, or null when no (valid) image was attached. */
         String imageDataUrl() {
@@ -172,8 +180,8 @@ public class AssistantService implements AccountDataEraser {
         // Exi couldn't be reached: that question doesn't count.
         if (counted && UNREACHABLE.equals(result.message())) questions.giveBack(me.userId());
         if (result.status() != Status.NEEDS_CAPABILITY) {   // remembered only while Memory is on (ConversationHistoryService checks)
-            conversations.record(me.userId(), "user", req.text());
-            conversations.record(me.userId(), "assistant", result.message());
+            conversations.record(me.userId(), "user", req.text(), req.exchangeUuid());
+            conversations.record(me.userId(), "assistant", result.message(), req.exchangeUuid());
         }
         return result;
     }

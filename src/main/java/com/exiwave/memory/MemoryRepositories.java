@@ -38,5 +38,8 @@ public final class MemoryRepositories {
         @Modifying @Query("delete from AssistantTurn t where t.userId = :userId")
         int deleteByUserId(UUID userId);
         long countByUserId(UUID userId);
+        /** Only this user's turns, only these exchanges. */
+        @Modifying @Query("delete from AssistantTurn t where t.userId = :userId and t.exchangeId in :exchangeIds")
+        int deleteExchanges(UUID userId, java.util.Collection<UUID> exchangeIds);
     }
 }

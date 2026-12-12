@@ -58,11 +58,15 @@ public final class MemoryEntities {
         @Column(nullable = false, length = 16) private String role;
         @Column(nullable = false, length = 2000) private String content;
         @Column(name = "created_at", nullable = false) private Instant createdAt;
+        /** The app's id for the question + answer pair this turn belongs to (null for older turns). */
+        @Column(name = "exchange_id") private UUID exchangeId;
 
         protected Turn() {}
-        public Turn(UUID userId, String role, String content, Instant now) {
-            this.id = UUID.randomUUID(); this.userId = userId; this.role = role; this.content = content; this.createdAt = now;
+        public Turn(UUID userId, String role, String content, Instant now) { this(userId, role, content, now, null); }
+        public Turn(UUID userId, String role, String content, Instant now, UUID exchangeId) {
+            this.id = UUID.randomUUID(); this.userId = userId; this.role = role; this.content = content; this.createdAt = now; this.exchangeId = exchangeId;
         }
+        public UUID getExchangeId() { return exchangeId; }
         public UUID getId() { return id; }
         public UUID getUserId() { return userId; }
         public String getRole() { return role; }
