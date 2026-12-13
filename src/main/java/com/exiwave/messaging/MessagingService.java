@@ -555,7 +555,30 @@ public class MessagingService implements AccountDataEraser {
     /** Fetching someone's key bundle is a MESSAGE-channel contact attempt and is authorized as such - except between members of the same group. */
     @Transactional
     public DeviceDtos.KeyBundles keyBundles(AuthenticatedUser me, UUID userId) {
-        rateLimiter.check("keys:fetch:" + me.userId(), 120, Duration.ofMinutes(10));
+        // 13 Dec (owner: "in groups some messages don't decrypt, some don't show at all for a few members"): a group
+        // message needs one key fetch per member, and the app refreshes them every minute, so 120 per 10 minutes ran
+        // out within minutes in an active group. Over the limit the app skipped those members and they got
+        // "Waiting for this message (E1)". New apps fetch a whole group in one request (keyBundlesMany); this limit
+        // is raised for the older apps still fetching one person at a time.
+        rateLimiter.check("keys:fetch:" + me.userId(), 1500, Duration.ofMinutes(10));
+        return keyBundlesUnlimited(me, userId);
+    }
+
+    /** Key bundles of several people in one go (a group's members): one rate-limit hit per request, not per person. */
+    @Transactional
+    public DeviceDtos.KeyBundlesMany keyBundlesMany(AuthenticatedUser me, List<UUID> userIds) {
+        rateLimiter.check("keys:many:" + me.userId(), 600, Duration.ofMinutes(10));
+        List<DeviceDtos.KeyBundles> out = new ArrayList<>();
+        List<UUID> denied = new ArrayList<>();
+        for (UUID u : new java.util.LinkedHashSet<>(userIds)) {
+            try { out.add(keyBundlesUnlimited(me, u)); }
+            catch (ApiException e) { denied.add(u); }
+        }
+        if (!denied.isEmpty()) metrics.counter("exiwave.messaging.keys_denied").increment(denied.size());
+        return new DeviceDtos.KeyBundlesMany(out, denied);
+    }
+
+    private DeviceDtos.KeyBundles keyBundlesUnlimited(AuthenticatedUser me, UUID userId) {
         if (userId.equals(me.userId())) {
             // My own other devices (e.g. a linked web device): the phone encrypts its sent messages to them too,
             // so they appear there. No contact authorization applies to yourself; never return the calling device.
