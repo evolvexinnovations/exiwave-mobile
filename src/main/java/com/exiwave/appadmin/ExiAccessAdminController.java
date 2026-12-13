@@ -112,6 +112,19 @@ public class ExiAccessAdminController {
         return ApiResponse.ok(exi.overview());
     }
 
+    public record GroupRewardReq(boolean enabled, int minMembers, int days, int dailyLimit, String reason) {}
+
+    @PutMapping("/group-reward")
+    @Operation(summary = "Super admin: Exi for admins of big groups - on/off, group size, how many days, prompts a day; reason required, audited")
+    public ApiResponse<ExiAccess.Overview> groupReward(@AuthenticationPrincipal AuthenticatedUser me, @RequestBody GroupRewardReq req) {
+        access.requireSuperAdmin(me);
+        String why = AppAdminService.reason(req.reason());
+        exi.saveGroupReward(new ExiAccess.GroupReward(req.enabled(), req.minMembers(), req.days(), req.dailyLimit()), me.userId());
+        audit.record(me.userId(), me.deviceId(), "EXI_GROUP_REWARD_SAVED", "exi", "group-reward", "SUCCESS",
+                (req.enabled() ? "ON" : "OFF") + " min=" + req.minMembers() + " days=" + req.days() + " daily=" + req.dailyLimit() + " | " + why);
+        return ApiResponse.ok(exi.overview());
+    }
+
     public record RevokeReq(String phoneNumber, String reason) {}
 
     @PostMapping("/grants/remove")
