@@ -59,6 +59,13 @@ public class BusinessAccountService {
     private final SecretCipher cipher;
     private final ConnectAccess access;
     private final RateLimiter rateLimiter;
+
+    // 13 Dec (owner): businesses aren't launched yet. While the "Businesses in the app" switch is off nobody can find
+    // them (search, profiles, shops). Optional so tests building this by hand still work.
+    private com.exiwave.appadmin.FeatureSwitches features;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setFeatureSwitches(com.exiwave.appadmin.FeatureSwitches features) { this.features = features; }
+    private boolean businessesHidden() { return features != null && !features.isOn(com.exiwave.appadmin.FeatureSwitches.BUSINESSES); }
     private final AuditService audit;
     private final Clock clock;
     private final com.exiwave.connect.trust.TrustGate trust;
@@ -212,6 +219,7 @@ public class BusinessAccountService {
     @Transactional(readOnly = true)
     public PageResponse<BusinessDirectoryEntry> directory(AuthenticatedUser me, String q, int page, int size) {
         rateLimiter.check("business:search:" + me.userId(), 60, Duration.ofMinutes(1));
+        if (businessesHidden()) return new PageResponse<>(List.of(), Math.max(page, 0), size, 0, 0, false);
         Page<BusinessAccount> p = accounts.findAll(search(q, true), PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 50), Sort.by("displayName")));
         Map<UUID, Organization> byOrg = new HashMap<>();
         orgs.findAllById(p.getContent().stream().map(BusinessAccount::getOrgId).collect(java.util.stream.Collectors.toSet())).forEach(o -> byOrg.put(o.getId(), o));
@@ -223,6 +231,7 @@ public class BusinessAccountService {
     @Transactional(readOnly = true)
     public BusinessDirectoryEntry byHandle(AuthenticatedUser me, String handle) {
         rateLimiter.check("business:search:" + me.userId(), 60, Duration.ofMinutes(1));
+        if (businessesHidden()) throw ApiException.notFound("Business");
         String h = handle == null ? "" : handle.trim().replaceFirst("^@", "");
         BusinessAccount b = accounts.findByHandleIgnoreCase(h).orElseThrow(() -> ApiException.notFound("Business"));
         Organization o = orgs.findById(b.getOrgId()).orElse(null);
