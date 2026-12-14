@@ -9,7 +9,7 @@ on:
 jobs:
   owasp:
     name: OWASP dependency-check
-    runs-on: [exigit-job-host]
+    runs-on: [exigit-hosted]
     timeout-minutes: 40
     steps:
       - name: Check out the code
