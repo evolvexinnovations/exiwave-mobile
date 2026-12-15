@@ -5,8 +5,8 @@
 # step as HTTPS_PROXY/HTTP_PROXY and NO_PROXY. curl honours those (so ./mvnw's own download of
 # Maven works), but Java and Maven do not: Maven resolves repo.maven.apache.org directly, the VM
 # has no outside DNS, and the build fails with "Unknown host". This writes ~/.m2/settings.xml with
-# the same proxy (host and port only; never credentials) and then runs ./mvnw with the arguments
-# given. Local addresses (the integration tests' PostgreSQL and Valkey) bypass it.
+# the same proxy (host and port only; never credentials) and then runs ./mvnw with it (-s) and the
+# arguments given. Local addresses (the integration tests' PostgreSQL and Valkey) bypass it.
 #
 # Outside ExiGit (no HTTPS_PROXY) it writes nothing and is just ./mvnw.
 set -eu
@@ -54,6 +54,10 @@ if [ -n "$proxy" ]; then
 </settings>
 XML
   echo "maven.sh: Maven uses the job's egress proxy $host:$port"
+  # Maven finds ~/.m2 through Java's user.home, which comes from the VM's passwd entry, not $HOME;
+  # in the job VM they differ. So name the settings file and the local repository (the path the
+  # workflows cache) explicitly rather than relying on either.
+  exec ./mvnw -s "$settings" -Dmaven.repo.local="$HOME/.m2/repository" "$@"
 fi
 
 exec ./mvnw "$@"
