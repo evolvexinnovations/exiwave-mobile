@@ -316,15 +316,29 @@ resource "aws_iam_role" "web_deploy" {
   name  = "${local.name}-web-deploy"
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Effect    = "Allow"
-      Principal = { Federated = data.aws_iam_openid_connect_provider.github.arn }
-      Action    = "sts:AssumeRoleWithWebIdentity"
-      Condition = {
-        StringEquals = { "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com" }
-        StringLike   = { "token.actions.githubusercontent.com:sub" = var.web_github_subject }
-      }
-    }]
+    Statement = [
+      {
+        Effect    = "Allow"
+        Principal = { Federated = data.aws_iam_openid_connect_provider.github.arn }
+        Action    = "sts:AssumeRoleWithWebIdentity"
+        Condition = {
+          StringEquals = { "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com" }
+          StringLike   = { "token.actions.githubusercontent.com:sub" = var.web_github_subject }
+        }
+      },
+      # ExiGit (owner decision 2026-12-14): Exiwave-web's deploy run by ExiGit. Its job host's
+      # sandbox host assumes this role for one step of one job, bound by the job host's grant to
+      # the Exiwave-web repository's ExiGit ID, refs/heads/main, the deploy job and the production
+      # environment, and hands that step alone short-lived credentials inside its VM. Sessions are
+      # named exigit-job-<job id>-a<attempt>. Remove the GitHub statement above at the cut-over.
+      {
+        Sid       = "ExiGitJobHostOnly"
+        Effect    = "Allow"
+        Principal = { AWS = var.exigit_job_host_role_arn }
+        Action    = "sts:AssumeRole"
+        Condition = { StringLike = { "sts:RoleSessionName" = "exigit-job-*" } }
+      },
+    ]
   })
 }
 

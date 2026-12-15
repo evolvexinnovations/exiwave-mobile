@@ -46,6 +46,34 @@ data "aws_iam_policy_document" "gha_assume" {
       values = ["repo:evolvexinnovations@189187012/exiwave@1418462015:*"]
     }
   }
+
+  # ExiGit (owner decision 2026-12-14): the same deploy, run by ExiGit instead of GitHub Actions.
+  # ExiGit has no GitHub OIDC token; its job host's sandbox host assumes this role for one step of
+  # one job (ExiGit internal/sandbox/awscreds) and hands that step alone short-lived STS
+  # credentials inside its Firecracker VM, which cannot reach the instance metadata service. The
+  # job host's grant binds the role to this repository's ExiGit ID, refs/heads/main, the deploy
+  # job and the production environment. Sessions are named exigit-job-<job id>, so CloudTrail
+  # names the ExiGit job behind every call. Remove the GitHub statement above at the cut-over.
+  statement {
+    sid     = "ExiGitJobHostOnly"
+    effect  = "Allow"
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "AWS"
+      identifiers = [var.exigit_job_host_role_arn]
+    }
+    condition {
+      test     = "StringLike"
+      variable = "sts:RoleSessionName"
+      values   = ["exigit-job-*"]
+    }
+  }
+}
+
+variable "exigit_job_host_role_arn" {
+  type        = string
+  default     = "arn:aws:iam::345594562922:role/exigit-kvm-lab"
+  description = "The ExiGit job host's instance role: the only ExiGit principal that may assume the deploy role."
 }
 
 resource "aws_iam_role" "gha_deploy" {

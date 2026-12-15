@@ -1,0 +1,93 @@
+# ExiWave backend deploy on ExiGit, from .github/workflows/deploy.yml (owner decisions 2026-12-14).
+#
+# Trigger: for now only a run started by hand (owner decision 2026-12-15: the first ExiGit deploy
+# of ExiWave is started by hand, while GitHub Actions still deploys on push). At cut-over, when
+# GitHub stops deploying, restore the push trigger below. GitHub's trigger is a push to main that
+# changes src/**, pom.xml, Dockerfile or this workflow; the paths are an exigit/paths-filter@v1 job
+# and a job condition, as on ExiHire. A run started by hand on main compares its last commit.
+#
+# AWS: no stored keys. Each step that needs AWS asks the job host for the grant exiwave-deploy
+# (AWS_ROLE_GRANT), which issues short-lived STS credentials for the role exiwave-prod-gha-deploy
+# to that step alone, inside this job's VM, only for this repository on main, this workflow, the
+# job "deploy" and the protected environment "production". Every grant and refusal is in the
+# organization's audit log; CloudTrail names the job and attempt in the session.
+#
+# No Docker: the image is the Dockerfile's configuration built with Maven and crane
+# (scripts/exigit/image.sh), inspected against it before anything is deployed. The ECS steps are
+# the AWS CLI (scripts/exigit/ecs-deploy.sh), with GitHub's failure diagnostics in the same step.
+name: Deploy backend
+
+on:
+  # Cut-over: uncomment the push trigger once GitHub Actions no longer deploys ExiWave.
+  # push:
+  #   branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-backend
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-south-1
+  ECR_REPOSITORY: exiwave/backend
+  ECS_CLUSTER: exiwave-prod
+  ECS_SERVICE: exiwave-prod-backend
+  ECS_TASK_FAMILY: exiwave-prod-backend
+  CONTAINER_NAME: backend
+  HEALTH_URL: https://api.exiwave.org/actuator/health/readiness
+
+jobs:
+  changes:
+    name: Did the backend change?
+    runs-on: [exigit-hosted]
+    timeout-minutes: 5
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+    steps:
+      - name: Check out
+        uses: exigit/checkout@v1
+      - name: Compare with the commit main held before the push
+        id: filter
+        uses: exigit/paths-filter@v1
+        with:
+          filters: |
+            backend:
+              - 'src/**'
+              - 'pom.xml'
+              - 'Dockerfile'
+              - '.exigit/workflows/deploy.yaml'
+              - 'scripts/exigit/image.sh'
+              - 'scripts/exigit/maven.sh'
+              - 'scripts/exigit/ecs-deploy.sh'
+
+  deploy:
+    name: Build, inspect and roll out
+    needs: [changes]
+    if: needs.changes.outputs.backend == 'true'
+    runs-on: [exigit-hosted]
+    timeout-minutes: 30
+    environment:
+      name: production
+      url: https://api.exiwave.org
+    steps:
+      - name: Check out
+        uses: exigit/checkout@v1
+      - name: Build the jar and the image layer
+        shell: sh
+        run: sh scripts/exigit/image.sh build
+      - name: Push the image (reuse if the tag exists)
+        shell: sh
+        env:
+          AWS_ROLE_GRANT: exiwave-deploy
+        run: sh scripts/exigit/image.sh push
+      - name: Inspect the image against the Dockerfile
+        shell: sh
+        env:
+          AWS_ROLE_GRANT: exiwave-deploy
+        run: sh scripts/exigit/image.sh inspect
+      - name: Register the task definition, roll ECS, verify health
+        shell: sh
+        timeout-minutes: 25
+        env:
+          AWS_ROLE_GRANT: exiwave-deploy
+        run: sh scripts/exigit/ecs-deploy.sh
