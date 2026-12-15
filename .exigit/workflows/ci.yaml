@@ -1,25 +1,74 @@
-# Converted from .github/workflows/ci.yml by the ExiGit Migration Centre.
-# The source file is unchanged. Review this workflow before relying on it;
-# the migration report lists everything that was changed or left out.
+# CI for ExiWave on ExiGit, from .github/workflows/ci.yml (owner decisions 2026-12-14).
+#
+# Differences from GitHub, each decided:
+# - The integration tests' PostgreSQL and Redis are not service containers (ExiGit jobs have
+#   none): PostgreSQL 18 and Valkey, from the job image, are started inside this job's own VM on
+#   127.0.0.1 by scripts/exigit/test-services.sh, health-checked, and stopped at the end. The VM
+#   is destroyed with the job, so nothing outlives it. GitHub used PostgreSQL 16 and Redis 7.
+# - Java 21 and Maven come from the job image (actions/setup-java is a GitHub action).
+# - Terraform 1.9.8 is downloaded in the job and checked against HashiCorp's SHA-256
+#   (scripts/exigit/terraform.sh), as hashicorp/setup-terraform did; never OpenTofu.
+# - Test reports are declared artifacts, kept whether the job passed or failed.
 name: CI
+
 on:
   push:
     branches: [main]
   pull_request:
+
 jobs:
+  build-test:
+    name: Build, unit + integration tests
+    runs-on: [exigit-hosted]
+    timeout-minutes: 25
+    steps:
+      - name: Check out
+        uses: exigit/checkout@v1
+      - name: Java 21 and Maven are in the job image
+        shell: sh
+        run: |
+          java -version 2>&1 | head -1 | grep -q '"21\.' || { java -version; echo "Java 21 is not in the job image"; exit 1; }
+          mvn -v | head -1
+      - name: Unit tests
+        shell: sh
+        run: ./mvnw -B -ntp test
+      - name: Start PostgreSQL 18 and Valkey in this job VM
+        shell: sh
+        run: sh scripts/exigit/test-services.sh start
+      - name: Integration tests (real PostgreSQL + Valkey)
+        shell: sh
+        timeout-minutes: 15
+        env:
+          EXIWAVE_TEST_DB_URL: jdbc:postgresql://127.0.0.1:5432/exiwave_test
+          EXIWAVE_TEST_DB_USERNAME: exiwave
+          EXIWAVE_TEST_DB_PASSWORD: exiwave
+          EXIWAVE_TEST_REDIS_HOST: 127.0.0.1
+          EXIWAVE_TEST_REDIS_PORT: "6379"
+        run: ./mvnw -B -ntp -Pit verify -DskipTests=false
+      - name: Stop the test services
+        shell: sh
+        run: sh scripts/exigit/test-services.sh stop
+    artifacts:
+      - name: reports
+        path: [target/surefire-reports, target/failsafe-reports]
+    caches:
+      - key: maven-repository-v1
+        path: [~/.m2/repository]
+        restore-keys: [maven-repository-]
+
   terraform-validate:
     name: Terraform validate
     runs-on: [exigit-hosted]
     timeout-minutes: 10
     steps:
-      - name: Check out the code
+      - name: Check out
         uses: exigit/checkout@v1
-      - name: Check Terraform (workflow asked for 1.9.8)
+      - name: Terraform 1.9.8, checksum verified
         shell: sh
-        run: terraform version || { echo "Terraform is not available in this job image."; exit 1; }
-      - name: step 3
+        run: sh scripts/exigit/terraform.sh install
+      - name: terraform init
         shell: sh
-        run: terraform -chdir=infra/terraform init -backend=false
-      - name: step 4
+        run: sh scripts/exigit/terraform.sh run -chdir=infra/terraform init -backend=false
+      - name: terraform validate
         shell: sh
-        run: terraform -chdir=infra/terraform validate
+        run: sh scripts/exigit/terraform.sh run -chdir=infra/terraform validate

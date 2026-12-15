@@ -1,28 +1,52 @@
-# Converted from .github/workflows/security-scan.yml by the ExiGit Migration Centre.
-# The source file is unchanged. Review this workflow before relying on it;
-# the migration report lists everything that was changed or left out.
+# OWASP dependency-check for ExiWave on ExiGit, from .github/workflows/security-scan.yml.
+#
+# The job reaches Maven Central and the NVD API (services.nvd.nist.gov) and nothing else. The
+# analyzers whose data lives elsewhere are switched off rather than given network access: OSS
+# Index, Maven Central search, RetireJS, CISA's known-exploited list, npm audit and the hosted
+# suppressions file. On GitHub they ran; the NVD analysis, which is the one that finds the CVEs
+# in Maven dependencies, is unchanged.
+#
+# No NVD API key (owner decision 2026-12-14, as on GitHub, where the secret was never set and the
+# scan ran without one): the workflow reads no secret, so it never waits for one. NVD rate-limits
+# requests without a key, so the scan is slow; the 40-minute bound is GitHub's.
+#
+# The NVD data is cached under a literal key (ExiGit cache keys are literals); dependency-check
+# brings a restored copy up to date from the NVD API on every run.
 name: Security scan
+
 on:
-  workflow_dispatch:
   schedule:
     - cron: "0 3 * * 1"
+  workflow_dispatch:
+
 jobs:
   owasp:
     name: OWASP dependency-check
     runs-on: [exigit-hosted]
     timeout-minutes: 40
     steps:
-      - name: Check out the code
+      - name: Check out
         uses: exigit/checkout@v1
-      - name: Check Java (workflow asked for 21)
+      - name: Java 21 and Maven are in the job image
         shell: sh
-        run: java -version || { echo "Java is not available in this job image."; exit 1; }
+        run: |
+          java -version 2>&1 | head -1 | grep -q '"21\.' || { java -version; echo "Java 21 is not in the job image"; exit 1; }
+          mvn -v | head -1
       - name: Dependency vulnerability check
         shell: sh
-        env:
-          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
-        run: ./mvnw -B -ntp -DdependencyCheck.skip=false ${NVD_API_KEY:+-DnvdApiKey=$NVD_API_KEY} org.owasp:dependency-check-maven:check
+        run: >-
+          ./mvnw -B -ntp -DdependencyCheck.skip=false
+          -DossindexAnalyzerEnabled=false
+          -DcentralAnalyzerEnabled=false
+          -DretireJsAnalyzerEnabled=false
+          -DknownExploitedEnabled=false
+          -DnodeAuditAnalyzerEnabled=false
+          -DhostedSuppressionsEnabled=false
+          org.owasp:dependency-check-maven:check
     artifacts:
       - name: dependency-check-report
-        path:
-          - target/dependency-check-report.html
+        path: [target/dependency-check-report.html]
+    caches:
+      - key: nvd-data-v1
+        path: [~/.m2/repository/org/owasp/dependency-check-data]
+        restore-keys: [nvd-data-]
