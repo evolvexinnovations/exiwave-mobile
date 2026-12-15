@@ -11,11 +11,10 @@
 # - Test reports are declared artifacts, kept whether the job passed or failed.
 name: CI
 
-# Trigger: only a push to main (owner decision 2026-12-15). No run for other branches or pull
-# requests; ExiGit cannot yet filter a pull request by its source branch.
 on:
   push:
     branches: [main]
+  pull_request:
 
 jobs:
   build-test:
