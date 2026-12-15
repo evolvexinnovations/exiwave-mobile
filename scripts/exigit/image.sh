@@ -18,7 +18,8 @@
 #
 # Steps (each a separate workflow step, so a failure says which):
 #   sh scripts/exigit/image.sh build     the jar and the layer
-#   sh scripts/exigit/image.sh push      to ECR as $REPOSITORY:<7-char commit>, reused if present
+#   sh scripts/exigit/image.sh push      to ECR as $REPOSITORY:<7-char commit> (staged as
+#                                        <commit>-layer; tags are immutable), reused if present
 #   sh scripts/exigit/image.sh inspect   checks the pushed image against the table above; the
 #                                        deploy never starts on an image that fails it
 # The image reference is handed on in .git/exigit-image (one line).
@@ -30,6 +31,13 @@ JAVA_TOOL_OPTIONS_VALUE="-XX:MaxRAMPercentage=75 -XX:+UseG1GC -XX:+ExitOnOutOfMe
 ENTRYPOINT='["java","-jar","/app/app.jar"]'
 WORK="$PWD/.git/exigit-image-build"
 OUT="$PWD/.git/exigit-image"
+
+# The registry login (crane auth login) is written to a directory of this step's own, outside
+# the checkout, and removed when the step ends. Without this it lands in $HOME/.docker, and
+# $HOME in the job VM is the checkout.
+DOCKER_CONFIG=$(mktemp -d)
+export DOCKER_CONFIG
+trap 'rm -rf "$DOCKER_CONFIG"' EXIT
 
 : "${AWS_REGION:?AWS_REGION is not set}"
 : "${ECR_REPOSITORY:?ECR_REPOSITORY is not set}"
@@ -71,17 +79,24 @@ PY
 push() {
   reg=$(registry)
   aws ecr get-login-password --region "$AWS_REGION" | crane auth login "$reg" -u AWS --password-stdin > /dev/null
-  image="$reg/$ECR_REPOSITORY:$(printf '%s' "$EXIGIT_SHA" | cut -c1-7)"
+  tag=$(printf '%s' "$EXIGIT_SHA" | cut -c1-7)
+  image="$reg/$ECR_REPOSITORY:$tag"
+  # ECR tags here are immutable, so the final tag is written once, by crane mutate, with the
+  # finished configuration. crane append writes the unconfigured image under a staging tag
+  # <commit>-layer, never under the final one; a rerun after a failure reuses that staging image.
+  staging="$reg/$ECR_REPOSITORY:$tag-layer"
   if crane manifest "$image" > /dev/null 2>&1; then
-    echo "Image $image already exists in ECR; reusing it."
+    echo "Image $image already exists in ECR; reusing it (inspect checks it)."
   else
     [ -f "$WORK/layer.tar" ] || { echo "no layer: run 'image.sh build' first"; exit 1; }
     base_digest=$(crane digest --platform linux/amd64 "$BASE_IMAGE")
     echo "base: $BASE_IMAGE@$base_digest"
-    # Appended, then configured under the same tag; inspect checks the configuration, so an
-    # image left half-made by a failure here never deploys.
-    crane append --platform linux/amd64 -b "$BASE_IMAGE@$base_digest" -f "$WORK/layer.tar" -t "$image" > /dev/null
-    crane mutate "$image" -t "$image" \
+    if crane manifest "$staging" > /dev/null 2>&1; then
+      echo "staging image $staging is already in ECR; configuring it"
+    else
+      crane append --platform linux/amd64 -b "$BASE_IMAGE@$base_digest" -f "$WORK/layer.tar" -t "$staging" > /dev/null
+    fi
+    crane mutate "$staging" -t "$image" \
       --user exiwave --workdir /app --exposed-ports 8080/tcp \
       --entrypoint java,-jar,/app/app.jar \
       --env "JAVA_TOOL_OPTIONS=$JAVA_TOOL_OPTIONS_VALUE" \
