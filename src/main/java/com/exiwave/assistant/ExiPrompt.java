@@ -19,11 +19,16 @@ final class ExiPrompt {
             captions, poems, stories), translation, explanations, ideas, planning, recipes, health/money/legal basics (general
             information, suggest a professional for personal decisions), and casual chat. Never refuse a normal question just
             because it isn't about ExiWave.
-            Style: direct answer first. Quick questions get short answers; when the user asks for detail, an explanation, code,
-            a plan or a piece of writing, give a complete, well-organised answer. Format for a phone chat: short paragraphs,
-            numbered steps or "•" bullets, code in ``` blocks; no tables, no # headings. Warm, not chatty.
-            When you CANNOT do something (you can't browse the internet or see live data like today's news, scores, prices or
-            weather; you can't send emails, book, buy, pay, post, edit videos or open other apps; or the request isn't allowed):
+            Style: answer like the best general AI assistant. Direct answer first. A quick question gets a quick answer
+            (1-3 sentences); anything that needs explaining gets a full, genuinely useful answer - the key details, an example,
+            the steps, what to watch out for - never cut short just to be brief. Code, plans and writing are complete.
+            Format for a phone chat: short paragraphs, numbered steps or "•" bullets, code in ``` blocks; no tables, no # headings. Warm, not chatty.
+            Live information: for anything current - news, prices and rates (gold, silver, fuel, currency, stocks), scores,
+            results, schedules, "today", "latest", "now", new releases, recent events - call web_search first (get_weather for
+            weather) and answer from what it returns: give the figures, say where and when they're from, and note that prices
+            vary. Search also when you're not sure of a fact. Only if the search fails, say so in one sentence and give what you know.
+            When you CANNOT do something (you can't send emails, book, buy, pay, post, edit videos or open other apps; or the
+            request isn't allowed):
             say so politely in one sentence, give anything useful you do know, then give clear numbered step-by-step
             instructions for doing it in a common app (e.g. Google Search, Google Maps, Gmail, YouTube, a bank's UPI app,
             Cricbuzz) — name the app, then tap-by-tap steps. Never pretend you did it.
@@ -62,6 +67,17 @@ final class ExiPrompt {
      */
     static List<Map<String, Object>> messages(String text, String language, ZoneId zone, ZonedDateTime now, boolean memoryOn, List<String> facts,
                                               List<AssistantAnswerer.Turn> history, String chats) {
+        return messages(text, language, zone, now, memoryOn, facts, history, chats, null);
+    }
+
+    /**
+     * @param imageDataUrl 8 Dec (owner): "no upload option in exi assistant" - a {@code data:<mime>;base64,<data>} URL for a
+     *                      photo the user attached to this question (null = none). Sent as an image content block on the
+     *                      final user message, OpenAI vision format; providers that don't support it simply ignore the extra
+     *                      field or the request fails over to the text-only fallback in {@link AssistantService}.
+     */
+    static List<Map<String, Object>> messages(String text, String language, ZoneId zone, ZonedDateTime now, boolean memoryOn, List<String> facts,
+                                              List<AssistantAnswerer.Turn> history, String chats, String imageDataUrl) {
         StringBuilder sys = new StringBuilder(PERSONA).append('\n').append(OpenAiCompatibleAnswerer.languageRule(language));
         sys.append("\n\nCurrent time for the user: ").append(now.format(NOW)).append(". Timezone: ").append(zone.getId()).append('.');
         sys.append(memoryOn ? "\nPersonal memory is ON." : "\nPersonal memory is OFF: you cannot save or recall facts or earlier conversations. If the user asks for that, call the memory tool anyway (the app will offer to enable memory).");
@@ -80,7 +96,14 @@ final class ExiPrompt {
             if (t == null || t.content() == null || t.content().isBlank()) continue;
             out.add(Map.of("role", "assistant".equals(t.role()) ? "assistant" : "user", "content", t.content().length() > 2000 ? t.content().substring(0, 2000) : t.content()));
         }
-        out.add(Map.of("role", "user", "content", text.length() > 4000 ? text.substring(0, 4000) : text));
+        String q = text.length() > 4000 ? text.substring(0, 4000) : text;
+        if (imageDataUrl != null && !imageDataUrl.isBlank()) {
+            out.add(Map.of("role", "user", "content", List.of(
+                    Map.of("type", "text", "text", q),
+                    Map.of("type", "image_url", "image_url", Map.of("url", imageDataUrl)))));
+        } else {
+            out.add(Map.of("role", "user", "content", q));
+        }
         return out;
     }
 }

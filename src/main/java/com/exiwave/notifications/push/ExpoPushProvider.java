@@ -52,10 +52,16 @@ public class ExpoPushProvider implements PushProvider {
             }
             Map<String, Object> msg = new LinkedHashMap<>();
             msg.put("to", m.token());
-            msg.put("title", title(m.type(), m.data()));
+            boolean chat = "message.new".equals(m.type());
+            msg.put("title", chat ? messageTitle(m.data()) : title(m.type(), m.data()));
             // Channels are public broadcasts (not end-to-end encrypted), so the post preview can be shown.
             msg.put("body", "channel.post".equals(m.type()) && !m.data().getOrDefault("preview", "").isBlank() ? m.data().get("preview")
-                    : "connect.notify".equals(m.type()) && !m.data().getOrDefault("message", "").isBlank() ? m.data().get("message") : bodyFor(m.type()));
+                    : "connect.notify".equals(m.type()) && !m.data().getOrDefault("message", "").isBlank() ? m.data().get("message")
+                    : chat ? messageBody(m.data()) : bodyFor(m.type()));
+            // 11 Dec: every push of one chat shares an Android tag, so a new one REPLACES the one already showing
+            // (with the new count) instead of stacking up - and the app's own notification for that chat uses the same id.
+            String tag = chat ? chatTag(m.data()) : null;
+            if (tag != null) msg.put("tag", tag);
             msg.put("priority", m.highPriority() ? "high" : "default");
             // Android: the channel decides the sound/vibration/lock-screen behaviour (set up by the app);
             // iOS: play the per-category sound bundled with the app (falls back to the system sound).
@@ -107,6 +113,28 @@ public class ExpoPushProvider implements PushProvider {
         if ("DeviceNotRegistered".equals(error)) return new PushResult(m.outboxId(), Outcome.INVALID_TOKEN, null, error);
         if ("MessageTooBig".equals(error) || "InvalidCredentials".equals(error)) return new PushResult(m.outboxId(), Outcome.PERMANENT_FAILURE, null, error);
         return new PushResult(m.outboxId(), Outcome.RETRYABLE_FAILURE, null, error.isEmpty() ? status : error);
+    }
+
+    /** "Exi Stars" / "Gowthami" when the person allows names (see NotificationPreference), else the generic title. */
+    static String messageTitle(Map<String, String> data) {
+        String name = data.getOrDefault("chatName", "");
+        if (name.isBlank()) return title("message.new", data);
+        return "1".equals(data.get("mention")) ? name + " - you were mentioned" : name;
+    }
+
+    /** "You have a new message." or "3 new messages". */
+    static String messageBody(Map<String, String> data) {
+        int n;
+        try { n = Integer.parseInt(data.getOrDefault("unread", "1")); } catch (NumberFormatException e) { n = 1; }
+        return n > 1 ? n + " new messages" : bodyFor("message.new");
+    }
+
+    /** The app's notification id for a chat (features/chat/notifier.ts chatNotificationId): "chat:group:<id>" / "chat:direct:<id>". */
+    static String chatTag(Map<String, String> data) {
+        String group = data.getOrDefault("groupId", "");
+        if ("GROUP".equals(data.get("conversationType")) && !group.isBlank()) return "chat:group:" + group.toLowerCase(java.util.Locale.ROOT);
+        String sender = data.getOrDefault("senderId", "");
+        return sender.isBlank() ? null : "chat:direct:" + sender.toLowerCase(java.util.Locale.ROOT);
     }
 
     static String title(String type, Map<String, String> data) {

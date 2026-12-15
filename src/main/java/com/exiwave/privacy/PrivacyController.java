@@ -38,6 +38,18 @@ public class PrivacyController {
         return ApiResponse.ok(policies.replaceSchedule(me, channel, req));
     }
 
+    /** 12 Dec: Timer Rule - hold off one-to-one calls (CALL) or messages (MESSAGE) from startsAt until endsAt. */
+    @PutMapping("/policy/timer/{channel}")
+    public ApiResponse<PolicyView> setTimer(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable Channel channel,
+                                            @Valid @RequestBody SetTimerRule req) {
+        return ApiResponse.ok(policies.setTimerRule(me, channel, req));
+    }
+
+    @DeleteMapping("/policy/timer/{channel}")
+    public ApiResponse<PolicyView> clearTimer(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable Channel channel) {
+        return ApiResponse.ok(policies.clearTimerRule(me, channel));
+    }
+
     @PutMapping("/policy/people/{userId}")
     public ApiResponse<PolicyView> setPerson(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID userId,
                                              @Valid @RequestBody SetPersonRule req) {

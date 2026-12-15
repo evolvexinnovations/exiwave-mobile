@@ -3,15 +3,21 @@ package com.exiwave.appadmin;
 import com.exiwave.common.audit.AuditService;
 import com.exiwave.common.error.ApiException;
 import com.exiwave.common.security.AuthenticatedUser;
+import com.exiwave.common.events.DomainEvents;
 import com.exiwave.connect.access.ConnectAccess;
+import com.exiwave.messaging.kafka.KafkaAdminStatsService;
 import com.exiwave.games.GameType;
 import com.exiwave.groups.GroupService;
+import com.exiwave.official.OfficialAccount;
 import com.exiwave.sip.SipAdminService;
 import com.exiwave.status.StatusService;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
 import java.sql.Date;
 import java.sql.Timestamp;
 import java.time.Clock;
@@ -43,9 +49,15 @@ public class AppAdminService {
     private final StatusService statuses;
     private final UsageStats usage;
     private final Clock clock;
+    private final ApplicationEventPublisher events;
+    // Kafka can be disabled (default), in which case no KafkaAdminStatsService bean exists at all - an
+    // ObjectProvider always injects cleanly either way, and getIfAvailable() is null when it's off.
+    private final ObjectProvider<KafkaAdminStatsService> kafkaStats;
+    private final com.exiwave.official.OfficialMediaStore media;
 
     public AppAdminService(JdbcTemplate jdbc, ConnectAccess access, AuditService audit, FeatureSwitches features, GroupService groups,
-                           StatusService statuses, UsageStats usage, Clock clock) {
+                           StatusService statuses, UsageStats usage, Clock clock, ApplicationEventPublisher events,
+                           ObjectProvider<KafkaAdminStatsService> kafkaStats, com.exiwave.official.OfficialMediaStore media) {
         this.jdbc = jdbc;
         this.access = access;
         this.audit = audit;
@@ -54,6 +66,9 @@ public class AppAdminService {
         this.statuses = statuses;
         this.usage = usage;
         this.clock = clock;
+        this.events = events;
+        this.kafkaStats = kafkaStats;
+        this.media = media;
     }
 
     static String reason(String r) { return SipAdminService.reason(r); }
@@ -422,6 +437,176 @@ public class AppAdminService {
         return features.list();
     }
 
+    // ── official announcements (8 Dec: "whatsapp if any new feature launches it posts status which can be
+    // viewed by all users and chat as well") ───────────────────────────────────────────────────────────
+    /** Super admin: a presigned upload URL for the announcement's optional image/video (11 Dec: used by every
+     * chosen destination - Channel, Chat and Status). See OfficialMediaStore. */
+    public Map<String, Object> presignAnnouncementMedia(AuthenticatedUser me, String contentType) {
+        access.requireSuperAdmin(me);
+        if (!media.enabled()) throw ApiException.badRequest("Image/video isn't configured for announcements yet.");
+        String ct = contentType == null ? "" : contentType.trim().toLowerCase(Locale.ROOT);
+        String ext = switch (ct) {
+            case "image/jpeg" -> "jpg";
+            case "image/png" -> "png";
+            case "image/webp" -> "webp";
+            case "image/gif" -> "gif";
+            case "video/mp4" -> "mp4";
+            case "video/quicktime" -> "mov";
+            case "video/webm" -> "webm";
+            default -> null;
+        };
+        if (ext == null) throw ApiException.badRequest("Unsupported file type: " + contentType);
+        String kind = ct.startsWith("video/") ? "video" : "image";
+        String key = media.newKey(ext);
+        java.net.URI uploadUrl = media.presignPut(key, ct, Duration.ofMinutes(10));
+        return Map.of("key", key, "mediaType", kind, "uploadUrl", uploadUrl.toString(), "publicUrl", media.publicUrl(key));
+    }
+
+    /** 11 Dec (announcements phase 1): where an announcement can go. Any combination; at least one. */
+    public static final List<String> ANNOUNCEMENT_DESTINATIONS = List.of("CHANNEL", "CHAT", "STATUS");
+
+    /** Old callers (no title, all destinations). */
+    public Map<String, Object> postAnnouncement(AuthenticatedUser me, String text, String reasonText, String mediaKey, String mediaType) {
+        return postAnnouncement(me, null, text, reasonText, mediaKey, mediaType, null);
+    }
+
+    @Transactional
+    public Map<String, Object> postAnnouncement(AuthenticatedUser me, String titleText, String text, String reasonText, String mediaKey, String mediaType,
+                                                List<String> destinationList) {
+        access.requireSuperAdmin(me);
+        String why = reason(reasonText);
+        String title = titleText == null ? "" : titleText.trim();
+        if (title.length() > 120) throw ApiException.badRequest("Keep the title under 120 characters.");
+        String body = text == null ? "" : text.trim();
+        if (body.isEmpty()) throw ApiException.badRequest("Announcement text is required.");
+        if (body.length() > 2000) throw ApiException.badRequest("Announcement text is too long.");
+        // 11 Dec: where it goes - any combination of the three; none given = all (older console).
+        java.util.LinkedHashSet<String> dest = new java.util.LinkedHashSet<>();
+        for (String d : destinationList == null || destinationList.isEmpty() ? ANNOUNCEMENT_DESTINATIONS : destinationList) {
+            String v = d == null ? "" : d.trim().toUpperCase(Locale.ROOT);
+            if (!ANNOUNCEMENT_DESTINATIONS.contains(v)) throw ApiException.badRequest("Unknown destination: " + d);
+            dest.add(v);
+        }
+        boolean toChannel = dest.contains("CHANNEL"), toChat = dest.contains("CHAT"), toStatus = dest.contains("STATUS");
+        // The title goes in bold at the top of the text (the apps already show *bold*), so every app - old ones
+        // included - shows it the same way in all three places.
+        String full = title.isEmpty() ? body : "*" + title.replace("*", "") + "*\n\n" + body;
+        // Optional image/video, now for EVERY chosen destination (11 Dec owner decision; Channel included). Verify
+        // the object is really there before anything goes out, so a dropped upload can't leave a broken link.
+        boolean hasMedia = mediaKey != null && !mediaKey.isBlank();
+        String kind = hasMedia ? (("video".equals(mediaType)) ? "video" : "image") : null;
+        String mediaUrl = null;
+        if (hasMedia) {
+            if (!media.enabled()) throw ApiException.badRequest("Image/video isn't configured for announcements yet.");
+            if (!mediaKey.startsWith("official/announcements/")) throw ApiException.badRequest("That attachment isn't an announcement upload.");
+            if (media.size(mediaKey) <= 0) throw ApiException.badRequest("That upload didn't finish - please attach the file again.");
+            mediaUrl = media.publicUrl(mediaKey);
+        }
+        Instant now = clock.instant();
+        Timestamp nowTs = ts(now);
+        UUID postId = null, statusId = null;
+        if (toChannel) {
+            postId = UUID.randomUUID();
+            // Channel posts carry the same public link as Chat and Status (media_url/media_type, V97); the apps honour
+            // it only on the official account's posts.
+            jdbc.update("insert into channel_post (id, channel_id, author_id, text, media_url, media_type, created_at) values (?, ?, ?, ?, ?, ?, ?)",
+                    postId, OfficialAccount.CHANNEL_ID, OfficialAccount.USER_ID, full, mediaUrl, kind, nowTs);
+        }
+        if (toStatus) {
+            statusId = UUID.randomUUID();
+            // The mobile app's status payload is framed as JSON (StatusBody: kind/text/bg/sentAt) - see
+            // features/status/model.ts. This account's status is deliberately plaintext, never real ciphertext:
+            // only this super-admin-gated endpoint can write one (see StatusVisibility and
+            // OfficialAccount.STATUS_AUDIENCE_EVERYONE). With media, "mediaUrl" is a plain public (CloudFront)
+            // link the apps show directly (official account only).
+            String payloadJson = hasMedia
+                    ? "{\"kind\":\"" + kind + "\",\"text\":\"" + jsonEscape(full) + "\",\"mediaUrl\":\"" + jsonEscape(mediaUrl)
+                            + "\",\"bg\":\"#4F6BFF\",\"sentAt\":\"" + now + "\"}"
+                    : "{\"kind\":\"text\",\"text\":\"" + jsonEscape(full) + "\",\"bg\":\"#4F6BFF\",\"sentAt\":\"" + now + "\"}";
+            jdbc.update("insert into status_post (id, author_id, content_type, ciphertext, audience, created_at, expires_at) values (?, ?, ?, ?, ?, ?, ?)",
+                    statusId, OfficialAccount.USER_ID, hasMedia ? kind : "text", payloadJson.getBytes(StandardCharsets.UTF_8),
+                    OfficialAccount.STATUS_AUDIENCE_EVERYONE, nowTs, ts(now.plus(Duration.ofHours(24))));
+        }
+        long audience = n("select count(*) from app_user where state = 'ACTIVE' and id <> ?", OfficialAccount.USER_ID);
+        UUID announcementId = UUID.randomUUID();
+        jdbc.update("insert into official_announcement (id, title, text, media_url, media_type, channel_post_id, status_id, posted_by, posted_at, destinations, audience_size) " +
+                        "values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                announcementId, title.isEmpty() ? null : title, body, mediaUrl, kind, postId, statusId, me.userId(), nowTs, String.join(",", dest), (int) audience);
+        audit.record(me.userId(), me.deviceId(), "APP_ADMIN_ANNOUNCEMENT_POSTED", "official-account", announcementId.toString(), "SUCCESS",
+                why + " | to=" + String.join(",", dest) + (hasMedia ? " | media=" + kind : ""));
+        // Chat: a real direct message to every active user, via AnnouncementChatFanOut after this transaction commits
+        // (large fan-out; must not hold up this HTTP response or this DB transaction). It records chat_sent/chat_failed.
+        if (toChat) events.publishEvent(new DomainEvents.AnnouncementPosted(announcementId, full, now, mediaUrl, kind));
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("announcementId", announcementId);
+        out.put("channelPostId", postId);
+        out.put("statusId", statusId);
+        out.put("destinations", List.copyOf(dest));
+        return out;
+    }
+
+    /** Who an announcement would reach right now (shown before publishing). */
+    @Transactional(readOnly = true)
+    public Map<String, Object> announcementAudience(AuthenticatedUser me) {
+        access.requireSuperAdmin(me);
+        return Map.of(
+                "activeUsers", n("select count(*) from app_user where state = 'ACTIVE' and id <> ?", OfficialAccount.USER_ID),
+                "channelFollowers", n("select count(*) from channel_follow where channel_id = ?", OfficialAccount.CHANNEL_ID));
+    }
+
+    // 10 Dec: "I should also able to delete that announcement" - history + delete. 11 Dec (phase 1): the history
+    // carries what the redesigned console shows - title, destinations, media, audience, chat delivery and status
+    // views - plus real totals for the top cards (nothing estimated or made up; scheduled/drafts come in phase 2).
+    @Transactional
+    public Map<String, Object> listAnnouncements(AuthenticatedUser me) {
+        access.requireSuperAdmin(me);
+        // Status views disappear with the 24 h status; keep the highest count seen on the announcement itself.
+        jdbc.update("""
+                update official_announcement a set status_views = v.cnt
+                  from (select s.status_id, count(*) as cnt from status_view s group by s.status_id) v
+                 where v.status_id = a.status_id and v.cnt > a.status_views""");
+        List<Map<String, Object>> items = jdbc.queryForList("""
+                select id as "announcementId", title, text, media_type as "mediaType", media_url as "mediaUrl", destinations,
+                       audience_size as "audienceSize", chat_sent as "chatSent", chat_failed as "chatFailed", status_views as "statusViews",
+                       posted_at as "postedAt", deleted_at as "deletedAt",
+                       case when deleted_at is not null then 'DELETED' else 'PUBLISHED' end as status
+                  from official_announcement order by posted_at desc limit 200""");
+        Map<String, Object> totals = jdbc.queryForMap("""
+                select count(*) as total,
+                       count(*) filter (where deleted_at is null) as published,
+                       count(*) filter (where deleted_at is not null) as deleted,
+                       coalesce(sum(coalesce(chat_sent, 0)) filter (where deleted_at is null), 0) as "chatDelivered",
+                       coalesce(sum(status_views), 0) as "statusViews"
+                  from official_announcement""");
+        totals.put("scheduled", 0);
+        totals.put("drafts", 0);
+        return Map.of("totals", totals, "items", items);
+    }
+
+    @Transactional
+    public Map<String, Object> deleteAnnouncement(AuthenticatedUser me, UUID announcementId, String reasonText) {
+        access.requireSuperAdmin(me);
+        String why = reason(reasonText);
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "select channel_post_id as \"channelPostId\", status_id as \"statusId\", posted_at as \"postedAt\", deleted_at as \"deletedAt\" " +
+                        "from official_announcement where id = ?", announcementId);
+        if (rows.isEmpty()) throw ApiException.notFound("Announcement");
+        if (rows.get(0).get("deletedAt") != null) throw ApiException.badRequest("Already deleted.");
+        UUID channelPostId = (UUID) rows.get(0).get("channelPostId");
+        UUID statusId = (UUID) rows.get(0).get("statusId");
+        Object postedRaw = rows.get(0).get("postedAt");
+        Instant postedAt = postedRaw instanceof Timestamp t ? t.toInstant()
+                : postedRaw instanceof java.time.OffsetDateTime o ? o.toInstant() : clock.instant();
+        jdbc.update("update official_announcement set deleted_at = ?, deleted_by = ? where id = ?", ts(clock.instant()), me.userId(), announcementId);
+        // Best-effort: either leg may already be gone (an admin removed it separately via moderation) -
+        // that's not a reason to fail the whole delete.
+        if (channelPostId != null) try { removeChannelPost(me, OfficialAccount.CHANNEL_ID, channelPostId, why); } catch (ApiException ignored) { }
+        if (statusId != null) try { removeStatus(me, statusId, why); } catch (ApiException ignored) { }
+        audit.record(me.userId(), me.deviceId(), "APP_ADMIN_ANNOUNCEMENT_DELETED", "official-account", announcementId.toString(), "SUCCESS", why);
+        events.publishEvent(new DomainEvents.AnnouncementRetracted(announcementId, postedAt, clock.instant()));
+        return Map.of("deleted", true);
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────────────────────────────────
     private Page page(List<Map<String, Object>> rows, int pg) {
         boolean more = rows.size() > 50;
@@ -434,6 +619,40 @@ public class AppAdminService {
     }
 
     private static Timestamp ts(Instant i) { return Timestamp.from(i); }
+
+    /** Minimal JSON-string escaping for the official-announcement status payload (see postAnnouncement). */
+    private static String jsonEscape(String s) {
+        StringBuilder out = new StringBuilder(s.length() + 8);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"' -> out.append("\\\"");
+                case '\\' -> out.append("\\\\");
+                case '\n' -> out.append("\\n");
+                case '\r' -> out.append("\\r");
+                case '\t' -> out.append("\\t");
+                default -> { if (c < 0x20) out.append(String.format("\\u%04x", (int) c)); else out.append(c); }
+            }
+        }
+        return out.toString();
+    }
+
+    /** Super admin: consumer-group lag + publish/consume counters, or {enabled:false} when Kafka is off. */
+    public Map<String, Object> kafkaStats(AuthenticatedUser me) {
+        access.requireSuperAdmin(me);
+        KafkaAdminStatsService svc = kafkaStats.getIfAvailable();
+        if (svc == null) return Map.of("enabled", false);
+        KafkaAdminStatsService.Stats s = svc.stats();
+        List<Map<String, Object>> groupRows = new ArrayList<>();
+        for (KafkaAdminStatsService.GroupStats g : s.groups()) {
+            groupRows.add(mapOf("group", g.group(), "topic", g.topic(), "partitionCount", g.partitionCount(),
+                    "lag", g.hasCommittedOffsets() ? g.lag() : null, "active", g.hasCommittedOffsets()));
+        }
+        KafkaAdminStatsService.LastErrorView le = s.lastError();
+        Map<String, Object> lastError = le == null ? null : mapOf("type", le.type(), "message", le.message(), "at", le.at(), "topic", le.topic());
+        return mapOf("enabled", true, "published", s.published(), "consumedTotal", s.consumedTotal(),
+                "publishFailed", s.publishFailed(), "groups", groupRows, "lastError", lastError);
+    }
 
     private static Map<String, Object> mapOf(Object... kv) {
         Map<String, Object> m = new LinkedHashMap<>();

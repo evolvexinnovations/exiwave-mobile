@@ -28,7 +28,7 @@ public final class MessageDenial {
             case NOT_SELECTED -> SELECTED_ONLY;
             case NOT_A_CONTACT, UNKNOWN_REJECTED -> CONTACTS_ONLY;
             case BASE_NOBODY -> NOBODY;
-            case OUTSIDE_SCHEDULE, PERSON_OUTSIDE_WINDOW, OVERRIDE_CLOSED -> NOT_NOW;
+            case OUTSIDE_SCHEDULE, PERSON_OUTSIDE_WINDOW, OVERRIDE_CLOSED, TIMER_RULE -> NOT_NOW;
             case SENDER_BLOCKED_RECIPIENT -> YOU_BLOCKED;
             default -> UNAVAILABLE;
         };

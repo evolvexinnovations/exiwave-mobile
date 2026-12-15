@@ -46,10 +46,21 @@ public class MessagingService implements AccountDataEraser {
     private static final Logger log = LoggerFactory.getLogger(MessagingService.class);
     public static final String DIRECT = "DIRECT";
     public static final String GROUP = "GROUP";
+    /** Official-account announcement delivered as a real direct chat message (see official.AnnouncementChatFanOut). */
+    public static final String ANNOUNCEMENT_CONTENT_TYPE = "official.announcement";
+    /** Retracts a previously-delivered announcement chat message (see official.AnnouncementChatFanOut /
+     * AppAdminService.deleteAnnouncement) - plaintext, matched client-side by announcementId, same spirit
+     * as an ordinary user's "delete" control but for this account's deliberately-unencrypted broadcast. */
+    public static final String ANNOUNCEMENT_RETRACT_CONTENT_TYPE = "official.retract";
     static final String RECEIPT = "receipt";
     /** "I read these on another device": sent to the reader's OTHER devices so their unread counts clear too. */
     static final String READ_SELF = "read-self";
     private static final Set<String> SYSTEM_CONTENT_TYPES = Set.of(RECEIPT, "group-event", READ_SELF);
+    /** 11 Dec security: the "official." content types are server-written only (the official account's
+     * announcement and its retraction) - the apps trust them to come from ExiWave, so no client may send one. */
+    static boolean reservedForClients(String contentType) {
+        return contentType != null && (SYSTEM_CONTENT_TYPES.contains(contentType) || contentType.startsWith("official."));
+    }
     /**
      * Client control envelopes (the app's CONTROL_TYPES in messageStore.ts): they change an existing message or chat
      * setting rather than being a new message, so they must never raise a "New message" banner. They still get the
@@ -57,7 +68,7 @@ public class MessagingService implements AccountDataEraser {
      */
     /** The data-only wake-up push type (ExpoPushProvider.SILENT_SYNC_TYPE): sent as shown "0", no title/body/sound. */
     static final String SILENT_SYNC_PUSH = "message.sync";
-    static final Set<String> CONTROL_CONTENT_TYPES = Set.of("reaction", "edit", "delete", "timer", "vote", "resend", "pin",
+    public static final Set<String> CONTROL_CONTENT_TYPES = Set.of("reaction", "edit", "delete", "timer", "vote", "resend", "pin",
             "liveloc", "rsvp", "event-update", "keep", "chatprivacy");
 
     private final MessagingRepositories.Envelopes envelopes;
@@ -87,6 +98,25 @@ public class MessagingService implements AccountDataEraser {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setTimers(DisappearingService.Timers timers) { if (timers != null) this.timers = timers; }
+
+    /** 12 Dec: re-sending unreadable group messages between members (setter-injected; absent in unit tests). */
+    private GroupResendPermits resendPermits;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setResendPermits(GroupResendPermits resendPermits) { this.resendPermits = resendPermits; }
+
+    /**
+     * A direct message one-to-one privacy refused, but that only recovers a GROUP message: a "resend" request to a
+     * fellow member, or that member's copy sent back for such a request. Never across a block.
+     */
+    private boolean groupRecovery(AuthenticatedUser me, SendDirectRequest req) {
+        UUID other = req.recipientUserId();
+        if (!groups.shareGroup(me.userId(), other) || relationships.isBlockedEitherDirection(me.userId(), other)) return false;
+        if ("resend".equals(req.contentType())) {
+            if (resendPermits != null) resendPermits.grant(other, me.userId());
+            return true;
+        }
+        return !CONTROL_CONTENT_TYPES.contains(req.contentType()) && resendPermits != null && resendPermits.consume(me.userId(), other);
+    }
 
     public MessagingService(MessagingRepositories.Envelopes envelopes, MessagingRepositories.Deliveries deliveries,
                             DeviceRepository devices, DeviceService deviceService, CommunicationAuthorizationService authz,
@@ -125,7 +155,7 @@ public class MessagingService implements AccountDataEraser {
     @Transactional
     public SendResult sendDirect(AuthenticatedUser me, SendDirectRequest req, boolean deviceCheck) {
         rateLimiter.check("msg:send:" + me.userId(), 600, Duration.ofMinutes(1));
-        if (SYSTEM_CONTENT_TYPES.contains(req.contentType())) throw ApiException.badRequest("Reserved content type.");
+        if (reservedForClients(req.contentType())) throw ApiException.badRequest("Reserved content type.");
         Optional<MessageEnvelope> existing = envelopes.findBySenderIdAndClientMessageId(me.userId(), req.clientMessageId());
         if (existing.isPresent()) return duplicate(existing.get());
         if (me.userId().equals(req.recipientUserId())) {
@@ -134,11 +164,14 @@ public class MessagingService implements AccountDataEraser {
         }
 
         Decision decision = authz.authorize(me.userId(), req.recipientUserId(), Channel.MESSAGE);
-        if (!decision.authorized()) {
+        // 12 Dec: recovering an unreadable group message goes through whatever the one-to-one rules say (quietly).
+        boolean recovery = !decision.authorized() && groupRecovery(me, req);
+        if (!decision.authorized() && !recovery) {
             metrics.counter("exiwave.messaging.rejected", "reason", decision.reason().name()).increment();
             // details.reason lets the app explain WHICH privacy setting refused it (never a block).
             throw MessageDenial.exception(decision);
         }
+        if (recovery) metrics.counter("exiwave.messaging.group_recovery", "type", "resend".equals(req.contentType()) ? "request" : "copy").increment();
         if (deviceCheck) requireAllDevices(me, req.deviceCiphertexts(), List.of(req.recipientUserId()));
         byte[] shared = decode(req.ciphertext());
         Map<UUID, byte[]> perDevice = decodeMap(req.deviceCiphertexts());
@@ -148,12 +181,15 @@ public class MessagingService implements AccountDataEraser {
         applyTimer(draft, timers.ttlSeconds(DisappearingService.directKey(me.userId(), req.recipientUserId())), now);
         MessageEnvelope env = envelopes.save(draft);
         Instant expiresAt = env.getExpiresAt();
+        events.publishEvent(new DomainEvents.MessageCreated(env.getId(), DIRECT,
+                DisappearingService.directKey(me.userId(), req.recipientUserId()), me.userId(), req.recipientUserId(), null,
+                req.contentType(), env.getSequence(), now));
 
         // Recipient devices plus the sender's other devices (multi-device sync of outgoing messages).
         List<Device> targets = new ArrayList<>(devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(req.recipientUserId()));
         devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(me.userId()).stream()
                 .filter(d -> !d.getId().equals(me.deviceId())).forEach(targets::add);
-        int[] counts = fanOut(env, targets, perDevice, now, expiresAt, Map.of(req.recipientUserId(), decision.notifyAllowed()), "message.new");
+        int[] counts = fanOut(env, targets, perDevice, now, expiresAt, Map.of(req.recipientUserId(), !recovery && decision.notifyAllowed()), "message.new");
         metrics.counter("exiwave.messaging.accepted", "type", "direct").increment();
         countMessage("direct", req.contentType());
         return new SendResult(env.getId(), env.getClientMessageId(), env.getSequence(), now, expiresAt, counts[0], counts[1], false, env.getDisappearAt());
@@ -209,7 +245,7 @@ public class MessagingService implements AccountDataEraser {
     @Transactional
     public SendResult sendGroup(AuthenticatedUser me, SendGroupRequest req, boolean deviceCheck) {
         rateLimiter.check("msg:send:" + me.userId(), 600, Duration.ofMinutes(1));
-        if (SYSTEM_CONTENT_TYPES.contains(req.contentType())) throw ApiException.badRequest("Reserved content type.");
+        if (reservedForClients(req.contentType())) throw ApiException.badRequest("Reserved content type.");
         Optional<MessageEnvelope> existing = envelopes.findBySenderIdAndClientMessageId(me.userId(), req.clientMessageId());
         if (existing.isPresent()) return duplicate(existing.get());
         if (!groups.canPost(req.groupId(), me.userId())) {
@@ -229,6 +265,9 @@ public class MessagingService implements AccountDataEraser {
         applyTimer(draft, timers.ttlSeconds(DisappearingService.groupKey(req.groupId())), now);
         MessageEnvelope env = envelopes.save(draft);
         Instant expiresAt = env.getExpiresAt();
+        events.publishEvent(new DomainEvents.MessageCreated(env.getId(), GROUP,
+                DisappearingService.groupKey(req.groupId()), me.userId(), null, req.groupId(),
+                req.contentType(), env.getSequence(), now));
 
         Map<UUID, Boolean> notify = new HashMap<>();
         for (UUID r : recipients) notify.put(r, PolicyEvaluator.notifyNow(policies.snapshot(r), me.userId(), now));
@@ -257,6 +296,62 @@ public class MessagingService implements AccountDataEraser {
                 contentType, null, body, envelopes.nextSequence(), now, expiresAt));
         List<Device> targets = devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(toUserId);
         fanOut(env, targets, Map.of(), now, expiresAt, Map.of(), frameType);
+    }
+
+    /**
+     * Official-account announcement (AppAdminService.postAnnouncement, 10 Dec): a real direct chat message from
+     * ExiWave to one user. Not E2E - the official account has no device/keys to encrypt with, so the body is
+     * server-authored plaintext JSON in the envelope's own ciphertext field, same deliberate-plaintext precedent
+     * as this account's status post (see postAnnouncement's own comment). Delivered through the existing durable
+     * envelope+delivery+fanOut path, so it carries the same guarantees as any other message. The mobile client
+     * recognizes ANNOUNCEMENT_CONTENT_TYPE and renders it as an ordinary incoming text bubble from "ExiWave".
+     */
+    @Transactional
+    public void sendOfficialAnnouncement(UUID announcementId, UUID toUserId, String text, Instant postedAt, String mediaUrl, String mediaType) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("announcementId", announcementId.toString());
+        payload.put("text", text);
+        payload.put("sentAt", postedAt.toString());
+        // 10 Dec: optional image/video - a plain public (CloudFront) URL, not an encrypted attachment; see
+        // messageStore.ts's official.announcement handling and OfficialMediaBlock (no transferId/decrypt).
+        if (mediaUrl != null && mediaType != null) {
+            payload.put("mediaUrl", mediaUrl);
+            payload.put("mediaType", mediaType);
+        }
+        byte[] body;
+        try {
+            body = mapper.writeValueAsBytes(payload);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+        Instant now = clock.instant();
+        Instant expiresAt = now.plus(props.messaging().queueRetention());
+        MessageEnvelope env = envelopes.save(new MessageEnvelope(com.exiwave.official.OfficialAccount.USER_ID,
+                com.exiwave.official.OfficialAccount.USER_ID, "official:" + UUID.randomUUID(), DIRECT, toUserId, null,
+                ANNOUNCEMENT_CONTENT_TYPE, null, body, envelopes.nextSequence(), now, expiresAt));
+        List<Device> targets = devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(toUserId);
+        fanOut(env, targets, Map.of(), now, expiresAt, Map.of(), "message.new");
+    }
+
+    /** AppAdminService.deleteAnnouncement → AnnouncementChatFanOut: a quiet (no "new message" banner/push)
+     * retraction, same population as the original announcement send. */
+    public void sendOfficialRetraction(UUID announcementId, Instant postedAt, UUID toUserId) {
+        // sentAt too: announcements posted before 10 Dec's announcementId field carry only {text, sentAt}
+        // in their chat copy, so the app matches those by post time instead (see messageStore.ts).
+        Map<String, Object> payload = Map.of("announcementId", announcementId.toString(), "sentAt", postedAt.toString());
+        byte[] body;
+        try {
+            body = mapper.writeValueAsBytes(payload);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+        Instant now = clock.instant();
+        Instant expiresAt = now.plus(props.messaging().queueRetention());
+        MessageEnvelope env = envelopes.save(new MessageEnvelope(com.exiwave.official.OfficialAccount.USER_ID,
+                com.exiwave.official.OfficialAccount.USER_ID, "official-retract:" + UUID.randomUUID(), DIRECT, toUserId, null,
+                ANNOUNCEMENT_RETRACT_CONTENT_TYPE, null, body, envelopes.nextSequence(), now, expiresAt));
+        List<Device> targets = devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(toUserId);
+        fanOut(env, targets, Map.of(), now, expiresAt, Map.of(), SILENT_SYNC_PUSH);
     }
 
     /** A system envelope for my own devices except the one acting (read sync between linked devices). */
@@ -457,16 +552,48 @@ public class MessagingService implements AccountDataEraser {
 
     // ------------------------------------------------------------------ keys
 
-    /** Fetching someone's key bundle is a MESSAGE-channel contact attempt and is authorized as such. */
+    /** Fetching someone's key bundle is a MESSAGE-channel contact attempt and is authorized as such - except between members of the same group. */
     @Transactional
     public DeviceDtos.KeyBundles keyBundles(AuthenticatedUser me, UUID userId) {
-        rateLimiter.check("keys:fetch:" + me.userId(), 120, Duration.ofMinutes(10));
+        // 13 Dec (owner: "in groups some messages don't decrypt, some don't show at all for a few members"): a group
+        // message needs one key fetch per member, and the app refreshes them every minute, so 120 per 10 minutes ran
+        // out within minutes in an active group. Over the limit the app skipped those members and they got
+        // "Waiting for this message (E1)". New apps fetch a whole group in one request (keyBundlesMany); this limit
+        // is raised for the older apps still fetching one person at a time.
+        rateLimiter.check("keys:fetch:" + me.userId(), 1500, Duration.ofMinutes(10));
+        return keyBundlesUnlimited(me, userId);
+    }
+
+    /** Key bundles of several people in one go (a group's members): one rate-limit hit per request, not per person. */
+    @Transactional
+    public DeviceDtos.KeyBundlesMany keyBundlesMany(AuthenticatedUser me, List<UUID> userIds) {
+        rateLimiter.check("keys:many:" + me.userId(), 600, Duration.ofMinutes(10));
+        List<DeviceDtos.KeyBundles> out = new ArrayList<>();
+        List<UUID> denied = new ArrayList<>();
+        for (UUID u : new java.util.LinkedHashSet<>(userIds)) {
+            try { out.add(keyBundlesUnlimited(me, u)); }
+            catch (ApiException e) { denied.add(u); }
+        }
+        if (!denied.isEmpty()) metrics.counter("exiwave.messaging.keys_denied").increment(denied.size());
+        return new DeviceDtos.KeyBundlesMany(out, denied);
+    }
+
+    private DeviceDtos.KeyBundles keyBundlesUnlimited(AuthenticatedUser me, UUID userId) {
         if (userId.equals(me.userId())) {
             // My own other devices (e.g. a linked web device): the phone encrypts its sent messages to them too,
             // so they appear there. No contact authorization applies to yourself; never return the calling device.
             return deviceService.fetchKeyBundles(userId, me.deviceId());
         }
         Decision decision = authz.authorize(me.userId(), userId, Channel.MESSAGE);
+        // 12 Dec (owner: "in groups still messages are not decrypting", all before 10:30 am with Time rules 10:30-22:00):
+        // group messages are allowed by membership alone, but encrypting one for a member needs that member's keys,
+        // and the key fetch went through the one-to-one rules (time rules, "who can message me", unknown contacts).
+        // Outside those rules the sender got no keys, so the member's phone got no copy ("Waiting for this message", E1).
+        // People in a group together may always fetch each other's keys; a block still stops it.
+        if (!decision.authorized() && groups.shareGroup(me.userId(), userId) && !relationships.isBlockedEitherDirection(me.userId(), userId)) {
+            metrics.counter("exiwave.messaging.keys_via_group").increment();
+            return deviceService.fetchKeyBundles(userId);
+        }
         if (!decision.authorized()) throw MessageDenial.exception(decision);
         return deviceService.fetchKeyBundles(userId);
     }

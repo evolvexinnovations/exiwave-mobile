@@ -305,11 +305,11 @@ class BusinessTrustIT extends AbstractIT {
         assertThat(grace.get("active").asBoolean()).isTrue();
         assertThat(grace.get("inGrace").asBoolean()).isTrue();
         assertThat(ok(getAs("/api/v1/businesses/" + handle, customer)).get("verified").asBoolean()).isTrue();
-        c.say(bizUser, "Hi");
+        c.settle(UUID.fromString(biz)); c.say(bizUser, "Hi");
         assertThat(c.await(UUID.fromString(biz), bizUser, 1).toString()).contains("Step 1").doesNotContain("isn't available");
         jdbc.update("update business_account set plan_expires_at = now() - interval '4 days' where id = ?::uuid", biz);
         assertThat(ok(getAs("/api/v1/businesses/" + handle, customer)).get("verified").asBoolean()).isFalse();
-        c.say(bizUser, "Hi");
+        c.settle(UUID.fromString(biz)); c.say(bizUser, "Hi");
         List<JsonNode> paused = c.await(UUID.fromString(biz), bizUser, 1);
         assertThat(paused.toString()).contains("isn't available right now").doesNotContain("Step 1");
         assertThat(fail(postJson(o + "/workflows/" + wf + "/publish", owner, Map.of()), 422)).contains("subscription has ended");
@@ -317,7 +317,7 @@ class BusinessTrustIT extends AbstractIT {
 
         // ---- 7b. The workflow's month lapses past grace → that workflow stops answering; renewing brings it back.
         jdbc.update("update workflow set plan_expires_at = now() - interval '4 days' where id = ?::uuid", wf);
-        c.say(bizUser, "Hi");
+        c.settle(UUID.fromString(biz)); c.say(bizUser, "Hi");
         assertThat(c.await(UUID.fromString(biz), bizUser, 1).toString()).doesNotContain("Step 1");
         plan = ok(getAs(o + "/workflows/" + wf + "/plan", owner));
         assertThat(plan.get("live").asBoolean()).isFalse();
@@ -325,12 +325,12 @@ class BusinessTrustIT extends AbstractIT {
         assertThat(plan.get("amountDuePaise").asLong()).isEqualTo(49900);
         assertThat(ok(postJson("/api/v1/admin/workflows/" + wf + "/plan/complimentary", platform, Map.of("months", 1, "reason", "pilot"))).get("live").asBoolean()).isTrue();
         fail(postJson("/api/v1/admin/workflows/" + wf + "/plan/complimentary", reviewer, Map.of("months", 1, "reason", "pilot")), 403);
-        c.say(bizUser, "Hi");
+        c.settle(UUID.fromString(biz)); c.say(bizUser, "Hi");
         assertThat(c.await(UUID.fromString(biz), bizUser, 1).toString()).contains("Step 1");
 
         // ---- 7c. Launch state (V46): a live workflow that never had a paid month is treated as ending now → 3 days' grace.
         jdbc.update("update workflow set plan_expires_at = now(), plan_band = null where id = ?::uuid", wf);
-        c.say(bizUser, "Hi");
+        c.settle(UUID.fromString(biz)); c.say(bizUser, "Hi");
         assertThat(c.await(UUID.fromString(biz), bizUser, 1).toString()).contains("Step 1");          // still answering during grace
         plan = ok(getAs(o + "/workflows/" + wf + "/plan", owner));
         assertThat(plan.get("inGrace").asBoolean()).isTrue();
@@ -485,6 +485,23 @@ class BusinessTrustIT extends AbstractIT {
             }
             ok(postJson("/api/v1/messages/direct", s, Map.of("recipientUserId", bizUserId, "clientMessageId", "c-" + UUID.randomUUID(), "contentType", "text",
                     "ciphertext", "ZTJlZQ==", "deviceCiphertexts", per)));
+        }
+        /**
+         * 11 Dec (CI): wait until the business has nothing left to answer and every reply so far has arrived, so the next
+         * await() only sees the answer to the NEXT message - a late reply to an earlier "Hi" used to be read as the answer
+         * to the following one (whose expected reply depends on a plan change made in between).
+         */
+        void settle(UUID bizAccountId) throws Exception {
+            int quiet = 0;
+            long until = System.currentTimeMillis() + 5_000;
+            while (quiet < 3 && System.currentTimeMillis() < until) {
+                runtime.drain(bizAccountId);
+                JsonNode envs = ok(getAs("/api/v1/messages/sync?limit=50", s)).get("envelopes");
+                List<Map<String, Object>> acks = new ArrayList<>();
+                for (JsonNode e : envs) acks.add(Map.of("envelopeId", e.get("envelopeId").asText(), "state", "READ"));
+                if (!acks.isEmpty()) { ok(postJson("/api/v1/messages/ack", s, Map.of("acks", acks))); quiet = 0; } else quiet++;
+                Thread.sleep(100);
+            }
         }
         List<JsonNode> await(UUID bizAccountId, UUID bizUserId, int n) throws Exception {
             List<JsonNode> got = new ArrayList<>();

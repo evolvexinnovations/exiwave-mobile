@@ -234,7 +234,8 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
                 continue;
             }
             if (count + sent >= MAX_MEMBERS) { skipped++; continue; }
-            if (!authz.authorize(me.userId(), userId, Channel.MESSAGE).authorized()) { skipped++; continue; }
+            // 12 Dec: a group feature - Timer Rules (one-to-one only) don't stop anyone being added.
+            if (!authz.authorizeForGroup(me.userId(), userId, Channel.MESSAGE).authorized()) { skipped++; continue; }
             // "Who can add me to groups": when they don't allow this person to add them, send a private
             // invite they can accept from their chats list instead (WhatsApp behaviour).
             if (profilePrivacy != null && !profilePrivacy.canAddToGroups(userId, me.userId())) {
@@ -336,10 +337,14 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
     @Transactional
     public void setRole(AuthenticatedUser me, UUID groupId, UUID userId, SetRole req) {
         if (active(groupId).isCommunityManaged()) throw ApiException.invalidState(MANAGED);
-        GroupMember actor = requireMember(groupId, me.userId());
-        if (actor.getRole() != GroupMember.Role.OWNER) throw ApiException.forbidden("Only the owner can change roles.");
+        GroupMember actor = requireAdmin(groupId, me.userId());
         GroupMember target = members.findByGroupIdAndUserId(groupId, userId).orElseThrow(() -> ApiException.notFound("Member"));
         if (target.getUserId().equals(me.userId())) throw ApiException.badRequest("Transfer ownership by promoting someone else.");
+        // 8 Dec (owner): "if not delete, admin can assign [admin] to anybody in the group" - WhatsApp-style groups let
+        // ANY admin promote a plain member to admin, not just the owner. Ownership transfer and demoting/removing an
+        // existing admin stay owner-only (the adminRemove-equivalent check above this method mirrors the same split).
+        boolean promotingMember = req.role() == GroupMember.Role.ADMIN && target.getRole() == GroupMember.Role.MEMBER;
+        if (actor.getRole() != GroupMember.Role.OWNER && !promotingMember) throw ApiException.forbidden("Only the owner can do that.");
         if (req.role() == GroupMember.Role.OWNER) {
             actor.setRole(GroupMember.Role.ADMIN);
             members.save(actor);
@@ -615,6 +620,12 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
     @Transactional(readOnly = true)
     public boolean isMember(UUID groupId, UUID userId) {
         return members.findByGroupIdAndUserId(groupId, userId).isPresent() && groups.findById(groupId).map(g -> !g.isDeleted()).orElse(false);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean shareGroup(UUID a, UUID b) {
+        return a != null && b != null && members.shareGroup(a, b);
     }
 
     @Override

@@ -95,7 +95,7 @@ class AssistantOrchestrationTest {
         when(memory.isEnabled(uid)).thenReturn(true);
         when(memory.recall(eq(uid), anyInt())).thenReturn(List.of("Prefers morning meetings"));
         when(conversations.recent(eq(uid), anyInt())).thenReturn(List.of());
-        when(conversations.record(any(), any(), any())).thenReturn(true);
+        when(conversations.record(any(), any(), any(), any())).thenReturn(true);
         when(reminders.createInternal(eq(uid), any())).thenAnswer(inv -> {
             ListDtos.CreateReminder r = inv.getArgument(1);
             return new Reminder(uid, null, r.label(), r.dueAt(), r.timezone(), r.kind(), r.recurrence(), r.importantDateId(), t0);
@@ -159,8 +159,8 @@ class AssistantOrchestrationTest {
         String system = (String) second.get(0).get("content");
         assertThat(system).contains("I'm Exi").contains("Timezone: Asia/Kolkata").contains("Prefers morning meetings").doesNotContain("secret-model");
         // both turns are stored in server-side history
-        verify(conversations).record(uid, "user", "remind me every Monday at 9 to review my schedule");
-        verify(conversations).record(eq(uid), eq("assistant"), contains("every Monday"));
+        verify(conversations).record(eq(uid), eq("user"), eq("remind me every Monday at 9 to review my schedule"), isNull());
+        verify(conversations).record(eq(uid), eq("assistant"), contains("every Monday"), isNull());
     }
 
     @Test
@@ -199,7 +199,7 @@ class AssistantOrchestrationTest {
         @SuppressWarnings("unchecked") Map<String, Object> echoed = (Map<String, Object>) res.data().get("request");
         assertThat(echoed).containsEntry("text", "remember that I prefer morning meetings").containsEntry("timezone", "Asia/Kolkata").containsEntry("language", "en");
         verify(memory, never()).add(any(), any(), any(), any());
-        verify(conversations, never()).record(any(), any(), any());
+        verify(conversations, never()).record(any(), any(), any(), any());
         // the prompt told the model memory is off
         assertThat((String) model.seen.get(0).get(0).get("content")).contains("Personal memory is OFF");
         // and the capability registry agrees

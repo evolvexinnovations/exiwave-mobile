@@ -18,6 +18,9 @@ public class AssistantConfig {
      */
     @Bean
     public AssistantAnswerer assistantAnswerer(ExiWaveProperties props, ObjectMapper mapper,
+                                               @org.springframework.beans.factory.annotation.Value("${exiwave.assistant.big-model:}") String bigModel,
+                                               @org.springframework.beans.factory.annotation.Value("${exiwave.assistant.big-max-answer-tokens:4000}") int bigMaxTokens,
+                                               org.springframework.beans.factory.ObjectProvider<io.micrometer.core.instrument.MeterRegistry> metrics,
                                                @org.springframework.beans.factory.annotation.Value("${exiwave.assistant.max-answer-tokens:1800}") int maxAnswerTokens,
                                                @org.springframework.beans.factory.annotation.Value("${exiwave.assistant.fallback.base-url:}") String fbUrl,
                                                @org.springframework.beans.factory.annotation.Value("${exiwave.assistant.fallback.api-key:}") String fbKey,
@@ -28,9 +31,15 @@ public class AssistantConfig {
         AssistantAnswerer main = null;
         if (backup == null) { if (openAiConfigured(props)) main = new OpenAiCompatibleAnswerer(props, mapper).withMaxTokens(maxAnswerTokens); }
         else if (mainComplete(props)) main = new OpenAiCompatibleAnswerer(props, mapper).withMaxTokens(maxAnswerTokens);
-        if (main != null && backup != null) return new FallbackAnswerer(main, backup, fbModel.trim(), java.time.Clock.systemUTC());
-        if (main != null) return main;
-        if (backup != null) return backup;
+        AssistantAnswerer usual = main != null && backup != null ? new FallbackAnswerer(main, backup, fbModel.trim(), java.time.Clock.systemUTC())
+                : main != null ? main : backup;
+        // 11 Dec: harder questions to a bigger model on the main provider (EXIWAVE_AI_BIG_MODEL). Blank = off.
+        if (usual != null && notBlank(bigModel) && mainComplete(props)) {
+            var o = props.assistant().openai();
+            AssistantAnswerer big = new OpenAiCompatibleAnswerer(o.baseUrl(), o.apiKey(), bigModel.trim(), props.assistant().timeout().multipliedBy(2), mapper).withMaxTokens(bigMaxTokens);
+            return new RoutingAnswerer(usual, big, metrics.getIfAvailable());
+        }
+        if (usual != null) return usual;
         return new AssistantAnswerer() {
             @Override public java.util.Optional<String> answer(AnswerContext ctx) { return java.util.Optional.empty(); }
             @Override public boolean enabled() { return false; }

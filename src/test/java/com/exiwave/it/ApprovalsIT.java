@@ -146,9 +146,12 @@ class ApprovalsIT extends AbstractIT {
         JsonNode m = pendingFor(o, p.get("manager"), 1);
         assertThat(m.get(0).get("title").asText()).isEqualTo("Purchase Laptops");
         assertThat(m.get(0).get("canDecide").asBoolean()).isTrue();
-        // notified in-app (and by push)
-        assertThat(notifications.findAll().stream().anyMatch(n -> p.get("manager").userId().equals(n.getRecipientUserId()) && n.getSubject().contains("Purchase Laptops"))).isTrue();
-        assertThat(PushCapture.SEEN.stream().anyMatch(e -> e.userId().equals(p.get("manager").userId()) && e.type().equals(ApprovalService.PUSH_TYPE))).isTrue();
+        // notified in-app (and by push). The push goes out on another thread after the approval is saved, so it can
+        // land a moment after the approval shows (CI failed here on 13 Dec when it checked straight away).
+        await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(100)).untilAsserted(() -> {
+            assertThat(notifications.findAll().stream().anyMatch(n -> p.get("manager").userId().equals(n.getRecipientUserId()) && n.getSubject().contains("Purchase Laptops"))).isTrue();
+            assertThat(PushCapture.SEEN.stream().anyMatch(e -> e.userId().equals(p.get("manager").userId()) && e.type().equals(ApprovalService.PUSH_TYPE))).isTrue();
+        });
 
         // someone who isn't an approver can't decide; a viewer can't see other people's approvals
         String mgrApproval = m.get(0).get("id").asText();

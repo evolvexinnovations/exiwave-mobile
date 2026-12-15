@@ -18,6 +18,10 @@ import java.util.UUID;
  *       same person always gets the same answer. Changing the odds re-draws only the people who weren't picked.</li>
  *   <li>With the beta off, everyone gets the server default (exiwave.assistant.daily-question-limit; 0 = no limit).</li>
  * </ol>
+ * 13 Dec (owner): <b>group admins</b> - every admin (owner or admin) of a group with at least
+ * {@code group_reward_min_members} (50) members gets Exi with {@code group_reward_daily_limit} (20) prompts a day (and
+ * the usual 10 pictures) for {@code group_reward_days} (30) days, once per person. It runs to the end even if the
+ * group shrinks. A grant still wins; a beta place with a bigger allowance keeps its bigger allowance.
  * Every Exi request counts — questions, music, YouTube, alarms, reminders, to-dos, pictures — and the count resets at
  * midnight India time (ExiQuestions). Owner-granted numbers don't use up beta places.
  */
@@ -31,8 +35,11 @@ public class ExiAccess {
     }
     public record Settings(boolean betaEnabled, int betaOneIn, int betaDailyLimit) {}
     public record Grant(String phoneE164, String plan, Integer dailyLimit, String note) {}
-    /** {@code drawn}: people drawn so far; {@code picked}: of those, how many have Exi; {@code removed}: taken away by an admin. */
-    public record Overview(Settings settings, int drawn, int picked, int removed, List<Grant> grants) {}
+    /** 13 Dec: the group-admin reward settings. */
+    public record GroupReward(boolean enabled, int minMembers, int days, int dailyLimit) {}
+    /** {@code drawn}: people drawn so far; {@code picked}: of those, how many have Exi; {@code removed}: taken away by an admin.
+     *  {@code groupReward} / {@code groupRewardActive}: the group-admin reward and how many people have it right now. */
+    public record Overview(Settings settings, int drawn, int picked, int removed, List<Grant> grants, GroupReward groupReward, int groupRewardActive) {}
 
     private final JdbcTemplate jdbc;
     private final int defaultLimit;
@@ -62,6 +69,15 @@ public class ExiAccess {
                 };
             }
         }
+        Decision base = decideWithoutReward(userId, takeSeat);
+        Integer reward = activeRewardLimit(userId);
+        if (reward == null) return base;
+        // The better of the two: a bigger beta / default allowance (or no limit) stays; otherwise the reward applies.
+        if (base.allowed() && (base.dailyLimit() == null || base.dailyLimit() >= reward)) return base;
+        return Decision.limit(reward, "group_admin");
+    }
+
+    private Decision decideWithoutReward(UUID userId, boolean takeSeat) {
         Settings s = settings();
         if (!s.betaEnabled()) return defaultLimit == 0 ? Decision.unlimited("default") : Decision.limit(defaultLimit, "default");
         Boolean won = drawResult(userId);
@@ -74,6 +90,84 @@ public class ExiAccess {
         if (Boolean.TRUE.equals(won)) return Decision.limit(s.betaDailyLimit(), "beta");
         Boolean byAdmin = jdbc.query("select set_by_admin from exi_beta_seat where user_id = ?", rs -> rs.next() ? rs.getBoolean(1) : null, userId);
         return Decision.no(Boolean.TRUE.equals(byAdmin) ? "beta_removed" : "beta_not_picked");
+    }
+
+    /**
+     * 11 Dec (owner: "give unlimited image generation access for this number"): an UNLIMITED grant (Admin Console →
+     * ExiWave App → Exi beta) also lifts the picture limit - see ExiImages.
+     */
+    public boolean hasUnlimitedGrant(UUID userId) {
+        if (jdbc == null || userId == null) return false;
+        Integer n = jdbc.queryForObject("select count(*) from exi_access_grant g join app_user u on u.phone_e164 = g.phone_e164 where u.id = ? and g.plan = 'UNLIMITED'",
+                Integer.class, userId);
+        return n != null && n > 0;
+    }
+
+    // ── group-admin reward (13 Dec) ─────────────────────────────────────────────────────────────────
+
+    public GroupReward groupReward() {
+        List<GroupReward> r = jdbc.query("select group_reward_enabled, group_reward_min_members, group_reward_days, group_reward_daily_limit from exi_access_settings where id = 1",
+                (rs, i) -> new GroupReward(rs.getBoolean(1), rs.getInt(2), rs.getInt(3), rs.getInt(4)));
+        return r.isEmpty() ? new GroupReward(true, 50, 30, 20) : r.get(0);
+    }
+
+    public void saveGroupReward(GroupReward g, UUID by) {
+        if (g.minMembers() < 2 || g.minMembers() > 100_000 || g.days() < 1 || g.days() > 365 || g.dailyLimit() < 1 || g.dailyLimit() > 10_000)
+            throw com.exiwave.common.error.ApiException.badRequest("Group size must be 2 to 100000, days 1 to 365 and the daily limit 1 to 10000.");
+        jdbc.update("""
+                update exi_access_settings set group_reward_enabled = ?, group_reward_min_members = ?, group_reward_days = ?,
+                    group_reward_daily_limit = ?, updated_at = now(), updated_by = ? where id = 1""",
+                g.enabled(), g.minMembers(), g.days(), g.dailyLimit(), by);
+    }
+
+    /**
+     * The reward's daily limit while this person's free period runs, else null (also while the offer is turned off). A person who qualifies now (admin of a
+     * big enough group, never rewarded before) gets their period started here - so it works even before the hourly job.
+     */
+    Integer activeRewardLimit(UUID userId) {
+        GroupReward g = groupReward();
+        if (g.enabled()) awardIfEligible(userId, g);   // turned off: nobody new, but people who have it keep it to the end
+        Boolean active = jdbc.query("select ends_at > now() from exi_group_reward where user_id = ?", rs -> rs.next() ? rs.getBoolean(1) : null, userId);
+        return Boolean.TRUE.equals(active) ? g.dailyLimit() : null;
+    }
+
+    /** Starts the free period of {@code userId} if they're an admin of a qualifying group and never had one. */
+    boolean awardIfEligible(UUID userId, GroupReward g) {
+        List<UUID> group = jdbc.query("""
+                select m.group_id from group_member m join group_chat c on c.id = m.group_id
+                 where m.user_id = ? and m.role in ('OWNER', 'ADMIN') and c.deleted_at is null
+                   and (select count(*) from group_member x where x.group_id = m.group_id) >= ?
+                   and not exists (select 1 from exi_group_reward r where r.user_id = m.user_id)
+                 limit 1""", (rs, i) -> (UUID) rs.getObject(1), userId, g.minMembers());
+        if (group.isEmpty()) return false;
+        return jdbc.update("insert into exi_group_reward (user_id, group_id, starts_at, ends_at) values (?, ?, now(), now() + make_interval(days => ?)) on conflict (user_id) do nothing",
+                userId, group.get(0), g.days()) == 1;
+    }
+
+    /** Every admin of every qualifying group who hasn't had a free period yet gets one (hourly job). Returns how many. */
+    public int awardAllEligible() {
+        GroupReward g = groupReward();
+        if (!g.enabled()) return 0;
+        return jdbc.update("""
+                insert into exi_group_reward (user_id, group_id, starts_at, ends_at)
+                select distinct on (m.user_id) m.user_id, m.group_id, now(), now() + make_interval(days => ?)
+                  from group_member m join group_chat c on c.id = m.group_id
+                 where m.role in ('OWNER', 'ADMIN') and c.deleted_at is null
+                   and (select count(*) from group_member x where x.group_id = m.group_id) >= ?
+                 order by m.user_id, m.joined_at
+                on conflict (user_id) do nothing""", g.days(), g.minMembers());
+    }
+
+    /** People whose free period started but who haven't been told yet: user, group name, end. */
+    public List<Map<String, Object>> rewardsToAnnounce(int max) {
+        return jdbc.queryForList("""
+                select r.user_id, coalesce(c.name, '') as group_name, r.ends_at from exi_group_reward r left join group_chat c on c.id = r.group_id
+                 where not r.notified and r.ends_at > now() order by r.starts_at limit ?""", max);
+    }
+
+    /** Marks one announcement as sent; false if another instance already did (so nobody is told twice). */
+    public boolean markAnnounced(UUID userId) {
+        return jdbc.update("update exi_group_reward set notified = true where user_id = ? and not notified", userId) == 1;
     }
 
     /** About 1 in {@code oneIn} is picked. Package-private for tests. */
@@ -97,7 +191,9 @@ public class ExiAccess {
         List<Grant> grants = jdbc.query("select phone_e164, plan, daily_limit, note from exi_access_grant order by created_at",
                 (rs, i) -> new Grant(rs.getString(1), rs.getString(2), (Integer) rs.getObject(3), rs.getString(4)));
         Map<String, Object> c = jdbc.queryForMap("select count(*) as drawn, count(*) filter (where won) as picked, count(*) filter (where not won and set_by_admin) as removed from exi_beta_seat");
-        return new Overview(settings(), ((Number) c.get("drawn")).intValue(), ((Number) c.get("picked")).intValue(), ((Number) c.get("removed")).intValue(), grants);
+        Integer rewarded = jdbc.queryForObject("select count(*) from exi_group_reward where ends_at > now()", Integer.class);
+        return new Overview(settings(), ((Number) c.get("drawn")).intValue(), ((Number) c.get("picked")).intValue(), ((Number) c.get("removed")).intValue(), grants,
+                groupReward(), rewarded == null ? 0 : rewarded);
     }
 
     public void saveSettings(Settings s, UUID by) {

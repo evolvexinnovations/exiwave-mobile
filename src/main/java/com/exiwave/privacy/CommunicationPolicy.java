@@ -36,6 +36,11 @@ public class CommunicationPolicy {
     private String timezone = "UTC";
     @Column(name = "read_receipts_enabled", nullable = false)
     private boolean readReceiptsEnabled = true;
+    /** 12 Dec: Timer Rules - [start, end) periods during which 1:1 calls / messages are held off (null = none). */
+    @Column(name = "call_timer_start") private Instant callTimerStart;
+    @Column(name = "call_timer_end") private Instant callTimerEnd;
+    @Column(name = "message_timer_start") private Instant messageTimerStart;
+    @Column(name = "message_timer_end") private Instant messageTimerEnd;
     @Column(nullable = false)
     private long version = 1;
     @Column(name = "updated_at", nullable = false)
@@ -62,6 +67,18 @@ public class CommunicationPolicy {
     public String getTimezone() { return timezone; }
     public boolean isReadReceiptsEnabled() { return readReceiptsEnabled; }
     public long getVersion() { return version; }
+    public Instant getCallTimerStart() { return callTimerStart; }
+    public Instant getCallTimerEnd() { return callTimerEnd; }
+    public Instant getMessageTimerStart() { return messageTimerStart; }
+    public Instant getMessageTimerEnd() { return messageTimerEnd; }
+
+    /** Sets (start and end non-null) or clears (both null) the Timer Rule of one channel. */
+    public void setTimer(Channel channel, Instant start, Instant end, Instant now) {
+        if (channel == Channel.CALL) { this.callTimerStart = start; this.callTimerEnd = end; }
+        else if (channel == Channel.MESSAGE) { this.messageTimerStart = start; this.messageTimerEnd = end; }
+        else throw new IllegalArgumentException("Timer rules exist for CALL and MESSAGE only");
+        bump(now);
+    }
     public Instant getUpdatedAt() { return updatedAt; }
 
     public void apply(BasePolicy callBase, BasePolicy messageBase, String unknownContactMode, Boolean callSched, Boolean msgSched,

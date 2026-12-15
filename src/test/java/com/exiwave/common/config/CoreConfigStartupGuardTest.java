@@ -24,7 +24,7 @@ class CoreConfigStartupGuardTest {
                 new ExiWaveProperties.Auth(new ExiWaveProperties.Auth.Otp(6, Duration.ofMinutes(10), 5, Duration.ofSeconds(30), devCode, testNumbers),
                         10, new ExiWaveProperties.Auth.Firebase(null, null), new ExiWaveProperties.Auth.SingleDevice(false)),
                 new ExiWaveProperties.Sms("log-metadata", null, null, null, null),
-                null, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null);
     }
 
     private static MockEnvironment prodEnv() {

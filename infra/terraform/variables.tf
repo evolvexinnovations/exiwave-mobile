@@ -154,17 +154,17 @@ variable "turn_credential" {
 }
 
 variable "ai_provider" {
-  description = "@Exi answer provider: \"openai-compatible\" or \"none\". The API key lives in Secrets Manager (<name>/ai-api-key)."
+  description = "@Exi answer provider: \"openai-compatible\" or \"none\". The API key lives in Secrets Manager (<name>/ai-fallback-api-key, 7 Dec: gpt-6-luna is primary)."
   type        = string
   default     = "openai-compatible"
 }
 variable "ai_base_url" {
-  description = "OpenAI-compatible base URL (OpenAI: https://api.openai.com/v1; Groq: https://api.groq.com/openai/v1; etc.)."
+  description = "OpenAI-compatible base URL (OpenAI: https://api.openai.com/v1; Groq: https://api.groq.com/openai/v1; Sarvam: https://api.sarvam.ai/v1; etc.)."
   type        = string
   default     = "https://api.openai.com/v1"
 }
 variable "ai_model" {
-  description = "Model name for @Exi answers."
+  description = "Model name for @Exi answers (a current OpenAI chat model when provider is OpenAI)."
   type        = string
   default     = "gpt-4o-mini"
 }
@@ -303,6 +303,24 @@ variable "image_secret_enabled" {
   default     = false
 }
 
+variable "web_search_secret_enabled" {
+  description = "Set true after storing a Tavily (or compatible) web-search API key in <name>/web-search-api-key. Lets Exi answer weather/news/\"latest\" questions with real live data instead of guessing."
+  type        = bool
+  default     = false
+}
+
+# 10 Dec: Google Programmable Search as a web-search provider for Exi, preferred over Tavily when set.
+variable "google_search_engine_id" {
+  description = "Google Programmable Search Engine id (\"cx\") from programmablesearchengine.google.com. Not secret - blank disables Google search (Exi falls back to Tavily, if configured)."
+  type        = string
+  default     = ""
+}
+variable "google_search_secret_enabled" {
+  description = "Set true after storing a Google Cloud API key (Custom Search JSON API enabled) in <name>/google-search-api-key. Needs google_search_engine_id set too."
+  type        = bool
+  default     = false
+}
+
 # 6 Dec: backup AI provider for Exi, used whenever the main one fails (no credit, bad key, quota, outage).
 variable "ai_fallback_base_url" {
   description = "Backup OpenAI-compatible endpoint, e.g. https://api.openai.com/v1. Empty = no backup."
@@ -318,4 +336,11 @@ variable "ai_fallback_secret_enabled" {
   description = "Set true once the exiwave-<env>/ai-fallback-api-key secret has a value in Secrets Manager (an empty secret blocks task start)."
   type        = bool
   default     = false
+}
+
+# 11 Dec: a bigger model on the main AI provider for hard Exi questions (explain, write, code, maths, plans).
+variable "ai_big_model" {
+  description = "Model id on the main provider (same base URL and key as ai_model) for hard questions. Blank = off."
+  type        = string
+  default     = ""
 }

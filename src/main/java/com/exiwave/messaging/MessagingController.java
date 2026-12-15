@@ -71,4 +71,10 @@ public class MessagingController {
     public ApiResponse<DeviceDtos.KeyBundles> keys(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID userId) {
         return ApiResponse.ok(messaging.keyBundles(me, userId));
     }
+
+    @PostMapping("/keys")
+    @Operation(summary = "Key bundles of several users at once (e.g. a group's members); people you may not reach are listed in 'denied'")
+    public ApiResponse<DeviceDtos.KeyBundlesMany> keysMany(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody DeviceDtos.KeyBundlesRequest req) {
+        return ApiResponse.ok(messaging.keyBundlesMany(me, req.userIds()));
+    }
 }

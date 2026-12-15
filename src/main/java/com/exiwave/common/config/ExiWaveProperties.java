@@ -23,7 +23,8 @@ public record ExiWaveProperties(
         @NotNull Realtime realtime,
         @NotNull RateLimit rateLimit,
         @NotNull Assistant assistant,
-        @NotNull Retention retention
+        @NotNull Retention retention,
+        @NotNull Kafka kafka
 ) {
     public record Security(String jwtSecret, String jwtIssuer, Duration accessTokenTtl, Duration refreshTokenTtl,
                            String hashPepper, List<String> allowedOrigins, String internalApiToken) {}
@@ -63,4 +64,6 @@ public record ExiWaveProperties(
         public record OpenAi(String baseUrl, String apiKey, String model) {}
     }
     public record Retention(Duration cleanupInterval, Duration deletionGrace, Duration auditRetention) {}
+    /** Message-delivery event backbone (Amazon MSK). Off unless EXIWAVE_KAFKA_ENABLED=true. */
+    public record Kafka(boolean enabled, String bootstrapServers, String topicMessageCreated, String topicMessageReceipt) {}
 }

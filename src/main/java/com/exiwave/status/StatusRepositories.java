@@ -19,6 +19,10 @@ public final class StatusRepositories {
         @Query("select p from StatusPost p where p.authorId in :authors and p.deletedAt is null and p.createdAt <= :now and p.expiresAt > :now order by p.createdAt desc")
         List<StatusPost> activeByAuthors(List<UUID> authors, Instant now, Pageable pageable);
 
+        /** 8 Dec (owner): official ExiWave announcements reach every user regardless of contacts. */
+        @Query("select p from StatusPost p where p.audience = 'EVERYONE' and p.deletedAt is null and p.createdAt <= :now and p.expiresAt > :now order by p.createdAt desc")
+        List<StatusPost> activeEveryone(Instant now, Pageable pageable);
+
         /** Scheduled statuses whose time has come and that haven't been announced (6 Dec). */
         @Query("select p.id from StatusPost p where p.goLivePending = true and p.createdAt <= :now order by p.createdAt")
         List<UUID> dueToGoLive(Instant now, Pageable pageable);

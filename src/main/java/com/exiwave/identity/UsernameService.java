@@ -28,6 +28,13 @@ public class UsernameService {
     private final UserRepository users;
     private final ProfilePrivacyService privacy;
     private final RateLimiter rateLimiter;
+
+    // 13 Dec (owner): businesses aren't launched yet. While the "Businesses in the app" switch is off a business account's
+    // @username isn't found either. Optional so tests building this by hand still work.
+    private com.exiwave.appadmin.FeatureSwitches features;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setFeatureSwitches(com.exiwave.appadmin.FeatureSwitches features) { this.features = features; }
+    private boolean businessesHidden() { return features != null && !features.isOn(com.exiwave.appadmin.FeatureSwitches.BUSINESSES); }
     private final AuditService audit;
     private final Clock clock;
 
@@ -77,6 +84,7 @@ public class UsernameService {
         String u = normalize(raw);
         User user = (u == null || problem(u) != null) ? null : users.findByUsername(u).orElse(null);
         if (user == null || user.getState() == UserState.DELETED || user.getState() == UserState.SUSPENDED) throw ApiException.notFound("Username");
+        if (user.isBusiness() && businessesHidden()) throw ApiException.notFound("Username");
         UUID id = user.getId();
         return new UserDtos.UsernameProfile(id, user.getDisplayName(), user.getUsername(),
                 privacy.canSeeAbout(id, me.userId()) ? user.getAbout() : null,

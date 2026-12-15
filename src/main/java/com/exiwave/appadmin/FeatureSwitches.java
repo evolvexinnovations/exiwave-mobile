@@ -19,11 +19,18 @@ import java.util.UUID;
 /**
  * App-wide on/off switches a super admin controls (Admin Console → ExiWave App → Feature switches). Each switch
  * is checked by the server at the one place that starts the thing (creating a game, a channel, a status…), so a
- * switch that's off really stops it, whichever app version people use. Everything defaults to ON.
+ * switch that's off really stops it, whichever app version people use. Everything defaults to ON, except
+ * {@link #BUSINESSES} (13 Dec, owner: businesses aren't launched yet - hidden until a super admin turns them on).
+ * Apps read the switches from GET /api/v1/app/features to hide what's off.
  */
 @Service
 public class FeatureSwitches {
-    public record Def(String key, String label, String help, String group) {}
+    public record Def(String key, String label, String help, String group, boolean defaultOn) {
+        public Def(String key, String label, String help, String group) { this(key, label, help, group, true); }
+    }
+
+    /** Business accounts in the app: finding them, search results, profiles and shops (not the business console). */
+    public static final String BUSINESSES = "BUSINESSES";
 
     public static final List<Def> DEFS = List.of(
             new Def("GAMES", "Games", "All games: new challenges and game rooms. Matches already being played can finish.", "Games"),
@@ -36,7 +43,11 @@ public class FeatureSwitches {
             new Def("CALLS", "One-to-one calls", "Voice and video calls between two people.", "Chats"),
             new Def("CHANNEL_CREATE", "Creating channels", "People can create new channels.", "Channels & status"),
             new Def("CHANNEL_POST", "Channel posts", "Channel owners and admins can post.", "Channels & status"),
-            new Def("STATUS_POST", "Status updates", "People can post status updates.", "Channels & status"));
+            new Def("STATUS_POST", "Status updates", "People can post status updates.", "Channels & status"),
+            new Def(BUSINESSES, "Businesses in the app",
+                    "Find businesses, businesses in the search bar, business profiles and shops. Off: hidden everywhere in the app and on ExiWave Web "
+                            + "(chats people already have with a business keep working). The business console keeps working for setting businesses up.",
+                    "Businesses", false));
 
     private static final Map<String, Def> BY_KEY = new LinkedHashMap<>();
     static { for (Def d : DEFS) BY_KEY.put(d.key(), d); }
@@ -44,29 +55,47 @@ public class FeatureSwitches {
 
     private final JdbcTemplate jdbc;
     private final Clock clock;
+    private final boolean businessesDefaultOn;
     private volatile Map<String, Row> cache = Map.of();
     private volatile Instant cachedAt = Instant.EPOCH;
 
     record Row(boolean enabled, String message, UUID updatedBy, Instant updatedAt) {}
 
-    public FeatureSwitches(JdbcTemplate jdbc, Clock clock) {
+    public FeatureSwitches(JdbcTemplate jdbc, Clock clock,
+                           @org.springframework.beans.factory.annotation.Value("${exiwave.app-admin.businesses-default-on:false}") boolean businessesDefaultOn) {
         this.jdbc = jdbc;
         this.clock = clock;
+        this.businessesDefaultOn = businessesDefaultOn;
+    }
+
+    /** What a switch is when no super admin has set it. Tests of business features set businesses-default-on. */
+    private boolean defaultOn(String key) {
+        if (BUSINESSES.equals(key)) return businessesDefaultOn;
+        Def d = BY_KEY.get(key);
+        return d == null || d.defaultOn();
     }
 
     public static boolean known(String key) { return BY_KEY.containsKey(key); }
 
     public boolean isOn(String key) {
         Row r = rows().get(key);
-        return r == null || r.enabled();
+        return r == null ? defaultOn(key) : r.enabled();
+    }
+
+    /** Every switch, on or off - what the apps read to hide what's off. */
+    public Map<String, Boolean> states() {
+        Map<String, Boolean> m = new LinkedHashMap<>();
+        for (Def d : DEFS) m.put(d.key(), isOn(d.key()));
+        return m;
     }
 
     /** Refuses with the admin's message (or a plain default) when the switch is off. */
     public void require(String key) {
         Row r = rows().get(key);
-        if (r != null && !r.enabled()) {
+        if (!isOn(key)) {
             String label = BY_KEY.containsKey(key) ? BY_KEY.get(key).label() : key;
-            throw new ApiException(ErrorCode.FEATURE_DISABLED, r.message().isBlank() ? label + " is turned off on ExiWave for now. Please try again later." : r.message());
+            String msg = r == null ? "" : r.message();
+            throw new ApiException(ErrorCode.FEATURE_DISABLED, msg.isBlank() ? label + " is turned off on ExiWave for now. Please try again later." : msg);
         }
     }
 
@@ -83,7 +112,7 @@ public class FeatureSwitches {
         List<View> out = new ArrayList<>();
         for (Def d : DEFS) {
             Row r = rows.get(d.key());
-            out.add(new View(d.key(), d.label(), d.help(), d.group(), r == null || r.enabled(), r == null ? "" : r.message(),
+            out.add(new View(d.key(), d.label(), d.help(), d.group(), r == null ? defaultOn(d.key()) : r.enabled(), r == null ? "" : r.message(),
                     r == null ? null : r.updatedBy(), r == null ? null : r.updatedAt()));
         }
         return out;

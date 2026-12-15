@@ -19,6 +19,8 @@ public class NotificationPreference {
     @Column(nullable = false) private boolean circles = true;
     @Column(nullable = false) private boolean reminders = true;
     @Column(nullable = false) private boolean security = true;
+    /** 11 Dec: FULL (name + message), NAME (name only) or NONE ("New message" only). See V98. */
+    @Column(name = "preview_level", nullable = false, length = 8) private String previewLevel = "FULL";
 
     protected NotificationPreference() {}
     public NotificationPreference(UUID userId) { this.userId = userId; }
@@ -31,6 +33,17 @@ public class NotificationPreference {
     public boolean isCircles() { return circles; }
     public boolean isReminders() { return reminders; }
     public boolean isSecurity() { return security; }
+    public String getPreviewLevel() { return previewLevel == null ? "FULL" : previewLevel; }
+    /** Whether a closed-app message push may carry the chat's name. */
+    public boolean showsChatName() { return !"NONE".equals(getPreviewLevel()); }
+
+    public static final java.util.Set<String> PREVIEW_LEVELS = java.util.Set.of("FULL", "NAME", "NONE");
+    public void setPreviewLevel(String level) {
+        if (level == null) return;
+        String v = level.trim().toUpperCase(java.util.Locale.ROOT);
+        if (!PREVIEW_LEVELS.contains(v)) throw com.exiwave.common.error.ApiException.badRequest("Unknown notification preview: " + level);
+        this.previewLevel = v;
+    }
 
     public void apply(Boolean messages, Boolean calls, Boolean groups, Boolean status, Boolean circles, Boolean reminders, Boolean security) {
         if (messages != null) this.messages = messages;

@@ -11,6 +11,9 @@ public interface GroupMembershipQuery {
     /** True if {@code userId} may post to the group (member, and admin if the group restricts posting). */
     boolean canPost(UUID groupId, UUID userId);
 
+    /** 12 Dec: true if the two people are in at least one group together (see MessagingService.keyBundles). */
+    default boolean shareGroup(UUID a, UUID b) { return false; }
+
     /**
      * Effective privacy/activity policy of a group, read by messaging (receipts) and realtime (typing).
      * Unknown/deleted groups return {@link GroupPrivacy#CLOSED} (nothing collected, nothing shown).

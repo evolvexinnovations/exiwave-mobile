@@ -36,10 +36,14 @@ public class ConversationHistoryService {
 
     /** Stores a user/assistant turn when memory is on; returns false (and stores nothing) otherwise. */
     @Transactional
-    public boolean record(UUID userId, String role, String content) {
+    public boolean record(UUID userId, String role, String content) { return record(userId, role, content, null); }
+
+    /** As {@link #record(UUID, String, String)}, tagged with the app's exchange id so it can be cleared later. */
+    @Transactional
+    public boolean record(UUID userId, String role, String content, UUID exchangeId) {
         if (content == null || content.isBlank() || !memory.isEnabled(userId)) return false;
         String c = content.length() > MAX_CONTENT ? content.substring(0, MAX_CONTENT) : content;
-        turns.save(new MemoryEntities.Turn(userId, "assistant".equals(role) ? "assistant" : "user", c, clock.instant()));
+        turns.save(new MemoryEntities.Turn(userId, "assistant".equals(role) ? "assistant" : "user", c, clock.instant(), exchangeId));
         if (turns.countByUserId(userId) > KEEP + 20) turns.trim(userId, KEEP);
         return true;
     }
@@ -58,6 +62,16 @@ public class ConversationHistoryService {
         if (!memory.isEnabled(userId) || query == null || query.isBlank()) return List.of();
         Instant since = clock.instant().minus(Duration.ofDays(Math.max(1, Math.min(days, 90))));
         return turns.search(userId, query.trim(), since, 30).stream().map(t -> new TurnView(t.getRole(), t.getContent(), t.getCreatedAt())).toList();
+    }
+
+    /**
+     * 12 Dec (owner): "Clear this prompt" / "Clear chat" in the Exi Assistant. Deletes this user's turns of exactly
+     * these exchanges (a question and its answer each). Other exchanges, other users and Memory entries are untouched.
+     */
+    @Transactional
+    public int forget(UUID userId, java.util.Collection<UUID> exchangeIds) {
+        if (exchangeIds == null || exchangeIds.isEmpty()) return 0;
+        return turns.deleteExchanges(userId, java.util.Set.copyOf(exchangeIds));
     }
 
     @Transactional

@@ -16,7 +16,7 @@ resource "aws_ecr_lifecycle_policy" "backend" {
 
 # Values are set out-of-band (console/CLI), never in Terraform state or source.
 resource "aws_secretsmanager_secret" "app" {
-  for_each = toset(["jwt-secret", "hash-pepper", "internal-api-token", "db-password", "redis-auth", "turn-secret", "expo-push-token", "ai-api-key", "livekit-api-key", "livekit-api-secret", "connect-secret-key", "msg91-auth-key", "youtube-api-key", "spotify-client-secret", "giphy-api-key", "razorpay-key-secret", "razorpay-webhook-secret", "image-api-key", "ai-fallback-api-key"])
+  for_each = toset(["jwt-secret", "hash-pepper", "internal-api-token", "db-password", "redis-auth", "turn-secret", "expo-push-token", "ai-api-key", "livekit-api-key", "livekit-api-secret", "connect-secret-key", "msg91-auth-key", "youtube-api-key", "spotify-client-secret", "giphy-api-key", "razorpay-key-secret", "razorpay-webhook-secret", "image-api-key", "ai-fallback-api-key", "sarvam-api-key", "web-search-api-key", "google-search-api-key"])
   name     = "${local.name}/${each.key}"
 }
 
@@ -275,8 +275,12 @@ locals {
     { name = "EXIWAVE_AI_PROVIDER", value = var.ai_provider },    # "openai-compatible" turns on @Exi Q&A
     { name = "EXIWAVE_AI_BASE_URL", value = var.ai_base_url },
     { name = "EXIWAVE_AI_MODEL", value = var.ai_model },
+    { name = "EXIWAVE_AI_BIG_MODEL", value = var.ai_big_model }, # 11 Dec: hard Exi questions; blank = off
     { name = "EXIWAVE_AI_FALLBACK_BASE_URL", value = var.ai_fallback_base_url }, # backup AI when the main one fails (6 Dec)
     { name = "EXIWAVE_AI_FALLBACK_MODEL", value = var.ai_fallback_model },
+    { name = "EXIWAVE_GOOGLE_SEARCH_ENGINE_ID", value = var.google_search_engine_id }, # Exi web search (10 Dec): Google Programmable Search "cx" id (not secret)
+    { name = "EXIWAVE_KAFKA_ENABLED", value = var.kafka_enabled ? "true" : "false" }, # messaging.tf (10 Dec): MSK event backbone, additive/feature-flagged
+    { name = "EXIWAVE_KAFKA_BOOTSTRAP_SERVERS", value = var.kafka_enabled ? aws_msk_cluster.main[0].bootstrap_brokers_sasl_iam : "" },
     # Exi pictures (key: image-api-key below). "none" = off.
     { name = "EXIWAVE_IMAGE_PROVIDER", value = var.image_provider },
     { name = "EXIWAVE_IMAGE_BASE_URL", value = var.image_base_url },
@@ -292,6 +296,10 @@ locals {
     { name = "EXIWAVE_FLYWAY_AT_BOOT", value = "true" },  # single-task minimal deploy: the app runs Flyway on boot (no separate migration task)
     { name = "AWS_REGION", value = var.region },           # SNS client region
     { name = "EXIWAVE_TRANSFER_BUCKET", value = aws_s3_bucket.transfers.bucket },  # transfers.tf: large status videos (TC-151)
+    # 10 Dec: official announcement image/video (app.tf) - empty when app hosting isn't configured, which
+    # disables the feature (OfficialMediaStore falls back to "unavailable" the same way LargeObjectStore does).
+    { name = "EXIWAVE_APP_BUCKET", value = local.app_enabled ? aws_s3_bucket.app[0].bucket : "" },
+    { name = "EXIWAVE_APP_PUBLIC_URL", value = local.app_enabled ? "https://${var.app_domain}" : "" },
     { name = "EXIWAVE_SMS_PROVIDER", value = var.sms_provider },
     { name = "EXIWAVE_MAIL_PROVIDER", value = local.mail_on ? "ses" : "none" },  # mail.tf
     { name = "EXIWAVE_MAIL_FROM", value = var.mail_from },
@@ -316,7 +324,7 @@ locals {
     { name = "EXIWAVE_HASH_PEPPER", valueFrom = aws_secretsmanager_secret.app["hash-pepper"].arn },
     { name = "EXIWAVE_INTERNAL_API_TOKEN", valueFrom = aws_secretsmanager_secret.app["internal-api-token"].arn },
     { name = "EXIWAVE_DB_PASSWORD", valueFrom = "${aws_db_instance.pg.master_user_secret[0].secret_arn}:password::" },
-    { name = "EXIWAVE_AI_API_KEY", valueFrom = aws_secretsmanager_secret.app["ai-api-key"].arn },  # set the value in Secrets Manager
+    { name = "EXIWAVE_AI_API_KEY", valueFrom = aws_secretsmanager_secret.app["ai-fallback-api-key"].arn },  # gpt-6-luna (7 Dec): primary @Exi provider; key already stored here
     { name = "EXIWAVE_LIVEKIT_API_KEY", valueFrom = aws_secretsmanager_secret.app["livekit-api-key"].arn },
     { name = "EXIWAVE_LIVEKIT_API_SECRET", valueFrom = aws_secretsmanager_secret.app["livekit-api-secret"].arn },
     { name = "EXPO_PUSH_ACCESS_TOKEN", valueFrom = aws_secretsmanager_secret.app["expo-push-token"].arn },
@@ -330,12 +338,20 @@ locals {
   var.msg91_secret_enabled ? [{ name = "EXIWAVE_MSG91_AUTH_KEY", valueFrom = aws_secretsmanager_secret.app["msg91-auth-key"].arn }] : [],
   # Exi media lookups (exact YouTube video / Spotify song). Same rule: store the value, then enable.
   var.youtube_secret_enabled ? [{ name = "EXIWAVE_YOUTUBE_API_KEY", valueFrom = aws_secretsmanager_secret.app["youtube-api-key"].arn }] : [],
-  var.ai_fallback_secret_enabled ? [{ name = "EXIWAVE_AI_FALLBACK_API_KEY", valueFrom = aws_secretsmanager_secret.app["ai-fallback-api-key"].arn }] : [],
+  # Backup AI provider (7 Dec): Claude Haiku via Anthropic, used only if the primary (gpt-6-luna, above)
+  # fails. Key already stored in <name>/ai-api-key (the original primary slot).
+  var.ai_fallback_secret_enabled ? [{ name = "EXIWAVE_AI_FALLBACK_API_KEY", valueFrom = aws_secretsmanager_secret.app["ai-api-key"].arn }] : [],
   var.spotify_secret_enabled ? [{ name = "EXIWAVE_SPOTIFY_CLIENT_SECRET", valueFrom = aws_secretsmanager_secret.app["spotify-client-secret"].arn }] : [],
   # GIF and online-sticker search in chats (the key stays on the server). Same rule: store the value, then enable.
   # Exi pictures: the image provider's key (e.g. OpenAI). Same rule: store the value, then set image_secret_enabled = true.
   var.image_secret_enabled ? [{ name = "EXIWAVE_IMAGE_API_KEY", valueFrom = aws_secretsmanager_secret.app["image-api-key"].arn }] : [],
   var.giphy_secret_enabled ? [{ name = "EXIWAVE_GIPHY_API_KEY", valueFrom = aws_secretsmanager_secret.app["giphy-api-key"].arn }] : [],
+  # Exi web search (Tavily, 7 Dec): "weather/news/latest" questions get real live data instead of a guess.
+  # Store the value in <name>/web-search-api-key, then set web_search_secret_enabled = true.
+  var.web_search_secret_enabled ? [{ name = "EXIWAVE_WEB_SEARCH_API_KEY", valueFrom = aws_secretsmanager_secret.app["web-search-api-key"].arn }] : [],
+  # Exi web search (Google, 10 Dec): preferred over Tavily when both its keys are set (google_search_engine_id
+  # above + this key). Store the value in <name>/google-search-api-key, then set google_search_secret_enabled = true.
+  var.google_search_secret_enabled ? [{ name = "EXIWAVE_GOOGLE_SEARCH_API_KEY", valueFrom = aws_secretsmanager_secret.app["google-search-api-key"].arn }] : [],
   # Razorpay key secret + webhook secret for business plan payments. Same rule: store both values, then enable.
   var.razorpay_secret_enabled ? [
     { name = "EXIWAVE_RAZORPAY_KEY_SECRET", valueFrom = aws_secretsmanager_secret.app["razorpay-key-secret"].arn },

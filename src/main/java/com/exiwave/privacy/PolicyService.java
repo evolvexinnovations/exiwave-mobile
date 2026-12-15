@@ -26,6 +26,7 @@ import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -106,9 +107,12 @@ public class PolicyService implements AccountDataEraser, AccountDataExporter {
                 .map(w -> new PolicySnapshot.ScheduleWindow(w.getChannel(), w.getDayOfWeek(), w.getStartTime(), w.getEndTime())).toList();
         List<PolicySnapshot.TemporaryOverride> os = overrides.findByUserIdAndUntilAfter(userId, now).stream()
                 .map(o -> new PolicySnapshot.TemporaryOverride(o.getId(), o.getChannel(), o.getMode(), o.getUntil())).toList();
+        List<PolicySnapshot.TimerRule> tr = new ArrayList<>(2);
+        if (p.getCallTimerStart() != null && p.getCallTimerEnd() != null) tr.add(new PolicySnapshot.TimerRule(Channel.CALL, p.getCallTimerStart(), p.getCallTimerEnd()));
+        if (p.getMessageTimerStart() != null && p.getMessageTimerEnd() != null) tr.add(new PolicySnapshot.TimerRule(Channel.MESSAGE, p.getMessageTimerStart(), p.getMessageTimerEnd()));
         return new PolicySnapshot(userId, p.getVersion(), p.getCallBase(), p.getMessageBase(), p.getUnknownContactMode(),
                 p.isCallScheduleEnabled(), p.isMessageScheduleEnabled(), p.isQuietHoursEnabled(), p.getQuietStart(), p.getQuietEnd(),
-                p.isDndEnabled(), p.getDndUntil(), p.getTimezone(), p.isReadReceiptsEnabled(), pr, ws, os);
+                p.isDndEnabled(), p.getDndUntil(), p.getTimezone(), p.isReadReceiptsEnabled(), pr, ws, os, List.copyOf(tr));
     }
 
     public void evict(UUID userId) {
@@ -197,6 +201,49 @@ public class PolicyService implements AccountDataEraser, AccountDataExporter {
         return view(me);
     }
 
+    // ------------------------------------------------------------------ Timer Rules (12 Dec)
+
+    /** A start a little in the past is "now" (the picker's minute, a slow network); further back is refused. */
+    static final Duration TIMER_START_GRACE = Duration.ofMinutes(2);
+    static final Duration TIMER_MAX_LENGTH = Duration.ofDays(90);
+    static final Duration TIMER_MAX_AHEAD = Duration.ofDays(365);
+
+    /**
+     * Sets the Timer Rule of a channel: from {@code startsAt} until {@code endsAt}, one-to-one calls / messages to this
+     * user are held off. Validated against the server clock (the phone's clock or timezone can't move it).
+     */
+    @Transactional
+    public PolicyView setTimerRule(AuthenticatedUser me, Channel channel, SetTimerRule req) {
+        if (channel != Channel.CALL && channel != Channel.MESSAGE) throw ApiException.badRequest("Timer rules are for calls or messages.");
+        Instant now = clock.instant();
+        Instant start = req.startsAt().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        Instant end = req.endsAt().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        if (start.isBefore(now.minus(TIMER_START_GRACE))) throw ApiException.badRequest("The start time has already passed. Pick a time from now on.");
+        if (start.isBefore(now)) start = now;
+        if (!end.isAfter(start)) throw ApiException.badRequest("The end time must be after the start time.");
+        if (!end.isAfter(now)) throw ApiException.badRequest("The end time has already passed.");
+        if (start.isAfter(now.plus(TIMER_MAX_AHEAD))) throw ApiException.badRequest("A timer rule can start at most a year from now.");
+        if (Duration.between(start, end).compareTo(TIMER_MAX_LENGTH) > 0) throw ApiException.badRequest("A timer rule can last at most 90 days.");
+        CommunicationPolicy p = getOrCreate(me.userId());
+        p.setTimer(channel, start, end, now);
+        policies.save(p);
+        log.info("timer rule set user={} channel={} start={} end={}", me.userId(), channel, start, end);
+        changed(me, p, "POLICY_TIMER_SET");
+        return view(me);
+    }
+
+    /** Turns a channel's Timer Rule off (also removes an expired one from the list). */
+    @Transactional
+    public PolicyView clearTimerRule(AuthenticatedUser me, Channel channel) {
+        if (channel != Channel.CALL && channel != Channel.MESSAGE) throw ApiException.badRequest("Timer rules are for calls or messages.");
+        CommunicationPolicy p = getOrCreate(me.userId());
+        p.setTimer(channel, null, null, clock.instant());
+        policies.save(p);
+        log.info("timer rule cleared user={} channel={}", me.userId(), channel);
+        changed(me, p, "POLICY_TIMER_CLEARED");
+        return view(me);
+    }
+
     @Transactional
     public PolicyView createOverride(AuthenticatedUser me, CreateOverride req) {
         Instant now = clock.instant();
@@ -242,7 +289,13 @@ public class PolicyService implements AccountDataEraser, AccountDataExporter {
                 s.personRules().stream().map(r -> new PersonRuleView(r.subjectUserId(), r.channel(), r.allow(), r.bypassSchedule(), r.bypassQuietHours(), r.windowStart(), r.windowEnd())).toList(),
                 s.windows().stream().map(w -> new WindowView(w.channel(), w.dayOfWeek(), w.start(), w.end())).toList(),
                 s.overrides().stream().map(o -> new OverrideView(o.id(), o.channel(), o.mode(), o.until())).toList(),
-                updatedAt);
+                updatedAt, timerViews(s), clock.instant());
+    }
+
+    private List<TimerRuleView> timerViews(PolicySnapshot s) {
+        Instant now = clock.instant();
+        return s.timerRules() == null ? List.of() : s.timerRules().stream()
+                .map(r -> new TimerRuleView(r.channel(), r.start(), r.end(), r.status(now))).toList();
     }
 
     // ------------------------------------------------------------------ lifecycle

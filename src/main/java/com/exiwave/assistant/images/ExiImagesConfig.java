@@ -41,7 +41,8 @@ public class ExiImagesConfig {
                                @Value("${exiwave.assistant.quota-zone:Asia/Kolkata}") String zone,
                                @Value("${exiwave.assistant.openai.base-url:}") String chatBaseUrl,
                                @Value("${exiwave.assistant.openai.api-key:}") String chatApiKey,
-                               QuotaStore store, RateLimiter rateLimiter, MeterRegistry metrics, Clock clock, ObjectMapper mapper) {
+                               QuotaStore store, RateLimiter rateLimiter, MeterRegistry metrics, Clock clock, ObjectMapper mapper,
+                               org.springframework.beans.factory.ObjectProvider<com.exiwave.assistant.ExiAccess> access) {
         String base = baseUrl == null || baseUrl.isBlank() ? chatBaseUrl : baseUrl;
         String key = apiKey == null || apiKey.isBlank() ? chatApiKey : apiKey;
         ImageProvider p = ImageProvider.DISABLED;
@@ -52,6 +53,9 @@ public class ExiImagesConfig {
             p = new OpenAiCompatibleImageProvider(base, key, model, size, extraJson, timeout, mapper);
         }
         ExiImages.Period per = "month".equalsIgnoreCase(period) ? ExiImages.Period.MONTH : "total".equalsIgnoreCase(period) ? ExiImages.Period.TOTAL : ExiImages.Period.DAY;
-        return new ExiImages(p, store, rateLimiter, metrics, clock, new ExiImages.Settings(Math.max(0, limit), per, java.time.ZoneId.of(zone)));
+        ExiImages images = new ExiImages(p, store, rateLimiter, metrics, clock, new ExiImages.Settings(Math.max(0, limit), per, java.time.ZoneId.of(zone)));
+        // 11 Dec: an UNLIMITED Exi grant (Admin Console → Exi beta) also means unlimited pictures.
+        images.setUnlimited(u -> { var a = access.getIfAvailable(); return a != null && a.hasUnlimitedGrant(u); });
+        return images;
     }
 }

@@ -30,6 +30,12 @@ exiwave:
   # Admin Console → ExiWave App daily numbers: AppAdminIT calls them directly.
   app-admin:
     stats-enabled: false
+    # Production starts with "Businesses in the app" OFF (not launched). Business tests need it on; BusinessSwitchIT
+    # turns it off on purpose.
+    businesses-default-on: true
+  # Exi group-admin reward hourly job: ExiGroupRewardIT calls it directly.
+  assistant:
+    group-reward-job-enabled: false
 logging:
   level:
     com.exiwave: INFO

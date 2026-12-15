@@ -102,6 +102,8 @@ public class BusinessChatRuntime {
     private final RateLimiter rateLimiter;
     private final NamedParameterJdbcTemplate jdbc;
     private final TransactionTemplate tx;
+    /** 11 Dec: to re-read the business after a message is picked up (see processOne). */
+    @jakarta.persistence.PersistenceContext private jakarta.persistence.EntityManager em;
     private final ConnectProperties props;
     private final Clock clock;
     private final MeterRegistry metrics;
@@ -242,9 +244,23 @@ public class BusinessChatRuntime {
         if (r.envelopes().isEmpty()) return Step.EMPTY;
         InboundEnvelope env = r.envelopes().get(0);
         current.set(env.envelopeId());
+        // 11 Dec (BusinessTrustIT's intermittent CI failure): the business was read BEFORE the slow key load and the
+        // sync above, so a message that arrived in that gap was answered on stale state - e.g. still answering just
+        // after the subscription ended, or after the business was paused/suspended or renewed. Re-read it now that
+        // the message is in hand, so every decision below uses the business as it is at this moment.
+        if (em != null) {
+            em.refresh(b);
+            agent = new BusinessMessenger.Agent(b, agent.principal(), agent.receive(), agent.send());
+        }
         handle(agent, env);
         messaging.ack(agent.principal(), new AckRequest(List.of(new Ack(env.envelopeId(), DeliveryState.READ))));
         return Step.DONE;
+    }
+
+    /** The entity as it is in the database right now (see processOne / handle, 11 Dec). */
+    private <T> T fresh(T entity) {
+        if (em != null && entity != null && em.contains(entity)) em.refresh(entity);
+        return entity;
     }
 
     private void discard(UUID businessId, UUID envelopeId) {
@@ -377,8 +393,10 @@ public class BusinessChatRuntime {
             }
         }
 
+        // 11 Dec (BusinessTrustIT on CI): a query hands back the workflow objects already loaded in this transaction
+        // without re-reading them, so a plan that ended a moment ago still looked live. Re-read before deciding.
         List<Workflow> published = workflows.findByBusinessAccountIdAndStatusOrderByCreatedAtAsc(b.getId(), WorkflowStatus.PUBLISHED)
-                .stream().filter(trust::workflowLive).toList();   // a workflow whose month ended (past grace) stops answering
+                .stream().map(this::fresh).filter(trust::workflowLive).toList();   // a workflow whose month ended (past grace) stops answering
         Context c = new Context(agent, org, customer, published, now);
 
         if (conv != null) { // a chat is waiting for this customer
@@ -392,7 +410,12 @@ public class BusinessChatRuntime {
                 finish(conv, ex, ConversationStatus.FAILED, "STATE_LOST", ExecutionStatus.FAILED, "CHAT_STATE_LOST", "The chat could not be continued.", now);
                 return List.of(ConversationEngine.textBody("Sorry, I lost track of our conversation. Send Hi to start again."));
             }
-            Workflow w = workflows.findById(conv.getWorkflowId()).orElse(null);
+            Workflow w = workflows.findById(conv.getWorkflowId()).map(this::fresh).orElse(null);
+            // ...and a chat already under way stops too when its workflow's month has ended (past grace).
+            if (w != null && !trust.workflowLive(w)) {
+                finish(conv, ex, ConversationStatus.ENDED, "WORKFLOW_LAPSED", ExecutionStatus.SUCCEEDED, null, null, now);
+                return entry(c, in);
+            }
             LiveEffects fx = new LiveEffects(ex, w == null ? "" : w.getName(), b, customer);
             ConversationEngine eng = new ConversationEngine(p.def(), fx, customerOf(customer), businessOf(b)).turnBudget(props.engine().chatTurnBudget());
             ConversationEngine.Turn turn = eng.resume(st, in);

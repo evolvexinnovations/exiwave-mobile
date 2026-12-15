@@ -47,6 +47,14 @@ public final class MessagingRepositories {
         @Query("select count(d) from MessageDelivery d where d.recipientDeviceId = :deviceId and d.state in (com.exiwave.messaging.DeliveryState.QUEUED, com.exiwave.messaging.DeliveryState.DELIVERED)")
         long countPendingForDevice(UUID deviceId);
 
+        /** 11 Dec: messages in one group this device hasn't fetched yet (control envelopes - reactions, edits... - not counted). */
+        @Query("select count(d) from MessageDelivery d, MessageEnvelope e where e.id = d.envelopeId and d.recipientDeviceId = :deviceId and e.groupId = :groupId and e.contentType not in :control and d.state in (com.exiwave.messaging.DeliveryState.QUEUED, com.exiwave.messaging.DeliveryState.DELIVERED)")
+        long countPendingInGroup(UUID deviceId, UUID groupId, Collection<String> control);
+
+        /** 11 Dec: one-to-one messages from one person this device hasn't fetched yet. */
+        @Query("select count(d) from MessageDelivery d, MessageEnvelope e where e.id = d.envelopeId and d.recipientDeviceId = :deviceId and e.senderId = :senderId and e.groupId is null and e.contentType not in :control and d.state in (com.exiwave.messaging.DeliveryState.QUEUED, com.exiwave.messaging.DeliveryState.DELIVERED)")
+        long countPendingFromSender(UUID deviceId, UUID senderId, Collection<String> control);
+
         Optional<MessageDelivery> findByEnvelopeIdAndRecipientDeviceId(UUID envelopeId, UUID deviceId);
         List<MessageDelivery> findByEnvelopeId(UUID envelopeId);
 

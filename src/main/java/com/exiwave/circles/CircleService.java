@@ -263,7 +263,7 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
             Optional<CircleMember> existing = members.findByCircleIdAndUserId(circleId, userId);
             if (userId.equals(me.userId()) || existing.filter(m -> !"REMOVED".equals(m.getState())).isPresent()
                     || members.countByCircleIdAndState(circleId, "ACTIVE") + sent >= MAX_MEMBERS
-                    || !authz.authorize(me.userId(), userId, Channel.MESSAGE).authorized()) {
+                    || !authz.authorizeForGroup(me.userId(), userId, Channel.MESSAGE).authorized()) { // 12 Dec: Timer Rules are 1:1 only
                 skipped++;
                 continue;
             }

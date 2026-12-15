@@ -35,4 +35,8 @@ public final class DeviceDtos {
     public record KeyBundle(UUID deviceId, String identityKey, String signedPrekey, String oneTimePrekey, int keyVersion) {}
 
     public record KeyBundles(UUID userId, List<KeyBundle> devices) {}
+
+    /** 13 Dec: several people's bundles in one response; {@code denied} = people whose keys you may not fetch. */
+    public record KeyBundlesMany(List<KeyBundles> users, List<UUID> denied) {}
+    public record KeyBundlesRequest(@jakarta.validation.constraints.NotNull @jakarta.validation.constraints.Size(min = 1, max = 512) List<UUID> userIds) {}
 }

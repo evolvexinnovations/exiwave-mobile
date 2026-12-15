@@ -19,6 +19,8 @@ public record Decision(boolean authorized, boolean notifyAllowed, Reason reason,
         UNKNOWN_REJECTED,
         PERSON_OUTSIDE_WINDOW,
         OUTSIDE_SCHEDULE,
+        /** 12 Dec: inside the recipient's Timer Rule period (one-to-one only). */
+        TIMER_RULE,
         DO_NOT_DISTURB,
         QUIET_HOURS,
         RECIPIENT_UNAVAILABLE,
