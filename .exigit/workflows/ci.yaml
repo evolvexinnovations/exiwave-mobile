@@ -31,7 +31,7 @@ jobs:
           mvn -v | head -1
       - name: Unit tests
         shell: sh
-        run: ./mvnw -B -ntp test
+        run: sh scripts/exigit/maven.sh -B -ntp test
       - name: Start PostgreSQL 18 and Valkey in this job VM
         shell: sh
         run: sh scripts/exigit/test-services.sh start
@@ -44,7 +44,7 @@ jobs:
           EXIWAVE_TEST_DB_PASSWORD: exiwave
           EXIWAVE_TEST_REDIS_HOST: 127.0.0.1
           EXIWAVE_TEST_REDIS_PORT: "6379"
-        run: ./mvnw -B -ntp -Pit verify -DskipTests=false
+        run: sh scripts/exigit/maven.sh -B -ntp -Pit verify -DskipTests=false
       - name: Stop the test services
         shell: sh
         run: sh scripts/exigit/test-services.sh stop

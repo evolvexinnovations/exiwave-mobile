@@ -40,7 +40,7 @@ registry() {
 }
 
 build() {
-  ./mvnw -B -ntp -Dmaven.test.skip=true package
+  sh scripts/exigit/maven.sh -B -ntp -Dmaven.test.skip=true package
   set -- target/exiwave-backend-*.jar
   [ "$#" -eq 1 ] && [ -f "$1" ] || { echo "expected exactly one target/exiwave-backend-*.jar, found: $*"; exit 1; }
   mkdir -p "$WORK"

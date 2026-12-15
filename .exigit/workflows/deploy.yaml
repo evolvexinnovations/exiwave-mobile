@@ -57,6 +57,7 @@ jobs:
               - 'Dockerfile'
               - '.exigit/workflows/deploy.yaml'
               - 'scripts/exigit/image.sh'
+              - 'scripts/exigit/maven.sh'
               - 'scripts/exigit/ecs-deploy.sh'
 
   deploy:
