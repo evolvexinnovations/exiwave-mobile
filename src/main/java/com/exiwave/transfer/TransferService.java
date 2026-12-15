@@ -152,7 +152,10 @@ public class TransferService implements AccountDataEraser {
         } else if (req.recipientUserId() != null) {
             var decision = authz.authorize(me.userId(), req.recipientUserId(), Channel.MESSAGE);
             // Says which privacy setting refused it (e.g. "selected contacts only"), never revealing a block (row 117).
-            if (!decision.authorized()) throw com.exiwave.privacy.MessageDenial.exception(decision);
+            // 15 Dec: blocked by the recipient → the upload goes ahead (the message that points at it is never
+            // delivered, see MessagingService), so a photo looks sent exactly like a text does.
+            if (!decision.authorized() && decision.reason() != com.exiwave.privacy.Decision.Reason.BLOCKED_BY_RECIPIENT)
+                throw com.exiwave.privacy.MessageDenial.exception(decision);
         } else if (!groups.canPost(req.groupId(), me.userId())) {
             throw new ApiException(ErrorCode.PERMISSION_DENIED, "You can't post to this group.");
         }

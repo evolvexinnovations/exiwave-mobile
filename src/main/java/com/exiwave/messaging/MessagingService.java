@@ -164,6 +164,12 @@ public class MessagingService implements AccountDataEraser {
         }
 
         Decision decision = authz.authorize(me.userId(), req.recipientUserId(), Channel.MESSAGE);
+        // 15 Dec (owner): the recipient blocked me → like WhatsApp, the message looks sent (one tick) and is never
+        // delivered. Refusing it showed "Tap to retry", which told the sender they had been blocked.
+        if (!decision.authorized() && decision.reason() == Decision.Reason.BLOCKED_BY_RECIPIENT) {
+            if (deviceCheck) requireAllDevices(me, req.deviceCiphertexts(), List.of());
+            return sendIntoTheVoid(me, req);
+        }
         // 12 Dec: recovering an unreadable group message goes through whatever the one-to-one rules say (quietly).
         boolean recovery = !decision.authorized() && groupRecovery(me, req);
         if (!decision.authorized() && !recovery) {
@@ -192,6 +198,23 @@ public class MessagingService implements AccountDataEraser {
         int[] counts = fanOut(env, targets, perDevice, now, expiresAt, Map.of(req.recipientUserId(), !recovery && decision.notifyAllowed()), "message.new");
         metrics.counter("exiwave.messaging.accepted", "type", "direct").increment();
         countMessage("direct", req.contentType());
+        return new SendResult(env.getId(), env.getClientMessageId(), env.getSequence(), now, expiresAt, counts[0], counts[1], false, env.getDisappearAt());
+    }
+
+    /**
+     * A message to someone who blocked the sender: kept (so a retry is answered as a duplicate and the sender's other
+     * devices show it as sent) but delivered to nobody else — no recipient device, no push, no receipt, so it stays
+     * at one tick. Nothing in the response differs from a normal send.
+     */
+    private SendResult sendIntoTheVoid(AuthenticatedUser me, SendDirectRequest req) {
+        byte[] shared = decode(req.ciphertext());
+        Map<UUID, byte[]> perDevice = decodeMap(req.deviceCiphertexts());
+        Instant now = clock.instant();
+        Instant expiresAt = now.plus(ttl(req.ttlSeconds()));
+        MessageEnvelope env = envelopes.save(new MessageEnvelope(me.userId(), me.deviceId(), req.clientMessageId(), DIRECT,
+                req.recipientUserId(), null, req.contentType(), req.header(), shared, envelopes.nextSequence(), now, expiresAt));
+        int[] counts = fanOut(env, otherDevices(me), perDevice, now, expiresAt, Map.of(), "message.new");
+        metrics.counter("exiwave.messaging.rejected", "reason", "BLOCKED_SILENT").increment();
         return new SendResult(env.getId(), env.getClientMessageId(), env.getSequence(), now, expiresAt, counts[0], counts[1], false, env.getDisappearAt());
     }
 

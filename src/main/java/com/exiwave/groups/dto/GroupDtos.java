@@ -62,6 +62,13 @@ public final class GroupDtos {
     public record GroupPreview(UUID id, String name, String description, long memberCount, Instant avatarUpdatedAt,
                                boolean joinApproval, boolean alreadyMember, boolean requestPending) {}
 
+    /**
+     * 15 Dec (tester TC9): what the public invite page (www.exiwave.org/g/<token>) may show to anyone holding the link,
+     * without signing in: the group's name, how many members, and whether an admin approves new members. Nothing
+     * about who the members are, and no description.
+     */
+    public record PublicGroupPreview(String name, long memberCount, boolean joinApproval) {}
+
     /** JOINED (you're in) or REQUESTED (an admin must approve). */
     public record JoinResult(String status, GroupView group) {}
 

@@ -94,9 +94,10 @@ class Round8IT extends AbstractIT {
         // policies still apply to everyone else: the blocked person can't be messaged
         postJson("/api/v1/messages/direct", phone, Map.of("recipientUserId", other.userId().toString(), "clientMessageId", "o-1",
                 "contentType", "text", "ciphertext", CT)).andExpect(status(403));
-        // and nobody can be messaged as if they were "me"
+        // and the person I blocked gets "sent" (one tick) but nothing reaches me (15 Dec, like WhatsApp)
         postJson("/api/v1/messages/direct", other, Map.of("recipientUserId", phone.userId().toString(), "clientMessageId", "o-2",
-                "contentType", "text", "ciphertext", CT)).andExpect(status(403));
+                "contentType", "text", "ciphertext", CT)).andExpect(status(200));
+        assertThat(sync(phone)).noneMatch(e -> "o-2".equals(e.path("clientMessageId").asText()));
     }
 
     @Test

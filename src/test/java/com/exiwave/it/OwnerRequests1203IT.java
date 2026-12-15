@@ -238,16 +238,14 @@ class OwnerRequests1203IT extends AbstractIT {
         postJson("/api/v1/messages/scheduled", x, Map.of("sendAt", Instant.now().plus(1, ChronoUnit.HOURS).toString(),
                 "group", Map.of("groupId", g, "clientMessageId", "schx-" + UUID.randomUUID(), "contentType", "text", "ciphertext", "ZTJlZQ=="))).andExpect(status(403));
 
-        // B blocks A after A scheduled a direct message: at send time the normal rules refuse it → FAILED.
+        // B blocks A after A scheduled a direct message: at send time it "goes" (one tick, 15 Dec) but B never gets it.
         String c3 = "sch-" + UUID.randomUUID();
         String id3 = data(postJson("/api/v1/messages/scheduled", a, Map.of("sendAt", Instant.now().plus(1, ChronoUnit.HOURS).toString(), "direct", directReq(a, b, c3)))
                 .andExpect(status(200)).andReturn()).get("id").asText();
         putJson("/api/v1/contacts/blocks/" + a.userId(), b, Map.of()).andExpect(status(200));
         makeDue(id3);
         scheduled.sendDue();
-        JsonNode failed = item(a, id3);
-        assertThat(failed.get("status").asText()).isEqualTo("FAILED");
-        assertThat(failed.get("failureReason").asText()).isNotBlank();
+        assertThat(item(a, id3).get("status").asText()).isNotEqualTo("FAILED");
         assertThat(syncCount(b, c3)).isZero();
     }
 

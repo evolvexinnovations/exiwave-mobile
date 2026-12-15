@@ -140,7 +140,7 @@ resource "aws_acm_certificate_validation" "web" {
 # Edge request handling for the website (www):
 #  - exiwave.org/anything -> https://www.exiwave.org/anything (when web_redirect_apex; keeps the #/route).
 #  - /console -> /console/ (the ExiWave Connect / Admin console, a separate build under /console/).
-#  - /call/<token> and /channel/<id> (shared links) serve the home page, which shows the "open in app" card.
+#  - /call/<token>, /channel/<id> and /g/<token> (shared links) serve the home page, which shows the "open in app" card.
 #  - any path ending in "/" serves that folder's index.html (S3 REST origins have no directory index).
 resource "aws_cloudfront_function" "web_redirect" {
   count   = local.web_enabled ? 1 : 0
@@ -160,8 +160,9 @@ resource "aws_cloudfront_function" "web_redirect" {
         return { statusCode: 301, statusDescription: 'Moved Permanently',
                  headers: { location: { value: '/console/' + (qs ? '?' + qs : '') } } };
       }
-      // Shared links (/call/<token>, /channel/<id>) are answered by the home page (assets/links.js reads the path).
-      if (/^\/(call|channel)\/[^\/]+\/?$/.test(req.uri)) {
+      // Shared links (/call/<token>, /channel/<id>, /g/<token> group invites) are answered by the home page
+      // (assets/links.js reads the path). /g/ was missing, so invite links showed the 404 page (15 Dec, TC9).
+      if (/^\/(call|channel|g)\/[^\/]+\/?$/.test(req.uri)) {
         req.uri = '/index.html';
         return req;
       }

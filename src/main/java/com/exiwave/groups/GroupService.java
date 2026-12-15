@@ -228,6 +228,8 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
         int sent = 0, skipped = 0, invited = 0;
         long count = members.countByGroupId(groupId);
         for (UUID userId : new LinkedHashSet<>(req.userIds())) {
+            // 15 Dec (tester TC5): the official ExiWave updates account only broadcasts; it never joins a group.
+            if (com.exiwave.official.OfficialAccount.USER_ID.equals(userId)) { skipped++; continue; }
             if (userId.equals(me.userId()) || members.findByGroupIdAndUserId(groupId, userId).isPresent()
                     || invites.findByGroupIdAndInviteeIdAndState(groupId, userId, "PENDING").filter(i -> i.isPending(now)).isPresent()) {
                 skipped++;
@@ -390,6 +392,14 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
         boolean pending = requests.findByGroupIdAndUserIdAndState(g.getId(), me.userId(), "PENDING").isPresent();
         return new GroupPreview(g.getId(), g.getName(), g.getDescription(), members.countByGroupId(g.getId()), g.getAvatarUpdatedAt(),
                 g.isJoinApproval(), member, pending);
+    }
+
+    /** The invite page on the website (no login): rate-limited per address, so tokens can't be guessed in bulk. */
+    @Transactional(readOnly = true)
+    public PublicGroupPreview publicPreview(String token, String clientAddress) {
+        rateLimiter.check("group:preview:ip:" + (clientAddress == null ? "?" : clientAddress), 60, Duration.ofHours(1));
+        GroupChat g = byToken(token);
+        return new PublicGroupPreview(g.getName(), members.countByGroupId(g.getId()), g.isJoinApproval());
     }
 
     /** Join through a link: straight in, or a request when the group approves new members. */
