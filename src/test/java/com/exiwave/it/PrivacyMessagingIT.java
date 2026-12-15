@@ -24,8 +24,11 @@ class PrivacyMessagingIT extends AbstractIT {
         postJson("/api/v1/messages/direct", a, msg(b, "m1")).andExpect(status(200));
         // B blocks A
         putJson("/api/v1/contacts/blocks/" + a.userId(), b, Map.of()).andExpect(status(200));
-        JsonNode err = body(postJson("/api/v1/messages/direct", a, msg(b, "m2")).andExpect(status(403)).andReturn());
-        assertThat(err.get("errorCode").asText()).isEqualTo("COMMUNICATION_NOT_ALLOWED");
+        // 15 Dec (owner): the blocked sender's message looks sent (one tick) and is never delivered.
+        JsonNode sent = data(postJson("/api/v1/messages/direct", a, msg(b, "m2")).andExpect(status(200)).andReturn());
+        assertThat(sent.get("envelopeId").asText()).isNotBlank();
+        postJson("/api/v1/messages/direct", a, msg(b, "m2")).andExpect(status(200));   // a retry is just a duplicate
+        assertThat(syncIds(b)).contains("m1").doesNotContain("m2");
         getAs("/api/v1/messages/keys/" + b.userId(), a).andExpect(status(403));
         // The sender only learns yes/no, never why
         JsonNode check = data(getAs("/api/v1/privacy/check?userId=" + b.userId() + "&channel=MESSAGE", a).andExpect(status(200)).andReturn());
@@ -35,6 +38,13 @@ class PrivacyMessagingIT extends AbstractIT {
         postJson("/api/v1/messages/direct", b, msg(a, "m3")).andExpect(status(403));
         deleteAs("/api/v1/contacts/blocks/" + a.userId(), b).andExpect(status(200));
         postJson("/api/v1/messages/direct", a, msg(b, "m4")).andExpect(status(200));
+    }
+
+    private java.util.List<String> syncIds(Session s) throws Exception {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (JsonNode e : data(getAs("/api/v1/messages/sync?limit=200", s).andExpect(status(200)).andReturn()).get("envelopes"))
+            out.add(e.get("clientMessageId").asText());
+        return out;
     }
 
     @Test

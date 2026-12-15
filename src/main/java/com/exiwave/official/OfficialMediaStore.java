@@ -38,6 +38,11 @@ public class OfficialMediaStore {
         return "official/announcements/" + UUID.randomUUID() + "." + extension;
     }
 
+    /** 15 Dec: a fresh key for the song library (official/music/tracks|covers/…), same public bucket. */
+    public String newMusicKey(String folder, String extension) {
+        return "official/music/" + folder + "/" + UUID.randomUUID() + "." + extension;
+    }
+
     /** A short-lived presigned PUT the admin console's browser uploads the file bytes to directly. */
     public URI presignPut(String key, String contentType, Duration ttl) {
         if (!enabled()) throw new IllegalStateException("official media store disabled");
