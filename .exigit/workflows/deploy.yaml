@@ -63,7 +63,10 @@ jobs:
   deploy:
     name: Build, inspect and roll out
     needs: [changes]
-    if: needs.changes.outputs.backend == 'true'
+    # A run started by hand always deploys: on main its "last commit" is usually a pull request's
+    # merge, whose files the filter does not see (Deploy backend #1 was skipped that way). A push
+    # deploys only when the backend changed.
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.backend == 'true'
     runs-on: [exigit-hosted]
     timeout-minutes: 30
     environment:
