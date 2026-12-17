@@ -45,6 +45,41 @@ public class CallLogService {
     /** "Clear call log": every ended call I can see now. */
     @Transactional
     public int clear(AuthenticatedUser me) {
+        return clearFor(me.userId());
+    }
+
+    /**
+     * 17 Dec (tester TC45): "Clear chat" also clears the calls shown in that chat — with one person (peerId) or in
+     * one group (groupId). Only my log changes.
+     */
+    @Transactional
+    public int clearWith(AuthenticatedUser me, UUID peerId, UUID groupId) {
+        Timestamp now = Timestamp.from(clock.instant());
+        if (peerId != null) return jdbc.update("""
+                insert into call_log_hidden (user_id, call_id, hidden_at)
+                select ?, c.id, ? from call_session c
+                where ((c.caller_id = ? and c.callee_id = ?) or (c.caller_id = ? and c.callee_id = ?)) and c.state = 'ENDED'
+                on conflict do nothing""", me.userId(), now, me.userId(), peerId, peerId, me.userId());
+        if (groupId != null) return jdbc.update("""
+                insert into call_log_hidden (user_id, call_id, hidden_at)
+                select ?, g.id, ? from group_call g join group_member m on m.group_id = g.group_id and m.user_id = ?
+                where g.group_id = ? and g.state = 'ENDED'
+                on conflict do nothing""", me.userId(), now, me.userId(), groupId);
+        return 0;
+    }
+
+    /**
+     * 17 Dec (tester TC28/TC29): asking to delete the account empties the call log at once, like the chats on the
+     * phone. Signing in again during the grace period cancels the deletion but does not bring the old log back
+     * (the final purge deletes the call records themselves).
+     */
+    @org.springframework.context.event.EventListener
+    public void onAccountState(com.exiwave.common.events.DomainEvents.AccountStateChanged e) {
+        if ("DELETION_REQUESTED".equals(e.state())) clearFor(e.userId());
+    }
+
+    int clearFor(java.util.UUID userId) {
+        AuthenticatedUser me = new AuthenticatedUser(userId, null, null);
         Timestamp now = Timestamp.from(clock.instant());
         int a = jdbc.update("""
                 insert into call_log_hidden (user_id, call_id, hidden_at)

@@ -35,10 +35,14 @@ public class CallController {
         return ApiResponse.ok(java.util.Map.of("deleted", callLog.hide(me, req == null ? null : req.ids())));
     }
 
+    /** 17 Dec (TC45): with a peerId or groupId, only the calls of that chat ("Clear chat"); without, the whole log. */
+    public record ClearCallsRequest(UUID peerId, UUID groupId) {}
+
     @PostMapping("/history/clear")
-    @Operation(summary = "Clear my whole call log")
-    public ApiResponse<java.util.Map<String, Integer>> clearLog(@AuthenticationPrincipal AuthenticatedUser me) {
-        return ApiResponse.ok(java.util.Map.of("deleted", callLog.clear(me)));
+    @Operation(summary = "Clear my whole call log, or only the calls with one person / in one group")
+    public ApiResponse<java.util.Map<String, Integer>> clearLog(@AuthenticationPrincipal AuthenticatedUser me, @RequestBody(required = false) ClearCallsRequest req) {
+        int n = req != null && (req.peerId() != null || req.groupId() != null) ? callLog.clearWith(me, req.peerId(), req.groupId()) : callLog.clear(me);
+        return ApiResponse.ok(java.util.Map.of("deleted", n));
     }
 
     @PostMapping

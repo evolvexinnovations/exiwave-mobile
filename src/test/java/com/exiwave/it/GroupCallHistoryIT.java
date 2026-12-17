@@ -131,4 +131,30 @@ class GroupCallHistoryIT extends AbstractIT {
         for (int i = 0; i < 201; i++) many.add(UUID.randomUUID());
         postJson("/api/v1/calls/history/delete", a, Map.of("ids", many)).andExpect(status(400));
     }
+
+    /** 17 Dec (tester TC28/TC29): asking to delete the account empties my call log at once; theirs stays. */
+    @Test
+    void deletingTheAccountEmptiesMyCallLog() throws Exception {
+        Session a = signUp(), b = signUp();
+        contacts(a, b);
+        Instant t0 = Instant.now().minusSeconds(3600);
+        UUID c1 = direct(a, b, "ENDED", t0), c2 = direct(b, a, "ENDED", t0.plusSeconds(60));
+        postJson("/api/v1/users/me/delete", a).andExpect(status(200));
+        Integer hidden = jdbc.queryForObject("select count(*) from call_log_hidden where user_id = ? and call_id in (?, ?)", Integer.class, a.userId(), c1, c2);
+        assertThat(hidden).isEqualTo(2);
+        assertThat(ids(data(getAs("/api/v1/calls/history?size=50", b).andReturn()).get("items"))).contains(c1.toString(), c2.toString());
+    }
+
+    /** 17 Dec (tester TC45): "Clear chat" clears the calls with that person only, and only in my log. */
+    @Test
+    void clearingAChatClearsItsCallsOnly() throws Exception {
+        Session a = signUp(), b = signUp(), c = signUp();
+        contacts(a, b); contacts(a, c);
+        Instant t0 = Instant.now().minusSeconds(3600);
+        UUID ab = direct(a, b, "ENDED", t0), ba = direct(b, a, "ENDED", t0.plusSeconds(60)), ac = direct(a, c, "ENDED", t0.plusSeconds(120));
+        postJson("/api/v1/calls/history/clear", a, java.util.Map.of("peerId", b.userId().toString())).andExpect(status(200));
+        java.util.Set<String> mineNow = ids(data(getAs("/api/v1/calls/history?size=50", a).andReturn()).get("items"));
+        assertThat(mineNow).contains(ac.toString()).doesNotContain(ab.toString(), ba.toString());
+        assertThat(ids(data(getAs("/api/v1/calls/history?size=50", b).andReturn()).get("items"))).contains(ab.toString(), ba.toString());
+    }
 }
