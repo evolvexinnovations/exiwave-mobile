@@ -111,7 +111,8 @@ public class NotificationService implements AccountDataEraser {
             }
             if (!type.equals(p.type())) metrics.counter("exiwave.push.downgraded", "reason", "online").increment();
             // 11 Dec (owner): one notification per chat with a count, and the chat's name when the person allows it.
-            Map<String, String> data = "message.new".equals(type) ? chatPushData(p.data(), d.getId(), pref) : p.data();
+            Map<String, String> data = "message.new".equals(type) ? chatPushData(p.data(), d.getId(), pref)
+                    : CALLER_NAMED.contains(type) ? callPushData(p.data(), pref) : p.data();
             String dedupe = p.dedupeKey() + ":" + d.getId();
             if (dedupe.length() > 128) dedupe = dedupe.substring(0, 128);
             if (outbox.existsByDedupeKey(dedupe)) continue;
@@ -151,6 +152,28 @@ public class NotificationService implements AccountDataEraser {
             }
         } catch (RuntimeException e) {
             metrics.counter("exiwave.push.chatdata_failed").increment();
+        }
+        return out;
+    }
+
+    /** Call pushes whose banner can name the caller. */
+    static final Set<String> CALLER_NAMED = Set.of("call.incoming", "call.missed");
+
+    /**
+     * 18 Dec (owner: the call banner said "Someone is calling you" instead of the name): a call push carries
+     * {@code callerName} — the caller's ExiWave profile name — unless the person chose "Nothing" for notification
+     * previews. (The phone puts its own saved contact name on the call screen when it can.)
+     */
+    Map<String, String> callPushData(Map<String, String> in, NotificationPreference pref) {
+        Map<String, String> out = new LinkedHashMap<>(in == null ? Map.of() : in);
+        try {
+            String caller = out.getOrDefault("callerId", "");
+            if (pref.showsChatName() && !caller.isBlank()) {
+                String name = users.findById(UUID.fromString(caller)).map(User::getDisplayName).orElse("");
+                if (name != null && !name.isBlank()) out.put("callerName", name.length() > 60 ? name.substring(0, 60) : name);
+            }
+        } catch (RuntimeException e) {
+            metrics.counter("exiwave.push.calldata_failed").increment();
         }
         return out;
     }

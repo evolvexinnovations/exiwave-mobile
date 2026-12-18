@@ -53,11 +53,11 @@ public class ExpoPushProvider implements PushProvider {
             Map<String, Object> msg = new LinkedHashMap<>();
             msg.put("to", m.token());
             boolean chat = "message.new".equals(m.type());
-            msg.put("title", chat ? messageTitle(m.data()) : title(m.type(), m.data()));
+            msg.put("title", chat ? messageTitle(m.data()) : callTitle(m.type(), m.data()) != null ? callTitle(m.type(), m.data()) : title(m.type(), m.data()));
             // Channels are public broadcasts (not end-to-end encrypted), so the post preview can be shown.
             msg.put("body", "channel.post".equals(m.type()) && !m.data().getOrDefault("preview", "").isBlank() ? m.data().get("preview")
                     : "connect.notify".equals(m.type()) && !m.data().getOrDefault("message", "").isBlank() ? m.data().get("message")
-                    : chat ? messageBody(m.data()) : bodyFor(m.type()));
+                    : chat ? messageBody(m.data()) : callBody(m.type(), m.data()) != null ? callBody(m.type(), m.data()) : bodyFor(m.type()));
             // 11 Dec: every push of one chat shares an Android tag, so a new one REPLACES the one already showing
             // (with the new count) instead of stacking up - and the app's own notification for that chat uses the same id.
             String tag = chat ? chatTag(m.data()) : null;
@@ -120,6 +120,21 @@ public class ExpoPushProvider implements PushProvider {
         String name = data.getOrDefault("chatName", "");
         if (name.isBlank()) return title("message.new", data);
         return "1".equals(data.get("mention")) ? name + " - you were mentioned" : name;
+    }
+
+    /** 18 Dec (owner): "Gowthami" as the title of a call push when the person allows names; else null (generic). */
+    static String callTitle(String type, Map<String, String> data) {
+        String name = data.getOrDefault("callerName", "");
+        if (name.isBlank() || !("call.incoming".equals(type) || "call.missed".equals(type))) return null;
+        return name;
+    }
+
+    /** "Incoming voice call" / "Incoming video call" / "Missed voice call" when the title names the caller. */
+    static String callBody(String type, Map<String, String> data) {
+        if (callTitle(type, data) == null) return null;
+        boolean video = "VIDEO".equals(data.get("media"));
+        return "call.incoming".equals(type) ? (video ? "Incoming video call" : "Incoming voice call")
+                : (video ? "Missed video call" : "Missed voice call");
     }
 
     /** "You have a new message." or "3 new messages". */

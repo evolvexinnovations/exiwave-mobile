@@ -323,7 +323,7 @@ public class CallService implements AccountDataEraser {
                     Map.of("callId", call.getId().toString()), true, true));
             if ("CANCELLED".equals(reason) || "TIMEOUT".equals(reason)) {
                 events.publishEvent(new DomainEvents.PushRequested(call.getCalleeId(), null, "call.missed", "call:" + call.getId() + ":missed",
-                        Map.of("callId", call.getId().toString(), "callerId", call.getCallerId().toString()), false, false));
+                        Map.of("callId", call.getId().toString(), "callerId", call.getCallerId().toString(), "media", String.valueOf(call.getMedia())), false, false));
             }
         }
         return view(call, actor);
