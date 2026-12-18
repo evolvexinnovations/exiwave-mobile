@@ -28,6 +28,9 @@ class OpenAiCompatibleAnswererTest {
         assertThat(OpenAiCompatibleAnswerer.languageRule(null)).contains("SAME language");
         assertThat(OpenAiCompatibleAnswerer.languageRule("fr")).contains("SAME language");
         assertThat(OpenAiCompatibleAnswerer.languageRule("hi")).contains("Hindi");
+        // 18 Dec: Exi talks the way the user talks (Tanglish / Hinglish, friendly words) in every language setting.
+        assertThat(OpenAiCompatibleAnswerer.languageRule("te")).contains("mawa").contains("English letters");
+        assertThat(OpenAiCompatibleAnswerer.languageRule(null)).contains("Talk the way the user talks");
     }
 
     @Test

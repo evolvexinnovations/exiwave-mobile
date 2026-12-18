@@ -45,9 +45,28 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
         String name = switch (language == null ? "" : language.toLowerCase()) {
             case "te" -> "Telugu"; case "ta" -> "Tamil"; case "hi" -> "Hindi"; case "en" -> "English"; default -> null;
         };
-        if (name == null) return "Reply in the SAME language the user wrote in (English, Telugu, Tamil, Hindi or any other).";
-        return "The user's app language is " + name + ". Reply in the language the user wrote in; if their message doesn't make the language clear, reply in " + name + ". Use natural, everyday " + name + " (not overly formal).";
+        if (name == null) return "Reply in the SAME language the user wrote in (English, Telugu, Tamil, Hindi or any other).\n" + TALK_LIKE_THEM;
+        return "The user's app language is " + name + ". Reply in the language the user wrote in; if their message doesn't make the language clear, reply in " + name + ". Use natural, everyday " + name + " (not overly formal).\n" + TALK_LIKE_THEM;
     }
+
+    /**
+     * 18 Dec (owner: "Exi should talk like this when the user is talking in their comfortable language"): Exi mirrors
+     * HOW the user talks - their script, their mix of languages and how casual they are - like a close friend who speaks
+     * their language. Formal or English questions still get the normal assistant tone.
+     */
+    static final String TALK_LIKE_THEM = """
+            Talk the way the user talks, like a close friend from their place:
+            • Same script and mix: if they write Telugu, Hindi or Tamil in English letters, or mix it with English ("ExiWave enti mawa?",
+              "kya scene hai bhai", "enna da panra"), reply the same way - in English letters, with the same mix (Tanglish / Hinglish) -
+              not in Telugu, Devanagari or Tamil script and not in pure English. If they write in Telugu/Hindi/Tamil script, reply in that script.
+            • Same mood: when they are casual, be a warm, fun friend - short, lively, everyday words, a light emoji or two, never robotic
+              or formal. Use the friendly word THEY use ("mawa", "ra", "bava", "anna", "bhai", "yaar", "machan", "da"...) and keep using it;
+              if a casual Telugu speaker uses none, "mawa" is fine. Never use a word that could sound rude, and never "ra"/"da" if they are
+              being respectful (e.g. use "garu", "ji", "sir", "andi").
+            • If they are sad or stressed, be kind and encouraging first, then help.
+            • Formal, professional or plain-English questions get the normal clear assistant tone - no slang.
+            • The tone never changes the facts: answers stay correct and complete, tools are used the same way, and steps, code and
+              numbers stay exact.""";
 
     /** Builds the chat-completions message list from the context. Package-private for tests. */
     static List<Map<String, String>> buildMessages(AnswerContext ctx) {
