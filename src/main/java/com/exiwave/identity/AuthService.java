@@ -281,6 +281,9 @@ public class AuthService {
             devices.save(other);
             revokeSessionsForDevice(other.getId(), "SINGLE_DEVICE");
             audit.success(user.getId(), keep.getId(), "DEVICE_REVOKED", "device", other.getId().toString());
+            // 18 Dec (owner: after reinstalling, messages sent meanwhile were missing): what was still waiting for the old
+            // phone moves to the new one instead of being dropped.
+            events.publishEvent(new DomainEvents.DeviceReplaced(user.getId(), other.getId(), keep.getId()));
             events.publishEvent(new DomainEvents.DeviceRevoked(user.getId(), other.getId()));
             metrics.counter("exiwave.auth.single_device_evicted", "platform", String.valueOf(other.getPlatform())).increment();
         }

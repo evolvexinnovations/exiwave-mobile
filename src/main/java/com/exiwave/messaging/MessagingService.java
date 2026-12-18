@@ -649,6 +649,16 @@ public class MessagingService implements AccountDataEraser {
 
     @EventListener
     @Transactional
+    public void onDeviceReplaced(DomainEvents.DeviceReplaced e) {
+        int n = deliveries.movePendingToDevice(e.oldDeviceId(), e.newDeviceId());
+        if (n > 0) {
+            log.info("moved {} pending deliveries from replaced device {} to {}", n, e.oldDeviceId(), e.newDeviceId());
+            metrics.counter("exiwave.messaging.moved_to_new_device").increment(n);
+        }
+    }
+
+    @EventListener
+    @Transactional
     public void onDeviceRevoked(DomainEvents.DeviceRevoked e) {
         int n = deliveries.dropPendingForDevice(e.deviceId());
         if (n > 0) log.info("dropped {} pending deliveries for revoked device {}", n, e.deviceId());

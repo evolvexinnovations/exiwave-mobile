@@ -64,6 +64,14 @@ public final class MessagingRepositories {
         @Modifying @Query("update MessageDelivery d set d.state = com.exiwave.messaging.DeliveryState.DROPPED, d.ciphertext = null where d.recipientDeviceId = :deviceId and d.state in (com.exiwave.messaging.DeliveryState.QUEUED, com.exiwave.messaging.DeliveryState.DELIVERED)")
         int dropPendingForDevice(UUID deviceId);
 
+        /**
+         * 18 Dec: hand what still waits for a replaced phone to the new phone of the same account. The old ciphertext was
+         * sealed to the old phone's keys, so it is cleared: the new phone shows "Waiting for this message" and asks the
+         * sender's phone to send it again (the app's resend path).
+         */
+        @Modifying @Query("update MessageDelivery d set d.recipientDeviceId = :toDeviceId, d.ciphertext = null where d.recipientDeviceId = :fromDeviceId and d.state in (com.exiwave.messaging.DeliveryState.QUEUED, com.exiwave.messaging.DeliveryState.DELIVERED) and not exists (select x.id from MessageDelivery x where x.envelopeId = d.envelopeId and x.recipientDeviceId = :toDeviceId)")
+        int movePendingToDevice(UUID fromDeviceId, UUID toDeviceId);
+
         @Modifying @Query("delete from MessageDelivery d where d.recipientUserId = :userId")
         int deleteByRecipient(UUID userId);
     }

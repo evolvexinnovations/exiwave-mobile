@@ -15,6 +15,8 @@ public final class DomainEvents {
 
     /** A device was revoked; its sessions, queue rows and push tokens are gone. */
     public record DeviceRevoked(UUID userId, UUID deviceId) {}
+    /** 18 Dec: signing in on a new phone replaced this one (single-device rule); published just before its DeviceRevoked. */
+    public record DeviceReplaced(UUID userId, UUID oldDeviceId, UUID newDeviceId) {}
 
     /** Account state changed (SUSPENDED, DELETION_REQUESTED, DELETED, ACTIVE). */
     public record AccountStateChanged(UUID userId, String state) {}
