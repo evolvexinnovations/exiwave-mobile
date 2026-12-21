@@ -77,7 +77,8 @@ public class CallService implements AccountDataEraser {
         if (!decision.authorized()) {
             metrics.counter("exiwave.calls.rejected", "reason", decision.reason().name()).increment();
             audit.denied(me.userId(), me.deviceId(), "CALL_INITIATE", "user", req.calleeId().toString(), decision.reason().name());
-            throw new ApiException(ErrorCode.COMMUNICATION_NOT_ALLOWED, "This person can't be called right now.");
+            // 21 Dec (tester row 11): say why ("only selected contacts…"), never revealing a block.
+            throw com.exiwave.privacy.CallDenial.exception(decision);
         }
         if (!calls.findLiveForUser(me.userId()).isEmpty()) throw ApiException.invalidState("You are already in a call.");
         Instant now = clock.instant();
