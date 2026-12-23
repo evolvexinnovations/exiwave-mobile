@@ -1,11 +1,15 @@
-import { BRANDS, featureColors, type Brand, type ColorStyle } from './themeModel'
+import { useColorScheme } from 'react-native'
+import { useAppPrefs } from '../core/prefs/appPrefs'
+import { BRANDS, featureColors, effectiveScheme, type Brand, type ColorStyle } from './themeModel'
 export { initials } from './themeModel'
 export { featureColors, effectiveScheme, type ColorStyle } from './themeModel'
 
 /**
- * ExiWave design tokens. 21 Dec 2026 (owner): one look only — black canvas, indigo-black cards with a
- * violet glow outline, purple gradients. No light mode, no system mode, no Classic colours. Saved
- * "Appearance" choices from older builds are ignored.
+ * ExiWave design tokens, in two colour styles (Settings → Themes). 23 Dec 2026 (owner): "default is black
+ * and purple and if they want to change it their choice like before".
+ * - "neon" = Black (default): always dark — black canvas, indigo-black cards with a violet glow outline.
+ * - "classic": the earlier navy/indigo colours with one violet accent; follows Light / Dark / System.
+ * BRAND / FEATURE are read during render, so applyColorStyle() switches them in place.
  */
 export const BRAND: Brand = { ...BRANDS.neon }
 
@@ -54,8 +58,24 @@ interface Palette {
   glassBorder: string
 }
 
+const classicLight: Palette = {
+  bg: '#F4F2FF', surface: '#FFFFFF', surfaceAlt: '#F8F6FF', card: '#FFFFFF', border: 'rgba(20,16,60,0.08)',
+  text: '#141A33', textMuted: '#646B8A', textFaint: '#9AA0BF', primary: '#7C5CFF', primaryText: '#FFFFFF',
+  danger: '#E5484D', success: '#22C55E', bubbleOut: '#7C5CFF', bubbleOutText: '#FFFFFF', bubbleIn: '#FFFFFF', bubbleInText: '#141A33',
+  overlay: 'rgba(20,16,60,0.5)', bubbleMine: BRANDS.classic.gradient, bubbleTheirs: '#FFFFFF', accentGradient: BRANDS.classic.gradient,
+  accentSoft: 'rgba(124,92,255,0.12)', glass: 'rgba(255,255,255,0.88)', tickRead: '#06B6D4', glassCard: 'rgba(255,255,255,0.78)', glassBorder: 'rgba(124,92,255,0.16)'
+}
+
+const classicDark: Palette = {
+  bg: '#0A0A22', surface: '#141A33', surfaceAlt: '#10152B', card: '#1A2140', border: 'rgba(255,255,255,0.07)',
+  text: '#F4F6FF', textMuted: '#9AA3C7', textFaint: '#6B7399', primary: '#8B6CFF', primaryText: '#FFFFFF',
+  danger: '#FF5C7A', success: '#34D399', bubbleOut: '#7C5CFF', bubbleOutText: '#FFFFFF', bubbleIn: '#1A2140', bubbleInText: '#F4F6FF',
+  overlay: 'rgba(0,0,0,0.6)', bubbleMine: BRANDS.classic.gradient, bubbleTheirs: '#1A2140', accentGradient: BRANDS.classic.gradient,
+  accentSoft: 'rgba(124,92,255,0.18)', glass: 'rgba(16,14,46,0.72)', tickRead: '#67E8F9', glassCard: 'rgba(32,28,84,0.42)', glassBorder: 'rgba(167,139,250,0.24)'
+}
+
 /**
- * The ExiWave look (21 Dec, owner's reference screens — the only theme): a pure-black canvas, deep
+ * The ExiWave look (21 Dec, owner's reference screens — the default theme): a pure-black canvas, deep
  * indigo-black cards with a glowing violet outline, lavender secondary text, violet → purple gradients.
  */
 const neonDark: Palette = {
@@ -67,9 +87,15 @@ const neonDark: Palette = {
 }
 
 /** Switch BRAND / FEATURE to a colour style in place, so every render-time read follows. */
-export function applyColorStyle(_style?: ColorStyle): void {
-  Object.assign(BRAND, BRANDS.neon)
-  Object.assign(FEATURE, featureColors('neon'))
+export function applyColorStyle(style: ColorStyle = 'neon'): void {
+  Object.assign(BRAND, BRANDS[style] ?? BRANDS.neon)
+  Object.assign(FEATURE, featureColors(style))
+}
+
+const PALETTES: Record<ColorStyle, { light: Palette; dark: Palette }> = {
+  // Black is always dark, whatever the light/dark setting says.
+  neon: { light: neonDark, dark: neonDark },
+  classic: { light: classicLight, dark: classicDark }
 }
 
 
@@ -86,21 +112,29 @@ export interface Theme {
   font: typeof FONT
 }
 
-/** Always dark (21 Dec, owner: no light mode, no system mode — just the ExiWave look). */
+/** Effective scheme: Black is always dark; Classic follows Light / Dark / System (the phone's setting). */
 export function useEffectiveScheme(): 'light' | 'dark' {
-  return 'dark'
+  const system = useColorScheme()
+  const mode = useAppPrefs((s) => s.themeMode)
+  const style = useColorStyle()
+  return effectiveScheme(style, mode, system)
 }
 
-/** Always the black + purple style; an old saved "classic" is ignored. */
+/** The chosen colour style; Black + purple unless the user picked Classic. */
 export function useColorStyle(): ColorStyle {
-  return 'neon'
+  return useAppPrefs((s) => s.colorStyle) === 'classic' ? 'classic' : 'neon'
 }
 
 export function useTheme(): Theme {
-  return THEME
+  const style = useColorStyle()
+  const isDark = useEffectiveScheme() === 'dark'
+  return isDark ? (style === 'classic' ? CLASSIC_DARK : NEON) : CLASSIC_LIGHT
 }
 
-const THEME: Theme = { dark: true, colors: neonDark, spacing: SPACING, radius: RADIUS, font: FONT }
+// Fixed theme objects, so screens that memo on the theme don't re-render for nothing.
+const NEON: Theme = { dark: true, colors: PALETTES.neon.dark, spacing: SPACING, radius: RADIUS, font: FONT }
+const CLASSIC_DARK: Theme = { dark: true, colors: PALETTES.classic.dark, spacing: SPACING, radius: RADIUS, font: FONT }
+const CLASSIC_LIGHT: Theme = { dark: false, colors: PALETTES.classic.light, spacing: SPACING, radius: RADIUS, font: FONT }
 
 /** Deterministic avatar color from an id, drawn from the brand accents. */
 export function avatarColor(seed: string): string {
@@ -110,5 +144,8 @@ export function avatarColor(seed: string): string {
   return palette[h % palette.length]
 }
 
-// One look only (21 Dec): set once at start-up.
-applyColorStyle('neon')
+// Follow the setting: on start-up (after saved prefs load) and on every change, before subscribed
+// screens re-render, so BRAND / FEATURE are already switched when they read them.
+const styleOf = (c: unknown): ColorStyle => (c === 'classic' ? 'classic' : 'neon')
+applyColorStyle(styleOf(useAppPrefs.getState().colorStyle))
+useAppPrefs.subscribe((s) => { const st = styleOf(s.colorStyle); if (BRAND.gradient[0] !== BRANDS[st].gradient[0] || FEATURE.calls !== featureColors(st).calls) applyColorStyle(st) })

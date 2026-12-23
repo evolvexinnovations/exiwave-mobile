@@ -40,7 +40,7 @@ import { useComposerKeyboardInset } from '../chat/composerKeyboard'
 import { preparePhoto } from '../chat/preparePhoto'
 import { useR5T } from '../../core/i18n/extra/r1205'
 import { StatusMediaPicker, type PickerTool } from './StatusMediaPicker'
-import { STATUS_TOOLS, toolState, AI_IMAGES_AVAILABLE, type StatusToolKey } from './statusAddModel'
+import { visibleStatusTools, SONGS_ENABLED, toolState, AI_IMAGES_AVAILABLE, type StatusToolKey } from './statusAddModel'
 import { StatusLayoutSheet, MusicStatusSheet, type MusicClip } from './StatusExtras'
 import { imageMimeFromName, type GalleryAsset } from './r1116Model'
 import { MediaEditor } from '../editor/MediaEditor'
@@ -424,7 +424,7 @@ export function ComposeStatus({ visible, onClose, onPosted, initialMode = 'text'
     ai: { icon: 'sparkles', colors: ['#F59E0B', '#F97316'], label: sx('sx.tool.ai'), open: () => {} }
   }
   // Channel status: no extra tools (text / music / layout / voice / AI are for personal statuses).
-  const statusTools: PickerTool[] = (channel ? [] : STATUS_TOOLS).map((key) => {
+  const statusTools: PickerTool[] = (channel ? [] : visibleStatusTools()).map((key) => {
     const look = TOOL_LOOK[key]
     const state = toolState(key, { editor: editorEngine(), aiImages: AI_IMAGES_AVAILABLE })
     const onPress = state === 'ready' ? look.open
@@ -502,7 +502,7 @@ export function ComposeStatus({ visible, onClose, onPosted, initialMode = 'text'
           {editing && info ? (
             // Photo / video editor: crop, rotate, text, draw, emoji, GIF/stickers, filters, HD; videos: trim (30 s), playback, music.
             <MediaEditor key={info.uri} media={info} doc={doc} onDoc={setDoc} purpose="status" hd={hd} onHd={setHd}
-              maxVideoMs={info.kind === 'video' ? MAX_VIDEO_SECONDS * 1000 : null} allowMusic onClose={clearPick}
+              maxVideoMs={info.kind === 'video' ? MAX_VIDEO_SECONDS * 1000 : null} allowMusic={SONGS_ENABLED} onClose={clearPick}
               footer={<View style={{ paddingHorizontal: 12, paddingBottom: (kb.inset > 0 ? 0 : insets.bottom) + 10, paddingTop: 8, gap: 8 }}>{captionBox}{mentionAudienceSend}</View>} />
           ) : editing ? (
             <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color="#fff" /></View>
@@ -604,7 +604,7 @@ export function ComposeStatus({ visible, onClose, onPosted, initialMode = 'text'
                   ) : (
                     <View style={{ alignItems: 'center', gap: 18 }}>
                       <VoiceStatusRecorder onRecorded={(d) => { setVoiceUsed(false); setMedia({ bytes: d.bytes, mimeType: 'audio/mp4', durationMs: d.durationMs, wave: d.wave, uri: d.uri }) }} />
-                      {editorEngine() && (
+                      {editorEngine() && SONGS_ENABLED && (
                         <Pressable onPress={() => setMusicOpen(true)} accessibilityRole="button" style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingVertical: 10, borderRadius: 20, backgroundColor: 'rgba(0,0,0,0.3)' }}>
                           <Ionicons name="musical-notes" size={18} color="#fff" />
                           <Txt color="#fff" weight="700">{ed('red.music.pick')}</Txt>

@@ -177,14 +177,14 @@ export default function ChannelInfo() {
       <Modal visible={!!sheet} transparent animationType="fade" onRequestClose={() => setSheet(null)} statusBarTranslucent>
         <Pressable onPress={() => setSheet(null)} style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.72)', justifyContent: 'flex-end' }}>
           {sheet && (
-            <Pressable onPress={() => {}} style={{ margin: 12, marginBottom: 24, borderRadius: 20, backgroundColor: '#1C1238', borderWidth: 1, borderColor: '#7C3AED', padding: 8 }}>
+            <Pressable onPress={() => {}} style={{ margin: 12, marginBottom: 24, borderRadius: 20, backgroundColor: (t.dark ? '#1C1238' : t.colors.surface), borderWidth: 1, borderColor: '#7C3AED', padding: 8 }}>
               {([
                 ['eye-outline', t7('t7.st.viewStatus'), () => { const s = sheet; setSheet(null); openStatus(s) }],
                 ...(isAdmin ? [['stats-chart-outline', t7('t7.st.viewers', { n: sheet.viewCount ?? 0 }), () => { const s = sheet; setSheet(null); router.push({ pathname: '/channel-status-viewers', params: { id: id!, statusId: s.id } } as never) }] as const,
                   ['trash-outline', t7('t7.st.delete'), () => remove(sheet)] as const] : []),
                 ['close', tr('common.cancel'), () => setSheet(null)]
               ] as const).map(([icon, label, onPress]) => (
-                <Pressable key={label} onPress={onPress} accessibilityRole="button" style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 12, paddingVertical: 14, borderRadius: 12 }, pressed && { backgroundColor: '#2A1C52' }]}>
+                <Pressable key={label} onPress={onPress} accessibilityRole="button" style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 12, paddingVertical: 14, borderRadius: 12 }, pressed && { backgroundColor: (t.dark ? '#2A1C52' : t.colors.surfaceAlt) }]}>
                   <Ionicons name={icon} size={21} color={icon === 'trash-outline' ? t.colors.danger : '#C4B5FD'} />
                   <Txt weight="700" color={icon === 'trash-outline' ? t.colors.danger : t.colors.text}>{label}</Txt>
                 </Pressable>

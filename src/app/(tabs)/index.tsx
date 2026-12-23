@@ -1306,9 +1306,9 @@ export function CircleSheet({ circle, archived, onClose, onOpen, onArchive, onLe
   return (
     <Modal visible transparent animationType="fade" onRequestClose={onClose} statusBarTranslucent>
       <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel={t7('t7.sheet.cancel')} style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.72)', justifyContent: 'flex-end' }}>
-        <Pressable onPress={() => {}} style={{ margin: 12, marginBottom: 24, borderRadius: 22, backgroundColor: '#1C1238', borderWidth: 1, borderColor: '#7C3AED', padding: 8, shadowColor: '#000', shadowOpacity: 0.6, shadowRadius: 20, elevation: 16 }}>
-          <View style={{ alignSelf: 'center', width: 40, height: 4, borderRadius: 2, backgroundColor: '#5B4C85', marginTop: 4, marginBottom: 10 }} />
-          <Row gap={12} style={{ paddingHorizontal: 10, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: '#3B2A66' }}>
+        <Pressable onPress={() => {}} style={{ margin: 12, marginBottom: 24, borderRadius: 22, backgroundColor: (t.dark ? '#1C1238' : t.colors.surface), borderWidth: 1, borderColor: '#7C3AED', padding: 8, shadowColor: '#000', shadowOpacity: 0.6, shadowRadius: 20, elevation: 16 }}>
+          <View style={{ alignSelf: 'center', width: 40, height: 4, borderRadius: 2, backgroundColor: t.dark ? '#5B4C85' : t.colors.border, marginTop: 4, marginBottom: 10 }} />
+          <Row gap={12} style={{ paddingHorizontal: 10, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: t.dark ? '#3B2A66' : t.colors.border }}>
             <CommunityAvatar circle={circle} size={44} round />
             <View style={{ flex: 1 }}>
               <Txt weight="800" size="lg" numberOfLines={1}>{circle.name}</Txt>
@@ -1317,13 +1317,13 @@ export function CircleSheet({ circle, archived, onClose, onOpen, onArchive, onLe
           </Row>
           {rows.map((r) => (
             <Pressable key={r.label} onPress={r.onPress} accessibilityRole="button"
-              style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 12, paddingVertical: 14, borderRadius: 14 }, pressed && { backgroundColor: '#2A1C52' }]}>
+              style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 12, paddingVertical: 14, borderRadius: 14 }, pressed && { backgroundColor: (t.dark ? '#2A1C52' : t.colors.surfaceAlt) }]}>
               <Ionicons name={r.icon} size={22} color={r.danger ? t.colors.danger : '#C4B5FD'} />
               <Txt weight="700" color={r.danger ? t.colors.danger : t.colors.text}>{r.label}</Txt>
             </Pressable>
           ))}
           <Pressable onPress={onClose} accessibilityRole="button"
-            style={({ pressed }) => [{ marginTop: 6, height: 48, borderRadius: 24, backgroundColor: '#2A1C52', alignItems: 'center', justifyContent: 'center' }, pressed && { opacity: 0.8 }]}>
+            style={({ pressed }) => [{ marginTop: 6, height: 48, borderRadius: 24, backgroundColor: (t.dark ? '#2A1C52' : t.colors.surfaceAlt), alignItems: 'center', justifyContent: 'center' }, pressed && { opacity: 0.8 }]}>
             <Txt weight="800">{t7('t7.sheet.cancel')}</Txt>
           </Pressable>
         </Pressable>

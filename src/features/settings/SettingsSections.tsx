@@ -7,7 +7,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Ionicons } from '@expo/vector-icons'
 import { Txt, Row } from '../../ui/components'
 import { useTheme } from '../../ui/theme'
-import { useParT } from '../../core/i18n/extra/parity'
+import { useParT, parNow } from '../../core/i18n/extra/parity'
 import { useBizT } from '../../core/i18n/extra/business'
 import { useR8T } from '../../core/i18n/extra/round8more'
 import { useCvT } from '../../core/i18n/extra/communityx'
@@ -118,6 +118,8 @@ export function SectionBody({ id }: { id: SettingsSectionId }) {
   const setSaveToGallery = useAppPrefs((s) => s.setSaveToGallery)
   const blockScreenshots = useAppPrefs((s) => s.blockScreenshots)
   const setBlockScreenshots = useAppPrefs((s) => s.setBlockScreenshots)
+  const themeMode = useAppPrefs((s) => s.themeMode)
+  const colorStyle = useAppPrefs((s) => s.colorStyle)
   const professionalMode = useAppPrefs((s) => s.professionalMode)
   const setGames = useAppPrefs((s) => s.setGames)
   const setProfessionalMode = useAppPrefs((s) => s.setProfessionalMode)
@@ -143,7 +145,7 @@ export function SectionBody({ id }: { id: SettingsSectionId }) {
           <Sep />
           <ToggleItem icon="briefcase" label={tr('settings.professionalMode')} hint={tr('settings.professionalModeHint')} value={professionalMode} onChange={setProfessionalMode} />
           <Sep />
-          <NavItem icon="color-palette" label={tr('settings.appearance')} onPress={() => router.push('/settings/appearance')} />
+          <NavItem icon="color-palette" label={tr('settings.appearance')} value={colorStyle === 'classic' ? `${parNow('par.ap.classic')} · ${tr(themeMode === 'dark' ? 'appearance.dark' : themeMode === 'light' ? 'appearance.light' : 'appearance.system')}` : parNow('par.ap.neon').replace(/\s*\(.*\)$/, '')} onPress={() => router.push('/settings/appearance')} />
           <Sep />
           <NavItem icon="language" label={tr('settings.language')} value={langLabel} onPress={() => router.push('/settings/language')} />
           <Sep />

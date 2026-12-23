@@ -20,17 +20,11 @@ export function featureColors(style: ColorStyle): FeatureColors {
   return { chats: b.purple, calls: b.purple, circles: b.purple, games: b.purple, share: b.purple, exi: b.purple }
 }
 
-/**
- * Pure: the scheme actually used. 21 Dec (owner): ExiWave has ONE look — the black + purple glow theme.
- * No light mode, no "follow the phone", no Classic style; old saved choices are ignored.
- */
-export function effectiveScheme(_style?: ColorStyle | null, _mode?: 'system' | 'light' | 'dark' | null, _system?: string | null): 'dark' {
-  return 'dark'
-}
-
-/** 21 Dec: the only colour style. Anything saved earlier ("classic") reads as this. */
-export function lockedColorStyle(_saved?: ColorStyle | null): ColorStyle {
-  return 'neon'
+/** Pure: the scheme actually used. Black (neon, the default) is always dark; Classic follows the Themes setting. */
+export function effectiveScheme(style: ColorStyle | null | undefined, mode: 'system' | 'light' | 'dark' | null | undefined, system: string | null | undefined): 'light' | 'dark' {
+  if (style !== 'classic') return 'dark'
+  if (mode === 'light' || mode === 'dark') return mode
+  return system === 'dark' ? 'dark' : 'light'
 }
 
 export type FeatureColors = { chats: string; calls: string; circles: string; games: string; share: string; exi: string }

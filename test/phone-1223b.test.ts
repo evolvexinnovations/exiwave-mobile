@@ -21,5 +21,5 @@ assert.ok(read('src/app/(tabs)/_layout.tsx').includes('<View collapsable={false}
 const ap = read('src/app/settings/appearance.tsx'), md = read('src/app/settings/media.tsx')
 assert.ok(ap.includes("par('par.font.title')") && ap.includes('setFontSize(f.k)'))
 assert.ok(!md.includes("par('par.font.title')") && !md.includes('setFontSize'))
-assert.ok(read('src/core/i18n/strings.ts').includes("'more.themes.sub': 'ExiWave look · font size · chat wallpaper'"))
+assert.ok(read('src/core/i18n/strings.ts').includes("'more.themes.sub': 'Black or Classic · font size · wallpaper'"))
 console.log('phone-1223b: ok')

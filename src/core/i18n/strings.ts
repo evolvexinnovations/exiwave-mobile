@@ -281,7 +281,7 @@ const en = {
   'more.memory': '@exi Memory',
   'more.memory.sub': 'What @exi remembers for you',
   'more.themes': 'Themes',
-  'more.themes.sub': 'ExiWave look · font size · chat wallpaper',
+  'more.themes.sub': 'Black or Classic · font size · wallpaper',
   'more.devices': 'Devices & Sessions',
   'more.devices.sub': 'Where you are signed in',
   'more.linked.sub': 'Use ExiWave Web on your computer',
@@ -1174,7 +1174,7 @@ const te: Dict = {
 
   'more.shareExplore': 'షేర్ & ఎక్స్‌ప్లోర్', 'more.shareExplore.sub': 'స్టేటస్, మీడియా & అప్‌డేట్‌లు', 'more.privacy.sub': 'మిమ్మల్ని ఎవరు, ఎప్పుడు సంప్రదించగలరు',
   'more.contacts': 'కాంటాక్ట్‌లు', 'more.contacts.sub': 'కాంటాక్ట్‌లను కనుగొని నిర్వహించండి', 'more.notifications': 'నోటిఫికేషన్లు', 'more.notifications.sub': 'అలర్ట్‌లు, సౌండ్‌లు, రింగ్‌టోన్‌లు', 'notif.types': 'వీటి గురించి తెలియజేయండి', 'more.lists': 'లిస్ట్‌లు & రిమైండర్లు', 'more.lists.sub': 'షాపింగ్ లిస్ట్‌లు, రిమైండర్లు',
-  'more.memory': '@exi మెమరీ', 'more.memory.sub': '@exi మీ కోసం గుర్తుంచుకున్నవి', 'more.themes': 'థీమ్‌లు', 'more.themes.sub': 'ఎక్సీవేవ్ లుక్ · ఫాంట్ పరిమాణం · చాట్ వాల్‌పేపర్', 'more.devices': 'డివైజ్‌లు & సెషన్‌లు', 'more.devices.sub': 'మీరు ఎక్కడ సైన్ ఇన్ అయ్యారు',
+  'more.memory': '@exi మెమరీ', 'more.memory.sub': '@exi మీ కోసం గుర్తుంచుకున్నవి', 'more.themes': 'థీమ్‌లు', 'more.themes.sub': 'బ్లాక్ లేదా క్లాసిక్ · ఫాంట్ సైజ్ · వాల్‌పేపర్', 'more.devices': 'డివైజ్‌లు & సెషన్‌లు', 'more.devices.sub': 'మీరు ఎక్కడ సైన్ ఇన్ అయ్యారు',
   'more.linked.sub': 'మీ కంప్యూటర్‌లో ExiWave Web వాడండి', 'more.settings.sub': 'ఖాతా, చాట్‌లు, బ్యాకప్, సహాయం', 'more.allSettings': 'ఖాతా & చాట్‌లు', 'more.tapEdit': 'ప్రొఫైల్ ఎడిట్ చేయడానికి ట్యాప్ చేయండి',
   'more.signOut': 'సైన్ అవుట్', 'more.signOutConfirm': 'ఈ డివైజ్‌లో ExiWave నుండి సైన్ అవుట్ అవ్వాలా?', 'more.tagline': 'ExiWave · మీ సంభాషణలు. మీ డేటా. మీ నియమాలు.',
 
@@ -1606,7 +1606,7 @@ const ta: Dict = {
 
   'more.shareExplore': 'பகிர் & ஆராய்', 'more.shareExplore.sub': 'ஸ்டேட்டஸ், மீடியா & அப்டேட்கள்', 'more.privacy.sub': 'உங்களை யார், எப்போது தொடர்பு கொள்ளலாம்',
   'more.contacts': 'தொடர்புகள்', 'more.contacts.sub': 'தொடர்புகளைக் கண்டறிந்து நிர்வகிக்கவும்', 'more.notifications': 'அறிவிப்புகள்', 'more.notifications.sub': 'எச்சரிக்கைகள், ஒலிகள், ரிங்டோன்கள்', 'notif.types': 'இவை பற்றி அறிவிக்கவும்', 'more.lists': 'பட்டியல்கள் & நினைவூட்டல்கள்', 'more.lists.sub': 'ஷாப்பிங் பட்டியல்கள், நினைவூட்டல்கள்',
-  'more.memory': '@exi நினைவகம்', 'more.memory.sub': '@exi உங்களுக்காக நினைவில் வைத்திருப்பவை', 'more.themes': 'தீம்கள்', 'more.themes.sub': 'எக்ஸிவேவ் தோற்றம் · எழுத்து அளவு · அரட்டை வால்பேப்பர்', 'more.devices': 'சாதனங்கள் & அமர்வுகள்', 'more.devices.sub': 'நீங்கள் எங்கே உள்நுழைந்துள்ளீர்கள்',
+  'more.memory': '@exi நினைவகம்', 'more.memory.sub': '@exi உங்களுக்காக நினைவில் வைத்திருப்பவை', 'more.themes': 'தீம்கள்', 'more.themes.sub': 'பிளாக் அல்லது கிளாசிக் · எழுத்து அளவு · வால்பேப்பர்', 'more.devices': 'சாதனங்கள் & அமர்வுகள்', 'more.devices.sub': 'நீங்கள் எங்கே உள்நுழைந்துள்ளீர்கள்',
   'more.linked.sub': 'உங்கள் கணினியில் ExiWave Web பயன்படுத்துங்கள்', 'more.settings.sub': 'கணக்கு, அரட்டைகள், காப்பு, உதவி', 'more.allSettings': 'கணக்கு & அரட்டைகள்', 'more.tapEdit': 'சுயவிவரத்தைத் திருத்த தட்டவும்',
   'more.signOut': 'வெளியேறு', 'more.signOutConfirm': 'இந்த சாதனத்தில் ExiWave-இலிருந்து வெளியேறவா?', 'more.tagline': 'ExiWave · உங்கள் உரையாடல்கள். உங்கள் தரவு. உங்கள் விதிகள்.',
 
@@ -2038,7 +2038,7 @@ const hi: Dict = {
 
   'more.shareExplore': 'शेयर और एक्सप्लोर', 'more.shareExplore.sub': 'स्टेटस, मीडिया और अपडेट', 'more.privacy.sub': 'आपसे कौन, कब संपर्क कर सकता है',
   'more.contacts': 'संपर्क', 'more.contacts.sub': 'संपर्क खोजें और प्रबंधित करें', 'more.notifications': 'सूचनाएँ', 'more.notifications.sub': 'अलर्ट, ध्वनियाँ और रिंगटोन', 'notif.types': 'इनके बारे में सूचित करें', 'more.lists': 'लिस्ट और रिमाइंडर', 'more.lists.sub': 'शॉपिंग लिस्ट और रिमाइंडर',
-  'more.memory': '@exi मेमोरी', 'more.memory.sub': '@exi आपके लिए क्या याद रखता है', 'more.themes': 'थीम', 'more.themes.sub': 'ExiWave लुक · फ़ॉन्ट साइज़ · चैट वॉलपेपर', 'more.devices': 'डिवाइस और सत्र', 'more.devices.sub': 'आप कहाँ साइन इन हैं',
+  'more.memory': '@exi मेमोरी', 'more.memory.sub': '@exi आपके लिए क्या याद रखता है', 'more.themes': 'थीम', 'more.themes.sub': 'ब्लैक या क्लासिक · फ़ॉन्ट साइज़ · वॉलपेपर', 'more.devices': 'डिवाइस और सत्र', 'more.devices.sub': 'आप कहाँ साइन इन हैं',
   'more.linked.sub': 'अपने कंप्यूटर पर ExiWave Web इस्तेमाल करें', 'more.settings.sub': 'खाता, चैट, बैकअप, मदद', 'more.allSettings': 'खाता और चैट', 'more.tapEdit': 'प्रोफ़ाइल संपादित करने के लिए टैप करें',
   'more.signOut': 'साइन आउट', 'more.signOutConfirm': 'इस डिवाइस पर ExiWave से साइन आउट करें?', 'more.tagline': 'ExiWave · आपकी बातचीत। आपका डेटा। आपके नियम।',
 

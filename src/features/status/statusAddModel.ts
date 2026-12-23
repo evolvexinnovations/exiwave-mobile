@@ -8,6 +8,18 @@
 export type StatusToolKey = 'text' | 'music' | 'layout' | 'voice' | 'ai'
 export const STATUS_TOOLS: readonly StatusToolKey[] = ['text', 'music', 'layout', 'voice', 'ai']
 
+/**
+ * Songs on statuses are switched off for now (owner, 23 Dec 2026): no licensed catalogue yet, see the
+ * "Licensed music for ExiWave — cost exploration" doc. Turning this back to true restores the Music tool,
+ * the editor's Music button and the voice-status song picker; nothing else was removed.
+ */
+export const SONGS_ENABLED = false
+
+/** The tools shown on Add Status: Music only while songs are on. */
+export function visibleStatusTools(songs: boolean = SONGS_ENABLED): StatusToolKey[] {
+  return STATUS_TOOLS.filter((k) => songs || k !== 'music')
+}
+
 export type ToolState = 'ready' | 'needsUpdate' | 'notAvailable'
 export function toolState(key: StatusToolKey, env: { editor: boolean; aiImages: boolean }): ToolState {
   if (key === 'music' || key === 'layout') return env.editor ? 'ready' : 'needsUpdate'

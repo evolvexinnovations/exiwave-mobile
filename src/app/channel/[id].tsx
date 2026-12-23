@@ -229,7 +229,7 @@ export default function ChannelScreen() {
           Copy Link, Block Channel — a menu under ⋮; admin tools follow. */}
       <Modal visible={menu} transparent animationType="fade" onRequestClose={() => setMenu(false)}>
         <Pressable onPress={() => setMenu(false)} style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)' }}>
-          <View style={{ position: 'absolute', top: 56, right: 12, minWidth: 236, backgroundColor: '#1C1238', borderRadius: 16, borderWidth: 1, borderColor: '#7C3AED', paddingVertical: 6, elevation: 12 }}>
+          <View style={{ position: 'absolute', top: 56, right: 12, minWidth: 236, backgroundColor: (t.dark ? '#1C1238' : t.colors.surface), borderRadius: 16, borderWidth: 1, borderColor: '#7C3AED', paddingVertical: 6, elevation: 12 }}>
             <MenuRow icon="information-circle-outline" label={t7('t7.ci.info')} onPress={() => { setMenu(false); openInfo() }} />
             {c.following && <MenuRow icon={c.muted ? 'notifications-outline' : 'notifications-off-outline'} label={t7(c.muted ? 't7.cs.unmute' : 't7.cs.mute')} onPress={toggleMute} />}
             <MenuRow icon="share-social-outline" label={t7('t7.cs.share')} onPress={share} />
@@ -278,7 +278,7 @@ export default function ChannelScreen() {
 function MenuRow({ icon, label, onPress, danger }: { icon: keyof typeof Ionicons.glyphMap; label: string; onPress: () => void; danger?: boolean }) {
   const t = useTheme()
   return (
-    <Pressable onPress={onPress} accessibilityRole="button" style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 16, paddingVertical: 12 }, pressed && { backgroundColor: '#2A1C52' }]}>
+    <Pressable onPress={onPress} accessibilityRole="button" style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 16, paddingVertical: 12 }, pressed && { backgroundColor: (t.dark ? '#2A1C52' : t.colors.surfaceAlt) }]}>
       <Ionicons name={icon} size={21} color={danger ? t.colors.danger : t.colors.text} />
       <Txt weight="700" color={danger ? t.colors.danger : undefined}>{label}</Txt>
     </Pressable>

@@ -34,13 +34,18 @@ const keys = Object.keys(fixStrings.en)
 for (const l of ['te', 'ta', 'hi'] as const) for (const k of keys) assert.ok((fixStrings[l] as Record<string, string>)[k]?.trim(), `${l} ${k}`)
 ok('all fix strings present in 4 languages')
 {
-  // 21 Dec (owner): one theme only — every saved style and mode, and every phone setting, gives the dark look.
-  for (const style of ['neon', 'classic'] as const) for (const mode of ['system', 'light', 'dark'] as const) for (const sys of ['light', 'dark', null] as const) assert.strictEqual(effectiveScheme(style, mode, sys), 'dark')
+  // 23 Dec (owner): themes are back — Black (default) is always dark; Classic follows light / dark / system.
+  for (const mode of ['system', 'light', 'dark'] as const) for (const sys of ['light', 'dark', null] as const) assert.strictEqual(effectiveScheme('neon', mode, sys), 'dark')
+  assert.strictEqual(effectiveScheme('classic', 'light', 'dark'), 'light')
+  assert.strictEqual(effectiveScheme('classic', 'dark', 'light'), 'dark')
+  assert.strictEqual(effectiveScheme('classic', 'system', 'dark'), 'dark')
+  assert.strictEqual(effectiveScheme('classic', 'system', 'light'), 'light')
+  assert.strictEqual(effectiveScheme('classic', 'system', null), 'light')
   const black = featureColors('neon')
   assert.strictEqual(new Set(Object.values(black)).size, 1, 'Black: one purple for every icon')
   assert.strictEqual(black.chats, '#A855F7')
   assert.notStrictEqual(featureColors('classic').calls, black.calls)
-  ok('always the dark purple look (Classic, Light and System are gone); purple icons')
+  ok('Black is always dark with purple icons; Classic follows light / dark / system')
 }
 {
   assert.strictEqual(utf8Length('abc'), 3)
