@@ -28,7 +28,7 @@ import java.util.*;
  */
 @Service
 public class PricingService {
-    public static final Set<String> HEAVY = Set.of("CALL_API", "ORDER_LOOKUP", "ORDER_UPDATE", "SEND_EMAIL", "SEND_SMS");
+    public static final Set<String> HEAVY = Set.of("CALL_API", "ORDER_LOOKUP", "ORDER_UPDATE", "SEND_EMAIL", "SEND_SMS", "PAYMENT_LINK", "PAYMENT_STATUS");
     public static final int HEAVY_UNITS = 3;
     public static final String TICK_MONTHLY = "TICK_MONTHLY", TICK_YEARLY = "TICK_YEARLY";
     /** Large band includes up to this row's max_units; every further 10 units (or part) adds its amount. */

@@ -114,6 +114,10 @@ public class CircleController {
         return ApiResponse.ok(circles.mine(me, state, page, size));
     }
 
+    /** 23 Dec: Circles ⋮ → My Invitations (pending, accepted, declined). */
+    @GetMapping("/invitations")
+    public ApiResponse<List<CircleService.MyInvitation>> invitations(@AuthenticationPrincipal AuthenticatedUser me) { return ApiResponse.ok(circles.invitations(me)); }
+
     @GetMapping("/search")
     public ApiResponse<PageResponse<CircleView>> search(@AuthenticationPrincipal AuthenticatedUser me, @RequestParam(required = false) String q,
                                                         @RequestParam(required = false) String sector, @RequestParam(defaultValue = "all") String verified,

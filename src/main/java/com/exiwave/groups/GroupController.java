@@ -48,8 +48,9 @@ public class GroupController {
 
     @GetMapping("/invites")
     public ApiResponse<PageResponse<InviteView>> invites(@AuthenticationPrincipal AuthenticatedUser me,
+                                                         @RequestParam(defaultValue = "false") boolean past,
                                                          @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "50") int size) {
-        return ApiResponse.ok(groups.myInvites(me, page, size));
+        return ApiResponse.ok(groups.myInvites(me, past, page, size));
     }
 
     @PostMapping("/invites/{inviteId}/accept")

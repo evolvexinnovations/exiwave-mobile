@@ -261,21 +261,31 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
         int sent = 0, skipped = 0;
         for (UUID userId : new LinkedHashSet<>(req.userIds())) {
             Optional<CircleMember> existing = members.findByCircleIdAndUserId(circleId, userId);
-            if (userId.equals(me.userId()) || existing.filter(m -> !"REMOVED".equals(m.getState())).isPresent()
+            if (userId.equals(me.userId()) || existing.filter(m -> !"REMOVED".equals(m.getState()) && !"DECLINED".equals(m.getState())).isPresent()
                     || members.countByCircleIdAndState(circleId, "ACTIVE") + sent >= MAX_MEMBERS
                     || !authz.authorizeForGroup(me.userId(), userId, Channel.MESSAGE).authorized()) { // 12 Dec: Timer Rules are 1:1 only
                 skipped++;
                 continue;
             }
-            // WhatsApp-style: added straight away as an ACTIVE member (they can leave any time).
-            CircleMember m = existing.orElseGet(() -> new CircleMember(circleId, userId, CircleMember.Role.MEMBER, "ACTIVE", now));
-            m.setState("ACTIVE", now);
+            // WhatsApp-style: added straight away as an ACTIVE member (they can leave any time) — 23 Dec: unless their
+            // "who can add me to groups" doesn't allow this person; then it's an invitation they accept or decline.
+            boolean direct = profilePrivacy == null || profilePrivacy.canAddToGroups(userId, me.userId());
+            CircleMember m = existing.orElseGet(() -> new CircleMember(circleId, userId, CircleMember.Role.MEMBER, direct ? "ACTIVE" : "INVITED", now));
+            m.setRole(CircleMember.Role.MEMBER);
+            m.setState(direct ? "ACTIVE" : "INVITED", now);
+            m.markInvited(me.userId(), now);
+            if (direct) m.markDecided(now);
             members.save(m);
-            syncAnnouncements(circleId, m, me.userId());
             sent++;
-            events.publishEvent(new DomainEvents.PushRequested(userId, null, "circle.added", "cadd:" + circleId + ":" + userId,
-                    Map.of("circleId", circleId.toString(), "inviterId", me.userId().toString()), false, false));
-            notifyMembers(circleId, "circle.member-joined", userId);
+            if (direct) {
+                syncAnnouncements(circleId, m, me.userId());
+                events.publishEvent(new DomainEvents.PushRequested(userId, null, "circle.added", "cadd:" + circleId + ":" + userId,
+                        Map.of("circleId", circleId.toString(), "inviterId", me.userId().toString()), false, false));
+                notifyMembers(circleId, "circle.member-joined", userId);
+            } else {
+                events.publishEvent(new DomainEvents.PushRequested(userId, null, "circle.invite", "cinv:" + circleId + ":" + userId + ":" + now.toEpochMilli(),
+                        Map.of("circleId", circleId.toString(), "inviterId", me.userId().toString()), false, false));
+            }
         }
         return Map.of("sent", sent, "skipped", skipped);
     }
@@ -285,11 +295,16 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
         Circle c = active(circleId);
         CircleMember m = members.findByCircleIdAndUserId(circleId, me.userId()).filter(x -> "INVITED".equals(x.getState()))
                 .orElseThrow(() -> ApiException.notFound("Invitation"));
+        m.markDecided(clock.instant());
         if (accept) {
             m.setState("ACTIVE", clock.instant());
             members.save(m);
             syncAnnouncements(circleId, m, me.userId());
             notifyMembers(circleId, "circle.member-joined", me.userId());
+        } else if (m.getInvitedBy() != null) {
+            // 23 Dec: kept as DECLINED for My Invitations → Declined (can be invited again).
+            m.setState("DECLINED", clock.instant());
+            members.save(m);
         } else {
             members.delete(m);
         }
@@ -527,6 +542,28 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
         CircleMember m = requireActive(circleId, userId);
         if (!m.canModerate()) throw ApiException.forbidden("Only moderators can do that.");
         return m;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false) private com.exiwave.identity.ProfilePrivacyService profilePrivacy;
+
+    /** 23 Dec (Circles ⋮ → My Invitations). state: PENDING / ACCEPTED (incl. added straight away) / DECLINED. */
+    public record MyInvitation(UUID circleId, String circleName, UUID inviterId, String inviterName, String state, Instant invitedAt, Instant decidedAt,
+                               Instant avatarUpdatedAt, long memberCount) {}
+
+    @Transactional(readOnly = true)
+    public List<MyInvitation> invitations(AuthenticatedUser me) {
+        List<CircleMember> ms = members.findByUserIdAndInvitedByIsNotNullOrderByInvitedAtDesc(me.userId());
+        Map<UUID, UserDtos.PublicProfile> names = users.publicProfiles(ms.stream().map(CircleMember::getInvitedBy).distinct().toList());
+        List<MyInvitation> out = new ArrayList<>();
+        for (CircleMember m : ms) {
+            String state = switch (m.getState()) { case "INVITED" -> "PENDING"; case "ACTIVE" -> "ACCEPTED"; case "DECLINED" -> "DECLINED"; default -> null; };
+            if (state == null) continue;
+            Circle c = circles.findById(m.getCircleId()).orElse(null);
+            if (c == null || c.isDeleted()) continue;
+            out.add(new MyInvitation(c.getId(), c.getName(), m.getInvitedBy(), Optional.ofNullable(names.get(m.getInvitedBy())).map(UserDtos.PublicProfile::displayName).orElse(""),
+                    state, m.getInvitedAt(), m.getDecidedAt(), c.getAvatarUpdatedAt(), members.countByCircleIdAndState(c.getId(), "ACTIVE")));
+        }
+        return out;
     }
 
     private CircleView view(Circle c, UUID viewer) {

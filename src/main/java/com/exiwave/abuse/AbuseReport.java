@@ -14,6 +14,8 @@ public class AbuseReport {
     @Column(name = "group_id") private UUID groupId;
     @Column(name = "status_id") private UUID statusId;
     @Column(name = "channel_id") private UUID channelId;
+    /** 23 Dec: a circle (community) report. */
+    @Column(name = "community_id") private UUID communityId;
     @Column(nullable = false, length = 24) private String category;
     @Column(nullable = false, length = 500) private String note = "";
     @Column(nullable = false, length = 12) private String state = "OPEN";
@@ -31,6 +33,8 @@ public class AbuseReport {
     public UUID getStatusId() { return statusId; }
     public UUID getChannelId() { return channelId; }
     public void setChannelId(UUID channelId) { this.channelId = channelId; }
+    public UUID getCommunityId() { return communityId; }
+    public void setCommunityId(UUID communityId) { this.communityId = communityId; }
     public String getCategory() { return category; }
     public String getNote() { return note; }
     public String getState() { return state; }

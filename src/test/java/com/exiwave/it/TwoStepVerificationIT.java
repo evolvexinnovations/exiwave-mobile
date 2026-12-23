@@ -75,7 +75,40 @@ class TwoStepVerificationIT extends AbstractIT {
         // the owner (still signed in on the original phone? no — a new sign-in revoked it) can sign in with the PIN and turn it off
         JsonNode s = data(anon("/api/v1/auth/two-step/verify", Map.of("challengeId", again.get("twoStep").get("challengeId").asText(), "pin", "135790")).andReturn());
         Session fresh = new Session(me.userId(), UUID.fromString(s.get("deviceId").asText()), s.get("token").asText(), s.get("refreshToken").asText(), me.phone());
-        deleteAs("/api/v1/auth/two-step", fresh).andExpect(status(200));
+        // 21 Dec (tester row 21): off needs the PIN — the old PIN-less call is refused, a wrong PIN too.
+        deleteAs("/api/v1/auth/two-step", fresh).andExpect(status(400));
+        postJson("/api/v1/auth/two-step/off", fresh, Map.of("pin", "111111")).andExpect(status(400));
+        assertThat(data(postJson("/api/v1/auth/two-step/check", fresh, Map.of("pin", "135790")).andReturn()).get("ok").asBoolean()).as("still on").isTrue();
+        postJson("/api/v1/auth/two-step/off", fresh, Map.of("pin", "135790")).andExpect(status(200));
+        assertThat(otpSignIn(me.phone(), null).hasNonNull("token")).isTrue();
+    }
+
+    /** 21 Dec (tester row 22): Forgot PIN while signed in — a code to the registered number, then new PIN or off. */
+    @Test
+    void forgotPinWhileSignedIn_codeToOwnNumber_resetsOrTurnsOff() throws Exception {
+        Session me = signUp();
+        // nothing to recover while it's off
+        postJson("/api/v1/auth/two-step/recover/request", me).andExpect(status(400));
+        putJson("/api/v1/auth/two-step", me, Map.of("pin", "135790")).andExpect(status(200));
+        JsonNode sent = data(postJson("/api/v1/auth/two-step/recover/request", me).andExpect(status(200)).andReturn());
+        assertThat(sent.get("maskedNumber").asText()).endsWith(me.phone().substring(me.phone().length() - 4)).contains("•");
+        assertThat(sent.get("maskedNumber").asText()).isNotEqualTo(me.phone());
+        // wrong code: nothing changes
+        postJson("/api/v1/auth/two-step/recover", me, Map.of("code", "000000", "newPin", "424242")).andExpect(status(400));
+        // right code (test profile's fixed code) with a new PIN: PIN changed, still on
+        postJson("/api/v1/auth/two-step/recover", me, Map.of("code", "123456", "newPin", "424242")).andExpect(status(200));
+        assertThat(data(postJson("/api/v1/auth/two-step/check", me, Map.of("pin", "424242")).andReturn()).get("ok").asBoolean()).isTrue();
+        assertThat(data(postJson("/api/v1/auth/two-step/check", me, Map.of("pin", "135790")).andReturn()).get("ok").asBoolean()).isFalse();
+        // the code can't be used twice
+        postJson("/api/v1/auth/two-step/recover", me, Map.of("code", "123456")).andExpect(status(400));
+    }
+
+    @Test
+    void forgotPinWhileSignedIn_codeWithoutNewPin_turnsItOff() throws Exception {
+        Session me = signUp();
+        putJson("/api/v1/auth/two-step", me, Map.of("pin", "135790")).andExpect(status(200));
+        postJson("/api/v1/auth/two-step/recover/request", me).andExpect(status(200));
+        postJson("/api/v1/auth/two-step/recover", me, Map.of("code", "123456")).andExpect(status(200));
         assertThat(otpSignIn(me.phone(), null).hasNonNull("token")).isTrue();
     }
 

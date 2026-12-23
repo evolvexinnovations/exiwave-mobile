@@ -60,7 +60,9 @@ public final class TrustDtos {
                                    long monthlyPaise, String monthlyLabel, String paidBand, String paidBandLabel, Instant expiresAt,
                                    boolean live, boolean inGrace, Instant graceEndsAt, String next, long amountDuePaise,
                                    boolean canPay, String cannotPayReason, boolean required, boolean paymentsEnabled, String razorpayKeyId,
-                                   List<PaymentView> payments) {}
+                                   List<PaymentView> payments, int trialDays) {}
+    /** 23 Dec (workflow audit F8): how long verification reviews took lately (median of the last 90 days), or null with too few. */
+    public record ReviewTimes(Double typicalHours, int reviews) {}
     public record WorkflowComplimentary(@Min(1) @Max(12) int months, @NotBlank @Size(max = 300) String reason) {}
 
     // ---------------------------------------------------------------- reviewer side

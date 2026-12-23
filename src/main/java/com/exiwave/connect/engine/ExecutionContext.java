@@ -33,6 +33,19 @@ public final class ExecutionContext {
         this.deadline = deadline;
     }
 
+    /**
+     * 23 Dec ("Do at the same time"): a copy for one of several steps running side by side — same inputs and the results so
+     * far, its own attempt counter, so the steps don't step on each other.
+     */
+    public ExecutionContext fork() {
+        ExecutionContext c = new ExecutionContext(execution, workflowName, input, request, deadline);
+        c.vars.putAll(vars);
+        c.nodes.putAll(nodes);
+        c.chatContext = chatContext;
+        c.chatVars = chatVars;
+        return c;
+    }
+
     /** Context for a logic/action step inside a business chat: templates see input, vars, nodes, customer and business. */
     public static ExecutionContext conversation(WorkflowExecution execution, String workflowName, Map<String, Object> chatContext,
                                                 Map<String, Object> chatVars, Instant deadline) {

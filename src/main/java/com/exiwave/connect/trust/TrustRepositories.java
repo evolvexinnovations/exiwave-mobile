@@ -60,6 +60,8 @@ public final class TrustRepositories {
         Optional<TrustRecords.Payment> findByProviderOrderId(String orderId);
         List<TrustRecords.Payment> findByBusinessAccountIdOrderByCreatedAtDesc(UUID businessAccountId);
         List<TrustRecords.Payment> findByWorkflowIdOrderByCreatedAtDesc(UUID workflowId);
+        /** 23 Dec: one free trial per organization. */
+        boolean existsByOrgIdAndProvider(UUID orgId, String provider);
         long countByBusinessAccountIdAndStatusAndCreatedAtAfter(UUID businessAccountId, String status, Instant after);
     }
 

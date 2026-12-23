@@ -98,6 +98,16 @@ public class NotificationService implements AccountDataEraser {
         // sender sees "delivered", and the app can still alert for an @mention or a reply to you.
         // An @mention of this person still rings in a muted group (WhatsApp).
         boolean muted = !(e.data() != null && "1".equals(e.data().get("mention"))) && mutedChat(e, now);
+        // 23 Dec (Groups / Circle settings → Notifications): group and circle chat messages switched off still wake the
+        // phone silently (the message arrives), they just don't ring.
+        boolean groupMsg = "message.new".equals(e.type()) && e.data() != null && e.data().get("groupId") != null && !e.data().get("groupId").isBlank();
+        boolean circleChat = groupMsg && circleChat(e.data().get("groupId"));
+        if (!muted && groupMsg) {
+            if (!pref.allowsGroupMessage(circleChat, "1".equals(e.data().get("mention")))) {
+                muted = true;
+                metrics.counter("exiwave.push.skipped", "reason", circleChat ? "circle-setting" : "group-setting").increment();
+            }
+        }
         if (muted) metrics.counter("exiwave.push.skipped", "reason", "muted").increment();
         final DomainEvents.PushRequested p = muted
                 ? new DomainEvents.PushRequested(e.userId(), e.onlyDeviceId(), ExpoPushProvider.SILENT_SYNC_TYPE, e.dedupeKey(), e.data(), e.highPriority(), e.bypassQuietHours())
@@ -112,7 +122,12 @@ public class NotificationService implements AccountDataEraser {
             if (!type.equals(p.type())) metrics.counter("exiwave.push.downgraded", "reason", "online").increment();
             // 11 Dec (owner): one notification per chat with a count, and the chat's name when the person allows it.
             Map<String, String> data = "message.new".equals(type) ? chatPushData(p.data(), d.getId(), pref)
-                    : CALLER_NAMED.contains(type) ? callPushData(p.data(), pref) : p.data();
+                    : CALLER_NAMED.contains(type) ? callPushData(p.data(), pref)
+                    // 23 Dec (Channels settings): Notification Preview off = no post text in the push.
+                    : "channel.post".equals(type) && !pref.isChannelPreview() && p.data() != null ? withoutPreview(p.data()) : p.data();
+            // 23 Dec: the space's own tone + vibration (an Android channel the app made).
+            String ch = spaceChannel(type, groupMsg, circleChat, pref);
+            if (ch != null && data != null) { data = new java.util.HashMap<>(data); data.put("androidChannel", ch); }
             String dedupe = p.dedupeKey() + ":" + d.getId();
             if (dedupe.length() > 128) dedupe = dedupe.substring(0, 128);
             if (outbox.existsByDedupeKey(dedupe)) continue;
@@ -291,10 +306,48 @@ public class NotificationService implements AccountDataEraser {
         return Duration.ofSeconds(seconds);
     }
 
+    @org.springframework.beans.factory.annotation.Autowired private org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+    static String spaceChannel(String type, boolean groupMsg, boolean circleChat, NotificationPreference pref) {
+        if ("message.new".equals(type) && groupMsg) return circleChat ? pref.getCircleChannel() : pref.getGroupChannel();
+        if (type.startsWith("circle.")) return pref.getCircleChannel();
+        if (type.startsWith("group.")) return pref.getGroupChannel();
+        if (type.startsWith("channel.")) return pref.getChannelChannel();
+        return null;
+    }
+
+    static Map<String, String> withoutPreview(Map<String, String> d) {
+        Map<String, String> m = new java.util.HashMap<>(d);
+        m.remove("preview");
+        return m;
+    }
+
+    /**
+     * A circle's own chat (its announcement group). Groups added to a circle stay groups — they're listed on the Groups
+     * tab, so the Groups settings apply to them (same split as the app).
+     */
+    boolean circleChat(String groupId) {
+        try {
+            UUID g = UUID.fromString(groupId);
+            Boolean b = jdbc.queryForObject("select exists(select 1 from circle where announcement_group_id = ? and deleted_at is null)", Boolean.class, g);
+            return Boolean.TRUE.equals(b);
+        } catch (RuntimeException ex) {
+            return false;
+        }
+    }
+
     // ------------------------------------------------------------------ preferences
 
-    public record PreferenceView(boolean messages, boolean calls, boolean groups, boolean status, boolean circles, boolean reminders, boolean security, String previewLevel) {}
-    public record UpdatePreferences(Boolean messages, Boolean calls, Boolean groups, Boolean status, Boolean circles, Boolean reminders, Boolean security, String previewLevel) {}
+    public record PreferenceView(boolean messages, boolean calls, boolean groups, boolean status, boolean circles, boolean reminders, boolean security, String previewLevel,
+                                 boolean circleMessages, boolean circleMentions, boolean circleAnnouncements, boolean circleInvites, boolean channels,
+                                 boolean channelPreview, String groupChannel, String circleChannel, String channelChannel) {}
+    public record UpdatePreferences(Boolean messages, Boolean calls, Boolean groups, Boolean status, Boolean circles, Boolean reminders, Boolean security, String previewLevel,
+                                    Boolean circleMessages, Boolean circleMentions, Boolean circleAnnouncements, Boolean circleInvites, Boolean channels,
+                                    Boolean channelPreview, String groupChannel, String circleChannel, String channelChannel) {
+        public UpdatePreferences(Boolean messages, Boolean calls, Boolean groups, Boolean status, Boolean circles, Boolean reminders, Boolean security, String previewLevel) {
+            this(messages, calls, groups, status, circles, reminders, security, previewLevel, null, null, null, null, null, null, null, null, null);
+        }
+    }
 
     @Transactional(readOnly = true)
     public PreferenceView preferences(AuthenticatedUser me) {
@@ -306,11 +359,16 @@ public class NotificationService implements AccountDataEraser {
         NotificationPreference p = preferences.findById(me.userId()).orElseGet(() -> new NotificationPreference(me.userId()));
         p.apply(req.messages(), req.calls(), req.groups(), req.status(), req.circles(), req.reminders(), req.security());
         p.setPreviewLevel(req.previewLevel());
+        p.applyMore(req.circleMessages(), req.circleMentions(), req.circleAnnouncements(), req.circleInvites(), req.channels());
+        p.setChannelPreview(req.channelPreview());
+        p.setSpaceChannels(req.groupChannel(), req.circleChannel(), req.channelChannel());
         return view(preferences.save(p));
     }
 
     private static PreferenceView view(NotificationPreference p) {
-        return new PreferenceView(p.isMessages(), p.isCalls(), p.isGroups(), p.isStatus(), p.isCircles(), p.isReminders(), p.isSecurity(), p.getPreviewLevel());
+        return new PreferenceView(p.isMessages(), p.isCalls(), p.isGroups(), p.isStatus(), p.isCircles(), p.isReminders(), p.isSecurity(), p.getPreviewLevel(),
+                p.isCircleMessages(), p.isCircleMentions(), p.isCircleAnnouncements(), p.isCircleInvites(), p.isChannels(), p.isChannelPreview(),
+                p.getGroupChannel(), p.getCircleChannel(), p.getChannelChannel());
     }
 
     // ------------------------------------------------------------------ maintenance

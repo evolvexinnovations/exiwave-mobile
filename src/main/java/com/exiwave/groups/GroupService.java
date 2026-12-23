@@ -263,8 +263,13 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
     }
 
     @Transactional(readOnly = true)
-    public PageResponse<InviteView> myInvites(AuthenticatedUser me, int page, int size) {
-        var p = invites.findByInviteeIdAndStateOrderByCreatedAtDesc(me.userId(), "PENDING", PageRequest.of(page, Math.min(size, 100)));
+    public PageResponse<InviteView> myInvites(AuthenticatedUser me, int page, int size) { return myInvites(me, false, page, size); }
+
+    /** 23 Dec (Group settings → Group invites): Pending, or Past (joined / declined / withdrawn). */
+    @Transactional(readOnly = true)
+    public PageResponse<InviteView> myInvites(AuthenticatedUser me, boolean past, int page, int size) {
+        var p = past ? invites.findByInviteeIdAndStateNotOrderByCreatedAtDesc(me.userId(), "PENDING", PageRequest.of(page, Math.min(size, 100)))
+                : invites.findByInviteeIdAndStateOrderByCreatedAtDesc(me.userId(), "PENDING", PageRequest.of(page, Math.min(size, 100)));
         return PageResponse.from(p, i -> new InviteView(i.getId(), i.getGroupId(),
                 groups.findById(i.getGroupId()).map(GroupChat::getName).orElse(""), i.getInviterId(), i.getState(), i.getCreatedAt(), i.getExpiresAt()));
     }

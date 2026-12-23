@@ -322,6 +322,10 @@ exiwave:
       max-retry-attempts: 5
       max-retry-backoff: PT30S
       max-queued: 500
+    chat:
+      # 23 Dec (workflow audit): businesses answered side by side (one business at a time per worker). Outside calls hold
+      # no database connection, so this can exceed the DB pool; each worker uses a connection only for short steps.
+      workers: ${EXIWAVE_CONNECT_CHAT_WORKERS:8}
     # Business trust: category ticks (reviewed verification + fraud checks) and paid plans before publishing.
     trust:
       enforce: ${EXIWAVE_CONNECT_TRUST_ENFORCE:true}

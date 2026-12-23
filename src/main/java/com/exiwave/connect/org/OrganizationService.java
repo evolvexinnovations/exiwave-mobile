@@ -225,4 +225,66 @@ public class OrganizationService {
         for (int i = 2; orgs.existsBySlug(slug); i++) slug = base + "-" + i;
         return slug;
     }
+
+    // ------------------------------------------------------------------ delete (23 Dec, owner)
+
+    /** Only the organization's owner (or a super admin) may delete it. */
+    private com.exiwave.connect.access.OrgContext requireOwner(AuthenticatedUser me, UUID orgId) {
+        var ctx = access.require(me, orgId, com.exiwave.connect.access.Permission.ORG_VIEW);
+        if (ctx.role() != com.exiwave.connect.domain.ConnectEnums.OrgRole.ORG_OWNER && ctx.platformRole() != com.exiwave.connect.domain.ConnectEnums.PlatformRole.SUPER_ADMIN)
+            throw new ApiException(com.exiwave.common.error.ErrorCode.PERMISSION_DENIED, "Only the organization's owner can delete it.");
+        if (ctx.org().getStatus() == OrgStatus.ARCHIVED) throw ApiException.notFound("Organization");
+        return ctx;
+    }
+
+    /** Paid time that has not ended yet: verification ticks (per business account) and workflow months. */
+    List<com.exiwave.connect.web.ConnectDtos.ActiveSubscription> activeSubscriptions(UUID orgId, Instant now) {
+        List<com.exiwave.connect.web.ConnectDtos.ActiveSubscription> out = new ArrayList<>();
+        for (var b : businessAccounts.findByOrgId(orgId))
+            if (b.planActive(now)) out.add(new com.exiwave.connect.web.ConnectDtos.ActiveSubscription("VERIFICATION", b.getDisplayName() + " (@" + b.getHandle() + ")", b.getPlanExpiresAt()));
+        for (var w : workflows.findAll((r, q, cb) -> cb.and(cb.equal(r.get("orgId"), orgId), cb.notEqual(r.get("status"), WorkflowStatus.ARCHIVED))))
+            if (w.getPlanExpiresAt() != null && w.getPlanExpiresAt().isAfter(now)) out.add(new com.exiwave.connect.web.ConnectDtos.ActiveSubscription("WORKFLOW", w.getName(), w.getPlanExpiresAt()));
+        out.sort(java.util.Comparator.comparing(com.exiwave.connect.web.ConnectDtos.ActiveSubscription::paidUntil).reversed());
+        return out;
+    }
+
+    /** What deleting would stop — the console shows this (and the paid time that would be lost) before asking. */
+    @Transactional(readOnly = true)
+    public com.exiwave.connect.web.ConnectDtos.OrgDeletionCheck deletionCheck(AuthenticatedUser me, UUID orgId) {
+        var ctx = requireOwner(me, orgId);
+        Instant now = clock.instant();
+        return new com.exiwave.connect.web.ConnectDtos.OrgDeletionCheck(ctx.org().getName(), activeSubscriptions(orgId, now),
+                (int) workflows.countByOrgIdAndStatus(orgId, WorkflowStatus.PUBLISHED), (int) businessAccounts.countByOrgId(orgId),
+                (int) members.countByOrgIdAndStatus(orgId, MemberStatus.ACTIVE));
+    }
+
+    /**
+     * Delete an organization (owner). Everything stops at once — business chats, workflows, forms, API keys, schedules —
+     * and the organization disappears for its members. Paid time that hasn't ended is NOT refunded, so with active
+     * subscriptions the owner must say so explicitly. Records the law or a dispute may need (payments, audit log,
+     * verification history) are kept; nothing is hard-deleted here.
+     */
+    @Transactional
+    public void delete(AuthenticatedUser me, UUID orgId, com.exiwave.connect.web.ConnectDtos.DeleteOrg req) {
+        rateLimiter.check("connect:org-delete:" + me.userId(), 10, java.time.Duration.ofHours(1));
+        var ctx = requireOwner(me, orgId);
+        Organization o = ctx.org();
+        if (!o.getName().trim().equalsIgnoreCase(req.confirmName().trim()))
+            throw ApiException.badRequest("Type the organization's name exactly to delete it.");
+        Instant now = clock.instant();
+        var subs = activeSubscriptions(orgId, now);
+        if (!subs.isEmpty() && !req.acknowledgeSubscriptions())
+            throw ApiException.invalidState("This organization has " + subs.size() + " active subscription" + (subs.size() == 1 ? "" : "s")
+                    + ". Deleting it ends them without a refund — confirm that to continue.");
+        int stopped = 0;
+        for (var w : workflows.findAll((r, q, cb) -> cb.and(cb.equal(r.get("orgId"), orgId), cb.notEqual(r.get("status"), WorkflowStatus.ARCHIVED)))) {
+            w.setStatus(WorkflowStatus.ARCHIVED).setNextRunAt(null).setUpdatedAt(now);
+            workflows.save(w);
+            stopped++;
+        }
+        o.setStatus(OrgStatus.ARCHIVED, now);
+        orgs.save(o);
+        audit.recordOrg(orgId, me.userId(), me.deviceId(), "ORG_DELETED", "organization", orgId.toString(), "SUCCESS",
+                "workflows stopped " + stopped + "; active subscriptions ended " + subs.size());
+    }
 }

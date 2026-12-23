@@ -52,9 +52,16 @@ public final class ConversationEngine {
         String token();
         /** The link if it may be shown to the customer (https, allowed link domain), else null. */
         default String link(String url) { return null; }
+        /**
+         * 23 Dec (workflow audit F1/F2): live chats pause before a step that calls an outside system (Call API, order
+         * lookup/update, email, SMS) so the call runs with no database transaction or lock held; the runtime then
+         * calls {@link #afterCall}. The simulator and tests run every step inline (false).
+         */
+        default boolean defer(Node node, NodeType type) { return false; }
     }
 
-    public enum Status { WAITING, ENDED, HANDOFF, FAILED, RESTART }
+    /** CALLING: paused before an outside call ({@code waitingNode}); continued by {@link #afterCall}. */
+    public enum Status { WAITING, ENDED, HANDOFF, FAILED, RESTART, CALLING }
 
     /** Persisted between turns. {@code prompt} is the last interactive reply (re-shown when a menu expired). */
     public record State(Status status, String waitingNode, String token, int attempts, Map<String, Object> input, Map<String, Object> vars,
@@ -170,9 +177,35 @@ public final class ConversationEngine {
 
     // ------------------------------------------------------------------ graph walk
 
+    /** The placeholders context a paused turn's outside call is run with. */
+    public Map<String, Object> contextOf(State st) {
+        input = new LinkedHashMap<>(st.input() == null ? Map.of() : st.input());
+        vars = new LinkedHashMap<>(st.vars() == null ? Map.of() : st.vars());
+        nodes = new LinkedHashMap<>(st.nodes() == null ? Map.of() : st.nodes());
+        return ctx();
+    }
+
+    /** Continues a turn paused before an outside call ({@link Status#CALLING}) with the call's result or failure. */
+    public Turn afterCall(State st, NodeResult r, NodeFailure f, long ms) {
+        reset();
+        if (st == null || st.status() != Status.CALLING) return new Turn(List.of(), st, List.of());
+        contextOf(st);
+        int turns = st.turns();
+        Node n = def.node(st.waitingNode());
+        if (n == null) { failure = new Failure("WAITING_STEP_GONE", st.waitingNode(), "The step this chat was calling no longer exists in its workflow version."); return end(Status.FAILED, "Sorry, something went wrong. Please try again later."); }
+        seenThisTurn.add(n.id());
+        Deque<String> queue = new ArrayDeque<>();
+        Turn stop = result(n, r, f, ms, queue);
+        return stop != null ? stop : walkQueue(queue, turns);
+    }
+
     private Turn walk(List<Edge> start, int turns) {
         Deque<String> queue = new ArrayDeque<>();
         start.forEach(e -> queue.add(e.target()));
+        return walkQueue(queue, turns);
+    }
+
+    private Turn walkQueue(Deque<String> queue, int turns) {
         while (!queue.isEmpty()) {
             String nextId = queue.poll();
             ++steps;
@@ -232,6 +265,21 @@ public final class ConversationEngine {
                     replies.add(body("bcard", card.get("name") + "\n" + card.get("description") + "\n" + url, card));
                     out(n, "out", Map.of("url", url), queue);
                 }
+                case SEND_MEDIA -> {   // 23 Dec (workflow audit F7): a photo card, with an optional file/video button
+                    Map<String, Object> c = n.cfg();
+                    Map<String, Object> card = new LinkedHashMap<>();
+                    String title = cut(Templates.interpolate(str(c.get("title")), ctx));
+                    String caption = cut(Templates.interpolate(str(c.get("caption")), ctx));
+                    String img = str(c.get("imageUrl")).trim();
+                    String link = str(c.get("link")).isBlank() ? null : fx.link(Templates.interpolateUrl(str(c.get("link")).trim(), ctx));
+                    card.put("id", "media-" + n.id());
+                    card.put("name", title.isBlank() ? "Photo" : title);
+                    if (!caption.isBlank()) card.put("description", caption);
+                    if (img.matches("https?://\\S+/public/catalog/images/[0-9a-f-]{36}")) card.put("imageUrl", img);   // ExiWave-hosted photos only (the app checks its own server too)
+                    if (link != null) card.put("url", link);
+                    replies.add(body("bcard", card.get("name") + (caption.isBlank() ? "" : "\n" + caption) + (link == null ? "" : "\n" + link), card));
+                    out(n, "out", Map.of("sent", true), queue);
+                }
                 case USER_INPUT -> {
                     String q = cut(Templates.interpolate(str(n.cfg().get("prompt")), ctx));
                     return waitOn(n, textBody(q.isBlank() ? "Please type your answer." : q), null, turns);
@@ -262,26 +310,44 @@ public final class ConversationEngine {
                 }
                 default -> {
                     if (t.isTrigger()) continue;
-                    NodeResult r;
+                    // pause here; the runtime makes the call outside its transaction and continues with afterCall
+                    if (queue.isEmpty() && fx.defer(n, t))
+                        return new Turn(replies, new State(Status.CALLING, n.id(), null, 0, input, vars, nodes, turns, null, null), trace);
+                    NodeResult r = null;
+                    NodeFailure f = null;
                     long t0 = System.nanoTime();
-                    try {
-                        r = fx.run(n, t, ctx, vars);
-                    } catch (NodeFailure f) {
-                        long ms = (System.nanoTime() - t0) / 1_000_000L;
-                        trace.add(new Trace(n.id(), n.type(), "error", Map.of("code", f.code(), "message", f.getMessage()), "failed", ms, f.code()));
-                        nodes.put(n.id(), Map.of("output", Map.of("error", f.getMessage(), "code", f.code())));
-                        List<Edge> err = next(n.id(), "error");
-                        if (!err.isEmpty()) { err.forEach(e -> queue.add(e.target())); continue; }
-                        return fail(f.code(), n.id(), "Step \"" + labelOf(n.id()) + "\" failed: " + f.getMessage() + " (no error branch is connected).");
-                    }
-                    long ms = (System.nanoTime() - t0) / 1_000_000L;
-                    nodes.put(n.id(), Map.of("output", r.output() == null ? Map.of() : r.output()));
-                    trace.add(new Trace(n.id(), n.type(), r.port(), r.output(), null, ms, null));
-                    next(n.id(), r.port()).forEach(e -> queue.add(e.target()));
+                    try { r = fx.run(n, t, ctx, vars); } catch (NodeFailure x) { f = x; }
+                    Turn stop = result(n, r, f, (System.nanoTime() - t0) / 1_000_000L, queue);
+                    if (stop != null) return stop;
                 }
             }
         }
         return endWith(turns, Status.ENDED, false);
+    }
+
+    /** Records an action step's result (or failure) and queues the next step; returns a Turn when the chat must stop. */
+    private Turn result(Node n, NodeResult r, NodeFailure f, long ms, Deque<String> queue) {
+        if (f != null) {
+            trace.add(new Trace(n.id(), n.type(), "error", Map.of("code", f.code(), "message", f.getMessage()), "failed", ms, f.code()));
+            nodes.put(n.id(), Map.of("output", Map.of("error", f.getMessage(), "code", f.code())));
+            List<Edge> err = next(n.id(), "error");
+            if (!err.isEmpty()) { err.forEach(e -> queue.add(e.target())); return null; }
+            return fail(f.code(), n.id(), "Step \"" + labelOf(n.id()) + "\" failed: " + f.getMessage() + " (no error branch is connected).");
+        }
+        nodes.put(n.id(), Map.of("output", r.output() == null ? Map.of() : r.output()));
+        trace.add(new Trace(n.id(), n.type(), r.port(), r.output(), null, ms, null));
+        // 23 Dec (workflow audit F7): a payment link reaches the customer as a Pay button (the link came from the provider)
+        if ("PAYMENT_LINK".equals(n.type()) && "out".equals(r.port()) && r.output() instanceof Map<?, ?> o && str(o.get("url")).startsWith("https://")) {
+            Map<String, Object> card = new LinkedHashMap<>();
+            card.put("id", "pay-" + n.id());
+            card.put("name", "Pay " + str(o.get("amount")));
+            String what = str(o.get("description"));
+            card.put("description", (what.isBlank() ? "" : what + "\n") + "You'll pay securely on Razorpay. We never ask for card details or passwords in chat.");
+            card.put("url", str(o.get("url")));
+            replies.add(body("bcard", card.get("name") + "\n" + card.get("description") + "\n" + card.get("url"), card));
+        }
+        next(n.id(), r.port()).forEach(e -> queue.add(e.target()));
+        return null;
     }
 
     private void out(Node n, String port, Object output, Deque<String> queue) {

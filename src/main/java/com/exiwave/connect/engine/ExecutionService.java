@@ -158,7 +158,7 @@ public class ExecutionService {
     }
 
     private void backpressure(UUID orgId) {
-        if (executions.countByOrgIdAndStatusIn(orgId, ACTIVE) >= props.engine().maxQueued())
+        if (executions.countActiveNow(orgId, java.time.Instant.now()) >= props.engine().maxQueued())
             throw new ApiException(ErrorCode.QUOTA_EXCEEDED, "Too many executions are waiting. Try again shortly.");
     }
 
@@ -316,7 +316,9 @@ public class ExecutionService {
 
     public static ExecutionView view(WorkflowExecution e, String workflowName, UserRef by) {
         return new ExecutionView(e.getId(), e.getWorkflowId(), workflowName, e.getVersionNo(), e.getTriggerType(), e.getStatus(), e.isTestRun(), e.getErrorCode(),
-                e.getErrorMessage(), e.getCreatedAt(), e.getStartedAt(), e.getFinishedAt(), e.getDurationMs(), e.getNodeCount(), e.getRetryOf(), by);
+                e.getErrorMessage(), e.getCreatedAt(), e.getStartedAt(), e.getFinishedAt(), e.getDurationMs(), e.getNodeCount(), e.getRetryOf(), by,
+                // 23 Dec: a run sleeping in a Wait step
+                e.getStatus() == ExecutionStatus.QUEUED && e.getResumeAt() != null && e.getResumeAt().isAfter(java.time.Instant.now()) ? e.getResumeAt() : null);
     }
 
     public static Specification<WorkflowExecution> spec(UUID orgId, Filter f) {

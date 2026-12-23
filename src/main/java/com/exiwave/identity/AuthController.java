@@ -72,10 +72,33 @@ public class AuthController {
         return ApiResponse.ok();
     }
 
+    /**
+     * 21 Dec (tester row 21): turning two-step verification off is no longer possible without the PIN. Older apps
+     * called this with no PIN — they now get a clear "update the app" message instead of the PIN being removed.
+     */
     @DeleteMapping("/two-step")
-    @Operation(summary = "Turn off two-step verification")
+    @Operation(summary = "Refused: use POST /auth/two-step/off with the PIN, or the Forgot PIN recovery")
     public ApiResponse<Void> disableTwoStep(@org.springframework.security.core.annotation.AuthenticationPrincipal com.exiwave.common.security.AuthenticatedUser me) {
-        auth.disableTwoStep(me);
+        throw com.exiwave.common.error.ApiException.badRequest("Enter your PIN to turn off two-step verification. Please update ExiWave.");
+    }
+
+    @PostMapping("/two-step/off")
+    @Operation(summary = "Turn off two-step verification (needs the current PIN)")
+    public ApiResponse<Void> turnOffTwoStep(@org.springframework.security.core.annotation.AuthenticationPrincipal com.exiwave.common.security.AuthenticatedUser me, @Valid @RequestBody TwoStepOff req) {
+        auth.disableTwoStep(me, req);
+        return ApiResponse.ok();
+    }
+
+    @PostMapping("/two-step/recover/request")
+    @Operation(summary = "Forgot PIN (signed in): text a code to the account's registered number")
+    public ApiResponse<TwoStepRecoverSent> requestTwoStepRecovery(@org.springframework.security.core.annotation.AuthenticationPrincipal com.exiwave.common.security.AuthenticatedUser me, HttpServletRequest http) {
+        return ApiResponse.ok(auth.requestTwoStepRecovery(me, ipHash(http)));
+    }
+
+    @PostMapping("/two-step/recover")
+    @Operation(summary = "Forgot PIN (signed in): with the texted code, set a new PIN (newPin) or turn two-step verification off (no newPin)")
+    public ApiResponse<Void> recoverTwoStep(@org.springframework.security.core.annotation.AuthenticationPrincipal com.exiwave.common.security.AuthenticatedUser me, @Valid @RequestBody TwoStepRecover req) {
+        auth.recoverTwoStep(me, req);
         return ApiResponse.ok();
     }
 

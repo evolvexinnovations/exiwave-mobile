@@ -33,8 +33,95 @@ public class ChannelController {
 
     @GetMapping("/directory")
     public ApiResponse<PageResponse<ChannelService.ChannelView>> directory(@AuthenticationPrincipal AuthenticatedUser me, @RequestParam(defaultValue = "") String q,
+                                                                            @RequestParam(required = false) String categories,
                                                                             @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int size) {
-        return ApiResponse.ok(channels.directory(me, q, page, size));
+        return ApiResponse.ok(channels.directory(me, q, categories, page, size));
+    }
+
+    // ---- 23 Dec (Channels settings): privacy, invite code, photo, blocked channels
+
+    // ---- 23 Dec (V108): banner, media / links, channel Status
+
+    @PutMapping(value = "/{id}/banner", consumes = { MediaType.IMAGE_JPEG_VALUE, MediaType.IMAGE_PNG_VALUE, "image/webp" })
+    public ApiResponse<java.util.Map<String, Instant>> setBanner(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id, HttpServletRequest req) throws IOException {
+        if (req.getContentLengthLong() > ChannelService.MAX_BANNER) throw com.exiwave.common.error.ApiException.badRequest("Channel banners must be under 2 MB.");
+        try (var in = req.getInputStream()) {
+            byte[] data = in.readNBytes((int) ChannelService.MAX_BANNER + 1);
+            return ApiResponse.ok(java.util.Map.of("bannerUpdatedAt", channels.setBanner(me, id, req.getContentType(), data)));
+        }
+    }
+
+    @GetMapping("/{id}/banner")
+    public ResponseEntity<byte[]> banner(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) {
+        ChannelService.Avatar a = channels.banner(me, id);
+        return ResponseEntity.ok().contentType(MediaType.parseMediaType(a.contentType())).cacheControl(CacheControl.maxAge(Duration.ofDays(1)).cachePrivate()).body(a.data());
+    }
+
+    @GetMapping("/{id}/shared")
+    public ApiResponse<ChannelService.Shared> shared(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) { return ApiResponse.ok(channels.shared(me, id)); }
+
+    @org.springframework.beans.factory.annotation.Autowired private ChannelStatusService statuses;
+
+    @GetMapping("/status-feed")
+    public ApiResponse<List<ChannelStatusService.FeedChannel>> statusFeed(@AuthenticationPrincipal AuthenticatedUser me) { return ApiResponse.ok(statuses.feed(me)); }
+
+    @GetMapping("/{id}/status")
+    public ApiResponse<List<ChannelStatusService.ChannelStatusView>> statusList(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) { return ApiResponse.ok(statuses.list(me, id)); }
+
+    @PostMapping("/{id}/status")
+    public ApiResponse<ChannelStatusService.ChannelStatusView> postStatus(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id, @Valid @RequestBody ChannelStatusService.CreateChannelStatus req) {
+        return ApiResponse.ok(statuses.post(me, id, req));
+    }
+
+    @PostMapping("/{id}/status/{statusId}/view")
+    public ApiResponse<Void> viewStatus(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id, @PathVariable UUID statusId) { statuses.view(me, id, statusId); return ApiResponse.ok(); }
+
+    @GetMapping("/{id}/status/{statusId}/viewers")
+    public ApiResponse<ChannelStatusService.Viewers> statusViewers(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id, @PathVariable UUID statusId) {
+        return ApiResponse.ok(statuses.viewers(me, id, statusId));
+    }
+
+    @DeleteMapping("/{id}/status/{statusId}")
+    public ApiResponse<Void> deleteStatus(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id, @PathVariable UUID statusId) { statuses.delete(me, id, statusId); return ApiResponse.ok(); }
+
+    @GetMapping("/{id}/info")
+    public ApiResponse<ChannelService.ChannelInfo> info(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) { return ApiResponse.ok(channels.info(me, id)); }
+
+    @GetMapping("/blocked")
+    public ApiResponse<List<ChannelService.BlockedChannel>> blocked(@AuthenticationPrincipal AuthenticatedUser me) { return ApiResponse.ok(channels.blockedChannels(me)); }
+
+    @PostMapping("/{id}/block")
+    public ApiResponse<Void> block(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) { channels.block(me, id); return ApiResponse.ok(); }
+
+    @DeleteMapping("/{id}/block")
+    public ApiResponse<Void> unblock(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) { channels.unblock(me, id); return ApiResponse.ok(); }
+
+    @PatchMapping("/{id}/privacy")
+    public ApiResponse<ChannelService.ChannelView> privacy(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id, @Valid @RequestBody ChannelService.UpdatePrivacy req) {
+        return ApiResponse.ok(channels.updatePrivacy(me, id, req));
+    }
+
+    @PostMapping("/{id}/invite-code")
+    public ApiResponse<ChannelService.ChannelView> inviteCode(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) {
+        return ApiResponse.ok(channels.newInviteCode(me, id));
+    }
+
+    @PutMapping(value = "/{id}/avatar", consumes = { MediaType.IMAGE_JPEG_VALUE, MediaType.IMAGE_PNG_VALUE, "image/webp" })
+    public ApiResponse<java.util.Map<String, Instant>> setAvatar(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id, HttpServletRequest req) throws IOException {
+        if (req.getContentLengthLong() > ChannelService.MAX_AVATAR) throw com.exiwave.common.error.ApiException.badRequest("Channel photos must be under 1 MB.");
+        try (var in = req.getInputStream()) {
+            byte[] data = in.readNBytes((int) ChannelService.MAX_AVATAR + 1);
+            return ApiResponse.ok(java.util.Map.of("avatarUpdatedAt", channels.setAvatar(me, id, req.getContentType(), data)));
+        }
+    }
+
+    @DeleteMapping("/{id}/avatar")
+    public ApiResponse<Void> deleteAvatar(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) { channels.deleteAvatar(me, id); return ApiResponse.ok(); }
+
+    @GetMapping("/{id}/avatar")
+    public ResponseEntity<byte[]> avatar(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) {
+        ChannelService.Avatar a = channels.avatar(me, id);
+        return ResponseEntity.ok().contentType(MediaType.parseMediaType(a.contentType())).cacheControl(CacheControl.maxAge(Duration.ofDays(1)).cachePrivate()).body(a.data());
     }
 
     @GetMapping("/mine")
@@ -56,7 +143,8 @@ public class ChannelController {
     public ApiResponse<Void> delete(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) { channels.delete(me, id); return ApiResponse.ok(); }
 
     @PostMapping("/{id}/follow")
-    public ApiResponse<ChannelService.ChannelView> follow(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) { return ApiResponse.ok(channels.follow(me, id)); }
+    public ApiResponse<ChannelService.ChannelView> follow(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id,
+                                                          @RequestParam(required = false) String code) { return ApiResponse.ok(channels.follow(me, id, code)); }
 
     @DeleteMapping("/{id}/follow")
     public ApiResponse<Void> unfollow(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) { channels.unfollow(me, id); return ApiResponse.ok(); }

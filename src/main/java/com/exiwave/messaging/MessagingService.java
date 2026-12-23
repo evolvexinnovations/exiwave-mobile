@@ -69,7 +69,9 @@ public class MessagingService implements AccountDataEraser {
     /** The data-only wake-up push type (ExpoPushProvider.SILENT_SYNC_TYPE): sent as shown "0", no title/body/sound. */
     static final String SILENT_SYNC_PUSH = "message.sync";
     public static final Set<String> CONTROL_CONTENT_TYPES = Set.of("reaction", "edit", "delete", "timer", "vote", "resend", "pin",
-            "liveloc", "rsvp", "event-update", "keep", "chatprivacy");
+            "liveloc", "rsvp", "event-update", "keep", "chatprivacy",
+            // 21 Dec (tester row 18): a chat wallpaper set "for both of you" — applied silently, with a line in the chat.
+            "wallpaper");
 
     private final MessagingRepositories.Envelopes envelopes;
     private final MessagingRepositories.Deliveries deliveries;

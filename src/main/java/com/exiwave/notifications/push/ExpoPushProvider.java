@@ -65,7 +65,7 @@ public class ExpoPushProvider implements PushProvider {
             msg.put("priority", m.highPriority() ? "high" : "default");
             // Android: the channel decides the sound/vibration/lock-screen behaviour (set up by the app);
             // iOS: play the per-category sound bundled with the app (falls back to the system sound).
-            msg.put("channelId", channel(m.type(), m.data()));
+            msg.put("channelId", channelFor(m.type(), m.data()));
             String sound = sound(m.type(), m.data());
             if (sound != null) msg.put("sound", sound);
             Map<String, String> data = new LinkedHashMap<>(m.data());
@@ -163,10 +163,11 @@ public class ExpoPushProvider implements PushProvider {
             case "group.voicechat.started" -> "Voice chat started";
             case "group.added" -> data.getOrDefault("groupName", "").isBlank() ? "Added to a group" : "Added to " + data.get("groupName");
             case "circle.added" -> "Added to a circle";
+            case "circle.invite" -> "Circle invitation";
             case "status.new" -> "New status";
             case "status.like" -> "Status liked";
             case "status.live" -> "Status posted";
-            case "channel.post" -> data.getOrDefault("channelName", "").isBlank() ? "Channel update" : data.get("channelName");
+            case "channel.post", "channel.status" -> data.getOrDefault("channelName", "").isBlank() ? "Channel update" : data.get("channelName");
             case "circle.event" -> "Circle update";
             case "circle.verification" -> "Community verification";
             case "verification.queue" -> "Verification review";
@@ -201,6 +202,7 @@ public class ExpoPushProvider implements PushProvider {
             case "business.handoff" -> "A customer asked for a person. Tap to reply.";
             case "connect.notify" -> "You have a new update.";
             case "channel.post" -> "New update from a channel you follow.";
+            case "channel.status" -> "Posted a new status.";
             case "group.voicechat.started" -> "A voice chat started in your group. Tap to join.";
             case "status.like" -> "Someone liked your status.";
             case "status.live" -> "Your scheduled status is now live.";
@@ -267,6 +269,13 @@ public class ExpoPushProvider implements PushProvider {
         data.put("type", SILENT_SYNC_TYPE);
         wake.put("data", data);
         return wake;
+    }
+
+    /** 23 Dec: a Groups / Circles / Channels tone + vibration the person picked (the app made that channel). */
+    static String channelFor(String type, Map<String, String> data) {
+        String custom = data == null ? null : data.get("androidChannel");
+        if (custom != null && custom.matches("^exi-c-[a-z]{2,12}-[a-z]{2,12}-v1$") && !type.startsWith("call.")) return custom;
+        return channel(type, data);
     }
 
     static String channel(String type, Map<String, String> data) {

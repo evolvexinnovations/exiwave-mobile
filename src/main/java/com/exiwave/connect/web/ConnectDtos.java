@@ -42,6 +42,13 @@ public final class ConnectDtos {
                                    @Size(max = 48) String subIndustryCode, @Size(max = 500) String description, @Size(max = 300) String website,
                                    @AssertTrue(message = "Accept the ExiWave Connect business terms.") boolean acceptTerms) {}
     public record OrgStatusChange(@NotNull OrgStatus status, @Size(max = 300) String reason) {}
+
+    /** 23 Dec (owner): what deleting an organization would stop — shown before the owner confirms. */
+    public record OrgDeletionCheck(String orgName, List<ActiveSubscription> activeSubscriptions, int liveWorkflows, int businessAccounts, int members) {}
+    /** kind: VERIFICATION (the tick, per business account) or WORKFLOW (a workflow's paid month). */
+    public record ActiveSubscription(String kind, String name, java.time.Instant paidUntil) {}
+    /** Type the organization's name; with active subscriptions also acknowledge they stop without a refund. */
+    public record DeleteOrg(@NotBlank @Size(max = 120) String confirmName, boolean acknowledgeSubscriptions) {}
     public record OrgView(UUID id, String name, String slug, OrgCategory category, OrgStatus status, String description, Map<String, Object> settings,
                           long members, long workflows, long activeWorkflows, long connectors, long services, Instant createdAt, Instant updatedAt, long version,
                           OrgProfile profile, long businessAccounts, long catalogItems) {}
@@ -112,7 +119,13 @@ public final class ConnectDtos {
     // ---------------------------------------------------------------- executions
     public record ExecutionView(UUID id, UUID workflowId, String workflowName, int versionNo, String triggerType, ExecutionStatus status, boolean testRun,
                                 String errorCode, String errorMessage, Instant createdAt, Instant startedAt, Instant finishedAt, Long durationMs, int nodeCount,
-                                UUID retryOf, UserRef triggeredBy) {}
+                                UUID retryOf, UserRef triggeredBy, Instant waitingUntil) {
+        public ExecutionView(UUID id, UUID workflowId, String workflowName, int versionNo, String triggerType, ExecutionStatus status, boolean testRun,
+                             String errorCode, String errorMessage, Instant createdAt, Instant startedAt, Instant finishedAt, Long durationMs, int nodeCount,
+                             UUID retryOf, UserRef triggeredBy) {
+            this(id, workflowId, workflowName, versionNo, triggerType, status, testRun, errorCode, errorMessage, createdAt, startedAt, finishedAt, durationMs, nodeCount, retryOf, triggeredBy, null);
+        }
+    }
     public record NodeRunView(String nodeId, String nodeType, String label, NodeRunStatus status, int attempts, String port, Object output, String error,
                               Instant startedAt, Instant finishedAt, long durationMs) {}
     public record ExecutionDetail(ExecutionView execution, Object input, Object output, List<NodeRunView> nodes, WorkflowDefinition definition,
@@ -170,8 +183,20 @@ public final class ConnectDtos {
     public record AdminOverview(List<Kpi> kpis, List<Series> usage, List<HealthItem> health, List<AuditView> recentActivity, Pending pending,
                                 List<TopService> topServices, List<Slice> organizations, List<ConnectorView> integrations, List<String> alerts,
                                 Instant from, Instant to) {}
+    /**
+     * 23 Dec (owner, for safety): {@code phoneNumber} is the full number and is filled only for super administrators
+     * (null for platform admins, who keep {@code phoneHint}). Location = what the person typed in their profile, and the
+     * approximate place of their last sign-in (from its IP address) — ExiWave does not track location otherwise.
+     */
     public record AdminUserView(UUID userId, String displayName, String phoneHint, String state, PlatformRole platformRole,
-                                List<MembershipView> memberships, Instant createdAt) {}
+                                List<MembershipView> memberships, Instant createdAt, String phoneNumber, String username, String accountType,
+                                String profileLocation, String signInLocation, Instant lastSignInAt, Instant lastActiveAt, Instant removalAt) {
+        public AdminUserView(UUID userId, String displayName, String phoneHint, String state, PlatformRole platformRole, List<MembershipView> memberships, Instant createdAt) {
+            this(userId, displayName, phoneHint, state, platformRole, memberships, createdAt, null, null, null, null, null, null, null, null);
+        }
+    }
+    public record RemoveUser(@NotBlank @Size(max = 300) String reason) {}
+    public record DeleteUser(@NotBlank @Size(max = 300) String reason, @NotBlank String confirm) {}
     public record GrantPlatformRole(PlatformRole role) {}
     public record SuspendUser(boolean suspended, @Size(max = 300) String reason) {}
 }

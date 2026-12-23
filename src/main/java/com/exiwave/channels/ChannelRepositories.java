@@ -16,6 +16,26 @@ public final class ChannelRepositories {
     public interface Channels extends JpaRepository<Channel, UUID> {
         @Query("select c from Channel c where c.deletedAt is null and (:q = '' or lower(c.name) like lower(concat('%', :q, '%')) or lower(c.description) like lower(concat('%', :q, '%'))) order by c.verified desc, c.createdAt desc")
         Page<Channel> directory(String q, Pageable pageable);
+        /** 23 Dec: Find Channels — who-can-find, the viewer's blocks and categories (allCats = no category filter). */
+        @Query(value = "select c.* from channel c where c.deleted_at is null and c.taken_down_at is null "
+                + "and (:q = '' or lower(c.name) like lower(concat('%', :q, '%')) or lower(c.description) like lower(concat('%', :q, '%'))) "
+                + "and not exists (select 1 from channel_block b where b.user_id = :viewer and b.channel_id = c.id) "
+                + "and (:allCats or c.category in (:cats)) "
+                + "and (c.discoverable = 'EVERYONE' "
+                + "  or exists (select 1 from channel_admin a where a.channel_id = c.id and a.user_id = :viewer) "
+                + "  or exists (select 1 from channel_follow f where f.channel_id = c.id and f.user_id = :viewer) "
+                + "  or (c.discoverable = 'CONTACTS' and exists (select 1 from contact k where k.owner_id = c.owner_id and k.contact_user_id = :viewer))) "
+                + "order by c.verified desc, c.created_at desc",
+                countQuery = "select count(*) from channel c where c.deleted_at is null and c.taken_down_at is null "
+                + "and (:q = '' or lower(c.name) like lower(concat('%', :q, '%')) or lower(c.description) like lower(concat('%', :q, '%'))) "
+                + "and not exists (select 1 from channel_block b where b.user_id = :viewer and b.channel_id = c.id) "
+                + "and (:allCats or c.category in (:cats)) "
+                + "and (c.discoverable = 'EVERYONE' "
+                + "  or exists (select 1 from channel_admin a where a.channel_id = c.id and a.user_id = :viewer) "
+                + "  or exists (select 1 from channel_follow f where f.channel_id = c.id and f.user_id = :viewer) "
+                + "  or (c.discoverable = 'CONTACTS' and exists (select 1 from contact k where k.owner_id = c.owner_id and k.contact_user_id = :viewer)))",
+                nativeQuery = true)
+        Page<Channel> discover(String q, UUID viewer, java.util.List<String> cats, boolean allCats, Pageable pageable);
         @Query("select count(c) from Channel c where c.ownerId = :ownerId and c.deletedAt is null")
         long countOwned(UUID ownerId);
     }

@@ -56,6 +56,8 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.POST, "/api/v1/auth/register", "/api/v1/auth/password/login",
                         "/api/v1/auth/otp/request", "/api/v1/auth/otp/verify", "/api/v1/auth/firebase/verify",
                         "/api/v1/auth/refresh", "/api/v1/auth/logout", "/api/v1/auth/two-step/verify", "/api/v1/auth/two-step/forgot",
+                        // 22 Dec: Forgot PIN on a new phone, by recovery email (signed out; bound to the two-step challenge).
+                        "/api/v1/auth/two-step/forgot/email", "/api/v1/auth/two-step/forgot/email/verify",
                         "/api/v1/auth/passkeys/login/options", "/api/v1/auth/passkeys/login").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/v1/link/start", "/api/v1/link/claim").permitAll()
                 .requestMatchers("/api/v1/public/**").permitAll()

@@ -26,6 +26,10 @@ public class CircleMember {
     private String state = "ACTIVE";       // INVITED | ACTIVE | REMOVED
     @Column(name = "joined_at", nullable = false)
     private Instant joinedAt;
+    /* 23 Dec (V107): who invited / added this person, when, and when they answered (My Invitations). */
+    @Column(name = "invited_by") private UUID invitedBy;
+    @Column(name = "invited_at") private Instant invitedAt;
+    @Column(name = "decided_at") private Instant decidedAt;
 
     protected CircleMember() {}
 
@@ -60,5 +64,10 @@ public class CircleMember {
     /** Rank for "who may act on whom": higher manages lower. */
     public int rank() { return switch (role) { case OWNER -> 3; case ADMIN -> 2; case MODERATOR -> 1; case MEMBER -> 0; }; }
     public void setRole(Role role) { this.role = role; }
+    public UUID getInvitedBy() { return invitedBy; }
+    public Instant getInvitedAt() { return invitedAt; }
+    public Instant getDecidedAt() { return decidedAt; }
+    public void markInvited(UUID by, Instant now) { this.invitedBy = by; this.invitedAt = now; this.decidedAt = null; }
+    public void markDecided(Instant now) { this.decidedAt = now; }
     public void setState(String state, Instant now) { this.state = state; if ("ACTIVE".equals(state)) this.joinedAt = now; }
 }

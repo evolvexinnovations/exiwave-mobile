@@ -79,6 +79,15 @@ public final class AuthDtos {
 
     public record TwoStepCheck(@NotBlank @Pattern(regexp = "\\d{6}") String pin) {}
 
+    /** 21 Dec (tester row 21): turning two-step verification off needs the current PIN. */
+    public record TwoStepOff(@NotBlank @Pattern(regexp = "\\d{6}") String pin) {}
+
+    /** 21 Dec (tester row 22): "Forgot PIN?" while signed in — a code goes to the account's own number. */
+    public record TwoStepRecoverSent(String maskedNumber, int codeLength, long expiresInSeconds, long resendAfterSeconds, boolean delivered) {}
+
+    /** The texted code; with {@code newPin} the PIN is reset to it, without it two-step verification is turned off. */
+    public record TwoStepRecover(@NotBlank @Pattern(regexp = "\\d{4,8}") String code, @Pattern(regexp = "\\d{6}") String newPin) {}
+
     public record SessionView(UUID id, UUID deviceId, String deviceName, Platform platform, Instant createdAt,
                               Instant lastUsedAt, Instant expiresAt, boolean current) {}
 

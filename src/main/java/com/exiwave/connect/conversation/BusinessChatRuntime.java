@@ -107,12 +107,27 @@ public class BusinessChatRuntime {
     private final ConnectProperties props;
     private final Clock clock;
     private final MeterRegistry metrics;
-    private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r, "exi-chat"); t.setDaemon(true); return t; });
+    /**
+     * 23 Dec (workflow audit F1): a pool of chat workers. It used to be ONE thread for every business on ExiWave, so a
+     * business whose API was slow made every other business's customers wait. One business is still handled by one
+     * worker at a time (customers' messages stay in order); different businesses run side by side.
+     */
+    @org.springframework.beans.factory.annotation.Value("${exiwave.connect.chat.workers:8}") private int chatWorkers = 8;
+    private volatile ExecutorService worker;
+    /** Businesses with messages waiting for a worker, and businesses a worker is draining right now. */
     private final Set<UUID> scheduled = ConcurrentHashMap.newKeySet();
+    private final Set<UUID> running = ConcurrentHashMap.newKeySet();
+    /** An outside call this thread's current turn paused for (set by apply, taken by drain). */
+    private static final ThreadLocal<PendingCall> PENDING = new ThreadLocal<>();
+    /** A call started longer ago than this is treated as interrupted (the server stopped mid-call). */
+    static final Duration CALL_STALE = Duration.ofMinutes(2);
     /** agent device id → business account id; refreshed by the poll loop. */
     private volatile Map<UUID, UUID> agentDevices = Map.of();
-    /** Parsed definitions of immutable published versions. */
-    private final Map<UUID, WorkflowDefinition> definitions = new ConcurrentHashMap<>();
+    /** Parsed definitions of immutable published versions; the 500 most recently used are kept (23 Dec, audit F10). */
+    private final Map<UUID, WorkflowDefinition> definitions = java.util.Collections.synchronizedMap(new LinkedHashMap<>(64, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<UUID, WorkflowDefinition> e) { return size() > DEFINITION_CACHE; }
+    });
+    static final int DEFINITION_CACHE = 500;
 
     private final com.exiwave.connect.trust.TrustGate trust;
 
@@ -158,8 +173,15 @@ public class BusinessChatRuntime {
         this.metrics = metrics;
     }
 
+    @jakarta.annotation.PostConstruct
+    void startWorkers() {
+        int n = Math.max(1, Math.min(chatWorkers, 64));
+        java.util.concurrent.atomic.AtomicInteger seq = new java.util.concurrent.atomic.AtomicInteger();
+        worker = Executors.newFixedThreadPool(n, r -> { Thread t = new Thread(r, "exi-chat-" + seq.incrementAndGet()); t.setDaemon(true); return t; });
+    }
+
     @PreDestroy
-    void stop() { worker.shutdown(); }
+    void stop() { if (worker != null) worker.shutdown(); }
 
     // ------------------------------------------------------------------ scheduling
 
@@ -189,14 +211,20 @@ public class BusinessChatRuntime {
     }
 
     private void schedule(UUID businessId) {
-        if (!scheduled.add(businessId)) return;
+        scheduled.add(businessId);
+        if (worker == null || !running.add(businessId)) return;   // a worker has this business; it picks the new messages up
         try {
             worker.execute(() -> {
-                scheduled.remove(businessId);
-                drain(businessId);
+                try {
+                    scheduled.remove(businessId);
+                    drain(businessId);
+                } finally {
+                    running.remove(businessId);
+                    if (scheduled.contains(businessId)) schedule(businessId);   // arrived while draining: go again, at the back of the queue
+                }
             });
         } catch (RejectedExecutionException e) {
-            scheduled.remove(businessId);
+            running.remove(businessId);
         }
     }
 
@@ -208,7 +236,14 @@ public class BusinessChatRuntime {
             Step s;
             try {
                 s = tx.execute(st -> processOne(businessId, current));
+                PendingCall pc = takePending();
+                // the turn paused before an outside call: make it now, with nothing held, then continue the turn
+                while (pc != null) pc = callAndContinue(pc);
+            } catch (ChatBusy busy) {
+                takePending();
+                return done;   // another server is mid-call in this customer's chat: try again on the next poll
             } catch (RuntimeException e) {
+                takePending();
                 UUID env = current.get();
                 log.error("business chat message {} for business {} failed", env, businessId, e);
                 metrics.counter("exiwave.connect.chat.failed").increment();
@@ -229,6 +264,126 @@ public class BusinessChatRuntime {
     }
 
     private enum Step { DONE, EMPTY, BUSY, GONE }
+
+    /** This customer's chat is waiting on an outside call made by another server; leave the message queued. */
+    static final class ChatBusy extends RuntimeException {
+        ChatBusy() { super("chat busy", null, false, false); }
+    }
+
+    /** What a paused turn needs to make its outside call and then continue (see {@link #callAndContinue}). */
+    private record PendingCall(UUID businessId, UUID conversationId, UUID versionId, String nodeId, Instant callingAt, WorkflowExecution execution,
+                               String workflowName, Map<String, Object> ctx, Map<String, Object> vars, Instant queuedAt) {}
+
+    private static PendingCall takePending() { PendingCall p = PENDING.get(); PENDING.remove(); return p; }
+
+    /**
+     * 23 Dec (workflow audit F2): runs the outside call with no transaction or lock held, then continues the turn in a
+     * short transaction. Returns the next call if the turn paused again.
+     */
+    private PendingCall callAndContinue(PendingCall pc) {
+        Pinned p = pinned(pc.versionId());
+        Node node = p == null ? null : p.def().node(pc.nodeId());
+        NodeType type = node == null ? null : NodeType.parse(node.type()).orElse(null);
+        NodeResult result = null;
+        NodeFailure failure = null;
+        Map<String, Integer> attempts = new HashMap<>();
+        long t0 = System.nanoTime();
+        if (type == null) failure = new NodeFailure("WAITING_STEP_GONE", "The step no longer exists.", false);
+        else {
+            try { result = runWithRetry(node, type, pc.execution(), pc.workflowName(), pc.ctx(), pc.vars(), attempts); }
+            catch (NodeFailure f) { failure = f; }
+            catch (RuntimeException e) { failure = new NodeFailure("STEP_ERROR", "The step failed unexpectedly.", false); log.warn("chat call {} failed: {}", pc.nodeId(), e.toString()); }
+        }
+        long ms = (System.nanoTime() - t0) / 1_000_000L;
+        if (type != null) metrics.timer("exiwave.connect.chat.outside_call", "type", type.name(), "outcome", failure == null ? "ok" : "failed").record(Duration.ofMillis(ms));
+        final NodeResult r = result;
+        final NodeFailure f = failure;
+        try {
+            tx.executeWithoutResult(st -> continueCall(pc, r, f, ms, attempts));
+        } catch (RuntimeException e) {
+            takePending();
+            log.error("business chat {} could not continue after its call", pc.conversationId(), e);
+            abandonCall(pc, "CALL_CONTINUE_FAILED");
+            return null;
+        }
+        return takePending();
+    }
+
+    private void continueCall(PendingCall pc, NodeResult r, NodeFailure f, long ms, Map<String, Integer> attempts) {
+        lockWait(pc.businessId());
+        Conversation conv = conversations.findById(pc.conversationId()).orElse(null);
+        if (conv == null || conv.getCallingAt() == null || !conv.getCallingAt().equals(pc.callingAt())) {   // closed meanwhile (stale sweep)
+            log.info("chat {} changed while its call ran; the call's result is not used", pc.conversationId());
+            return;
+        }
+        BusinessAccount b = businesses.findById(pc.businessId()).orElse(null);
+        Pinned p = pinned(pc.versionId());
+        ConversationEngine.State st = state(conv);
+        WorkflowExecution ex = conv.getExecutionId() == null ? null : executions.findById(conv.getExecutionId()).orElse(null);
+        Instant now = clock.instant();
+        if (b == null || p == null || st == null || ex == null) {
+            finish(conv, ex, ConversationStatus.FAILED, "STATE_LOST", ExecutionStatus.FAILED, "CHAT_STATE_LOST", "The chat could not be continued after its call.", now);
+            return;
+        }
+        BusinessMessenger.Agent agent = messenger.agent(b);
+        LiveEffects fx = new LiveEffects(ex, pc.workflowName(), b, conv.getCustomerUserId());
+        fx.attempts.putAll(attempts);
+        fx.queuedAt = pc.queuedAt();
+        ConversationEngine eng = new ConversationEngine(p.def(), fx, customerOf(conv.getCustomerUserId()), businessOf(b)).turnBudget(props.engine().chatTurnBudget());
+        ConversationEngine.Turn turn = eng.afterCall(st, r, f, ms);
+        fx.failure = eng.failure();
+        conv.setCallingAt(null);
+        apply(conv, ex, p.def(), turn, fx, now);
+        messenger.send(agent, conv.getCustomerUserId(), turn.replies());
+        recordReply(pc.businessId(), pc.queuedAt(), turn.replies());
+    }
+
+    /** The call couldn't be finished (the server stopped, or continuing failed): close the chat politely; never repeat the call. */
+    private void abandonCall(PendingCall pc, String code) {
+        try {
+            tx.executeWithoutResult(st -> {
+                lockWait(pc.businessId());
+                conversations.findById(pc.conversationId()).filter(c -> c.getCallingAt() != null).ifPresent(c -> interrupted(c, code));
+            });
+        } catch (RuntimeException e) {
+            log.error("could not close interrupted chat {}", pc.conversationId(), e);
+        }
+    }
+
+    /** Closes a chat whose outside call was interrupted, tells the customer, and records whether the call may have happened. */
+    private void interrupted(Conversation c, String code) {
+        Instant now = clock.instant();
+        WorkflowExecution ex = c.getExecutionId() == null ? null : executions.findById(c.getExecutionId()).orElse(null);
+        finish(c, ex, ConversationStatus.FAILED, "ERROR", ExecutionStatus.FAILED, code,
+                "The chat stopped while a step was calling an outside system; it was not repeated, so check whether it happened. The customer was asked to send their message again.", now);
+        metrics.counter("exiwave.connect.chat.call_interrupted").increment();
+        businesses.findById(c.getBusinessAccountId()).ifPresent(b -> {
+            try { messenger.send(messenger.agent(b), c.getCustomerUserId(), List.of(ConversationEngine.textBody("Sorry — something went wrong while I was checking that. Please send your message again."))); }
+            catch (RuntimeException e) { log.info("interrupted-chat apology not sent: {}", e.getClass().getSimpleName()); }
+        });
+    }
+
+    /** Waits briefly for the business lock (another worker may hold it for a moment). */
+    private void lockWait(UUID businessId) {
+        for (int i = 0; i < 100; i++) {
+            if (lock(businessId)) return;
+            try { Thread.sleep(50); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+        }
+        throw new IllegalStateException("business " + businessId + " stayed locked");
+    }
+
+    /** 23 Dec (workflow audit F3): how long the customer waited for this reply, from their message reaching ExiWave. */
+    private void recordReply(UUID businessId, Instant queuedAt, List<Map<String, Object>> replies) {
+        if (queuedAt == null || replies == null || replies.isEmpty()) return;
+        Duration d = Duration.between(queuedAt, clock.instant());
+        if (d.isNegative()) return;
+        metrics.timer("exiwave.connect.chat.reply").record(d);
+        if (d.compareTo(Duration.ofSeconds(3)) > 0) {
+            metrics.counter("exiwave.connect.chat.reply_slow").increment();
+            // counted by the CloudWatch log filter in infra/terraform/chat-alarms.tf (app metrics are not exported to CloudWatch)
+            log.warn("CHAT_REPLY_SLOW business={} ms={}", businessId, d.toMillis());
+        }
+    }
 
     private boolean lock(UUID businessId) {
         Boolean ok = jdbc.queryForObject("select pg_try_advisory_xact_lock(hashtextextended(:k, 0))", Map.of("k", "connect-chat:" + businessId), Boolean.class);
@@ -252,7 +407,8 @@ public class BusinessChatRuntime {
             em.refresh(b);
             agent = new BusinessMessenger.Agent(b, agent.principal(), agent.receive(), agent.send());
         }
-        handle(agent, env);
+        QUEUED_AT.set(env.sentAt());
+        try { handle(agent, env); } finally { QUEUED_AT.remove(); }
         messaging.ack(agent.principal(), new AckRequest(List.of(new Ack(env.envelopeId(), DeliveryState.READ))));
         return Step.DONE;
     }
@@ -340,7 +496,10 @@ public class BusinessChatRuntime {
         if (in != null && in.text() != null && updates == null && !apiButton)
             businessMessaging.event(b.getOrgId(), "message.received", b, customer, Map.of("text", in.text()));
         messenger.send(agent, customer, out);
+        recordReply(b.getId(), QUEUED_AT.get(), out);
     }
+
+    private static final ThreadLocal<Instant> QUEUED_AT = new ThreadLocal<>();
 
     /** bselect = a tap on a menu, button or product the business sent; anything else with text is typed text. */
     static ConversationEngine.Inbound inbound(Map<String, Object> body) {
@@ -367,6 +526,14 @@ public class BusinessChatRuntime {
         BusinessAccount b = agent.account();
         Conversation conv = conversations.findOpen(b.getId(), customer).orElse(null);
         WorkflowExecution ex = conv == null || conv.getExecutionId() == null ? null : executions.findById(conv.getExecutionId()).orElse(null);
+        if (conv != null && conv.getCallingAt() != null) {
+            // 23 Dec: this chat is waiting on an outside call. Another server is still making it → leave the message
+            // queued; it was interrupted long ago (the server stopped) → close it politely and take this message fresh.
+            if (conv.getCallingAt().isAfter(now.minus(CALL_STALE))) throw new ChatBusy();
+            interrupted(conv, "INTERRUPTED_UNCERTAIN");
+            conv = null;
+            ex = null;
+        }
         if (conv != null && conv.getExpiresAt().isBefore(now)) {
             expire(conv, ex, now);
             conv = null;
@@ -544,6 +711,21 @@ public class BusinessChatRuntime {
                 done(ex, ExecutionStatus.SUCCEEDED, fx.handoffTask == null ? null : Map.of("handoffTaskId", fx.handoffTask.toString()), null, null, now);
                 metrics.counter("exiwave.connect.chat.handoff").increment();
             }
+            case CALLING -> {
+                // paused before an outside call: saved now (short transaction), the call runs after commit (drain)
+                Instant callingAt = now.truncatedTo(java.time.temporal.ChronoUnit.MICROS);   // as the database stores it (compared in continueCall)
+                conv.setStatus(ConversationStatus.ACTIVE).setWaitingNode(st.waitingNode()).setStateEnc(cipher.encrypt(Json.write(st))).setCallingAt(callingAt).setExpiresAt(now.plus(IDLE_EXPIRY));
+                ex.setStatus(ExecutionStatus.RUNNING);
+                save(conv);
+                executions.save(ex);
+                ConversationEngine eng = new ConversationEngine(def, fx, Map.of(), Map.of());
+                Map<String, Object> ctx = eng.contextOf(st);
+                // the engine's placeholders context, with the real customer and business
+                ctx.put("customer", customerOf(conv.getCustomerUserId()));
+                businesses.findById(conv.getBusinessAccountId()).ifPresent(biz -> ctx.put("business", businessOf(biz)));
+                PENDING.set(new PendingCall(conv.getBusinessAccountId(), conv.getId(), conv.getVersionId(), st.waitingNode(), callingAt, ex, fx.workflowName,
+                        ctx, st.vars() == null ? Map.of() : st.vars(), fx.queuedAt != null ? fx.queuedAt : QUEUED_AT.get()));
+            }
             case ENDED, RESTART -> finish(conv, ex, ConversationStatus.ENDED, "COMPLETED", ExecutionStatus.SUCCEEDED, null, null, now);
             case FAILED -> {
                 ConversationEngine.Failure f = fx.failure;
@@ -610,6 +792,13 @@ public class BusinessChatRuntime {
                     try { messenger.send(messenger.agent(b), c.getCustomerUserId(), List.of(bye)); } catch (RuntimeException e) { log.info("closing message not sent: {}", e.getClass().getSimpleName()); }
                 }));
             }
+            // 23 Dec: a chat whose outside call never finished (the server stopped mid-call): close it with an apology
+            for (UUID id : jdbc.queryForList("select id from connect_conversation where calling_at < :t limit 100", Map.of("t", Timestamp.from(now.minus(CALL_STALE))), UUID.class)) {
+                tx.executeWithoutResult(s -> conversations.findById(id).ifPresent(c -> {
+                    if (!lock(c.getBusinessAccountId()) || c.getCallingAt() == null || !c.getCallingAt().isBefore(now.minus(CALL_STALE))) return;
+                    interrupted(c, "INTERRUPTED_UNCERTAIN");
+                }));
+            }
             Integer purged = tx.execute(s -> messages.purgeClosedBefore(now.minus(HANDOFF_RETENTION)));
             tx.execute(s -> chatPhotos.purgeClosedBefore(now.minus(HANDOFF_RETENTION)));
             if (purged != null && purged > 0) metrics.counter("exiwave.connect.chat.messages_purged").increment(purged);
@@ -649,8 +838,8 @@ public class BusinessChatRuntime {
     private Pinned pinned(UUID versionId) {
         WorkflowVersion v = versions.findById(versionId).orElse(null);
         if (v == null) return null;
-        if (definitions.size() > 500) definitions.clear();
-        WorkflowDefinition def = definitions.computeIfAbsent(versionId, id -> WorkflowService.definition(v.getDefinition()));
+        WorkflowDefinition def = definitions.get(versionId);
+        if (def == null) { def = WorkflowService.definition(v.getDefinition()); definitions.put(versionId, def); }
         return def.trigger() == null ? null : new Pinned(v.getId(), v.getVersionNo(), def);
     }
 
@@ -702,6 +891,7 @@ public class BusinessChatRuntime {
         UUID handoffTask;
         ConversationEngine.Failure failure;
         final Map<String, Integer> attempts = new HashMap<>();
+        Instant queuedAt;
 
         LiveEffects(WorkflowExecution ex, String workflowName, BusinessAccount business, UUID customer) {
             this.ex = ex; this.workflowName = workflowName; this.business = business; this.customer = customer;
@@ -712,21 +902,10 @@ public class BusinessChatRuntime {
          * customer is waiting: at most 3 attempts and 2 s of backoff in a chat, and never past the turn budget.
          */
         @Override public NodeResult run(Node node, NodeType type, Map<String, Object> ctx, Map<String, Object> vars) {
-            int max = node.retry() == null ? 1 : Math.max(1, Math.min(node.retry().maxAttempts(), 3));
-            long backoff = node.retry() == null ? 0 : Math.max(0, Math.min(node.retry().backoffMs(), 2000));
-            NodeFailure last = null;
-            for (int attempt = 1; attempt <= max; attempt++) {
-                attempts.put(node.id(), attempt);
-                try {
-                    return handlers.execute(node, type, ExecutionContext.conversation(ex, workflowName, ctx, vars, clock.instant().plus(props.engine().maxExecutionTime())));
-                } catch (NodeFailure f) {
-                    last = f;
-                    if (!f.retryable() || attempt == max) throw f;
-                    try { Thread.sleep(Math.min(backoff * (1L << (attempt - 1)), 2000)); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw f; }
-                }
-            }
-            throw last;
+            return runWithRetry(node, type, ex, workflowName, ctx, vars, attempts);
         }
+        /** 23 Dec (workflow audit F2): outside calls run after the turn's transaction (see callAndContinue). */
+        @Override public boolean defer(Node node, NodeType type) { return type.remote(); }
         @Override public List<Map<String, Object>> catalog(String category, String type, int limit) { return catalog.published(business.getOrgId(), category, type, limit); }
         @Override public Map<String, Object> catalogItem(String id) { return catalog.publishedItem(business.getOrgId(), id); }
         @Override public Map<String, Object> handoff(Node node, String title, String priority, Map<String, Object> ctx) {
@@ -747,6 +926,27 @@ public class BusinessChatRuntime {
             List<String> domains = orgs.findById(business.getOrgId()).map(Organization::getAllowedLinkDomains).orElse(List.of());
             return com.exiwave.connect.support.LinkPolicy.allowedOrNull(url, domains);
         }
+    }
+
+    /**
+     * Runs an action step. A step's own retry policy applies to transient failures (network, 5xx, timeouts), but the
+     * customer is waiting: at most 3 attempts and 2 s of backoff in a chat.
+     */
+    private NodeResult runWithRetry(Node node, NodeType type, WorkflowExecution ex, String workflowName, Map<String, Object> ctx, Map<String, Object> vars, Map<String, Integer> attempts) {
+        int max = node.retry() == null ? 1 : Math.max(1, Math.min(node.retry().maxAttempts(), 3));
+        long backoff = node.retry() == null ? 0 : Math.max(0, Math.min(node.retry().backoffMs(), 2000));
+        NodeFailure last = null;
+        for (int attempt = 1; attempt <= max; attempt++) {
+            attempts.put(node.id(), attempt);
+            try {
+                return handlers.execute(node, type, ExecutionContext.conversation(ex, workflowName, ctx, vars, clock.instant().plus(props.engine().maxExecutionTime())));
+            } catch (NodeFailure f) {
+                last = f;
+                if (!f.retryable() || attempt == max) throw f;
+                try { Thread.sleep(Math.min(backoff * (1L << (attempt - 1)), 2000)); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw f; }
+            }
+        }
+        throw last;
     }
 
     /** What a step produced, for the run history: key names and sizes only (chat answers stay out of the history). */

@@ -54,6 +54,7 @@ public class WorkflowPlanService {
     private final MeterRegistry metrics;
     private final TrustProperties props;
     private final Clock clock;
+    @org.springframework.beans.factory.annotation.Autowired private ConnectSettings settings;
 
     public WorkflowPlanService(ConnectRepositories.Workflows workflows, ConnectRepositories.Versions versions, ConnectRepositories.BusinessAccounts accounts,
                                TrustRepositories.Payments payments, PricingService pricing, TrustGate gate, RazorpayGateway razorpay,
@@ -117,7 +118,8 @@ public class WorkflowPlanService {
                 gate.live(exp, now), gate.inGrace(exp, now), exp == null ? null : exp.plus(gate.grace()), q.next(),
                 "NONE".equals(q.next()) ? q.band().amountPaise() : q.amount(), cannot == null, cannot, gate.enforced(), razorpay.configured(),
                 razorpay.configured() ? razorpay.keyId() : null,
-                manage ? payments.findByWorkflowIdOrderByCreatedAtDesc(w.getId()).stream().limit(12).map(PlanService::view).toList() : List.of());
+                manage ? payments.findByWorkflowIdOrderByCreatedAtDesc(w.getId()).stream().limit(12).map(PlanService::view).toList() : List.of(),
+                manage && cannot == null && exp == null ? trialDaysFor(ctx.orgId()) : 0);
     }
 
     /** Starts a Razorpay order for this workflow: an upgrade when one is due, otherwise the next month. */
@@ -162,6 +164,37 @@ public class WorkflowPlanService {
             throw ApiException.badRequest("We couldn't confirm this payment. If money was taken, it will be confirmed automatically within a few minutes.");
         }
         applyPaid(p, req.paymentId(), me.userId(), "checkout");
+        return view(ctx, workflows.findById(w.getId()).orElseThrow());
+    }
+
+    /** 23 Dec (workflow audit F8): days of free trial this organization's workflow can start (0 = none: off, or already used). */
+    int trialDaysFor(UUID orgId) {
+        int days = settings.workflowTrialDays();
+        return days > 0 && gate.enforced() && !payments.existsByOrgIdAndProvider(orgId, "TRIAL") ? days : 0;
+    }
+
+    /** Starts the organization's one free trial on a workflow that has never been paid for. Audited. */
+    @Transactional
+    public WorkflowPlanView startTrial(AuthenticatedUser me, UUID orgId, UUID workflowId) {
+        OrgContext ctx = access.require(me, orgId, Permission.ORG_MANAGE);
+        Workflow w = load(ctx, workflowId);
+        Instant now = clock.instant();
+        String cannot = cannotPay(ctx, w, now);
+        if (cannot != null) throw ApiException.invalidState(cannot);
+        if (w.getPlanExpiresAt() != null) throw ApiException.invalidState("This workflow has already been paid for, so it can't start a trial.");
+        int days = trialDaysFor(ctx.orgId());
+        if (days <= 0) throw ApiException.invalidState("There's no free trial available for this organization.");
+        Band band = requiredSize(w).band();
+        Instant end = now.plus(Duration.ofDays(days));
+        TrustRecords.Payment p = payments.save(new TrustRecords.Payment(ctx.orgId(), w.getBusinessAccountId(), "MONTHLY", 0, props.currency(), "TRIAL",
+                null, me.userId(), "Free trial, " + days + " days", now).forWorkflow("WORKFLOW", w.getId(), band.code()));
+        p.paid(null, now, end, now);
+        payments.saveAndFlush(p);
+        w.setPlan(band.code(), end);
+        w.setUpdatedAt(now);
+        workflows.save(w);
+        audit.recordOrg(ctx.orgId(), me.userId(), me.deviceId(), "WORKFLOW_TRIAL_STARTED", "workflow", w.getId().toString(), "SUCCESS", days + " days, " + band.code());
+        metrics.counter("exiwave.connect.trust.trials").increment();
         return view(ctx, workflows.findById(w.getId()).orElseThrow());
     }
 

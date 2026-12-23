@@ -113,6 +113,12 @@ public final class ConnectRepositories {
         /** RUNNING → a waiting status, releasing the worker's claim (a cancel requested meanwhile still wins on resume). */
         @Modifying @Query("update WorkflowExecution e set e.status = :status, e.claimedBy = null where e.id = :id and e.status = com.exiwave.connect.domain.ConnectEnums.ExecutionStatus.RUNNING")
         int park(UUID id, ExecutionStatus status);
+        /** 23 Dec (Wait step): RUNNING → QUEUED until {@code at}, releasing the worker's claim; the claim query picks it up then. */
+        @Modifying @Query("update WorkflowExecution e set e.status = com.exiwave.connect.domain.ConnectEnums.ExecutionStatus.QUEUED, e.resumeAt = :at, e.claimedBy = null where e.id = :id and e.status = com.exiwave.connect.domain.ConnectEnums.ExecutionStatus.RUNNING")
+        int sleepUntil(UUID id, java.time.Instant at);
+        /** Executions running or due now (runs sleeping in a Wait step don't count against the queue limit). */
+        @Query(value = "select count(*) from workflow_execution where org_id = :orgId and (status = 'RUNNING' or (status = 'QUEUED' and (resume_at is null or resume_at <= :now)))", nativeQuery = true)
+        long countActiveNow(UUID orgId, java.time.Instant now);
         /** Saves a checkpoint without touching status or the cancel flag (they may change concurrently). */
         @Modifying @Query("update WorkflowExecution e set e.checkpoint = :cp, e.nodeCount = :nodes where e.id = :id")
         int saveCheckpoint(UUID id, String cp, int nodes);

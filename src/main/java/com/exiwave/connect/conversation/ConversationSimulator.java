@@ -31,7 +31,10 @@ import java.util.*;
 public class ConversationSimulator {
     /** {@code label} is display-only (what the tapped option said); the engine acts on {@code choice}. */
     public record SimMessage(@Size(max = 1000) String text, @Size(max = 64) String choice, @Size(max = 64) String token, @Size(max = 120) String label) {}
-    public record SimulateRequest(@NotNull @Size(min = 1, max = 40) List<@Valid SimMessage> messages) {}
+    /** {@code liveLookups} (23 Dec): run read-only lookups (GET Call API, order lookup) against the real systems. */
+    public record SimulateRequest(@NotNull @Size(min = 1, max = 40) List<@Valid SimMessage> messages, boolean liveLookups) {
+        public SimulateRequest(List<SimMessage> messages) { this(messages, false); }
+    }
     public record Line(String from, Map<String, Object> body, String note) {}
     public record SimulateResult(List<Line> transcript, List<ConversationEngine.Trace> trace, String status, String waitingNode,
                                  Map<String, Object> vars, WorkflowValidator.Result validation) {}
@@ -42,6 +45,9 @@ public class ConversationSimulator {
     private final WorkflowService workflows;
     private final CatalogService catalog;
     private final ConnectRepositories.BusinessAccounts businesses;
+    @org.springframework.beans.factory.annotation.Autowired private NodeHandlers handlers;
+    @org.springframework.beans.factory.annotation.Autowired private com.exiwave.common.ratelimit.RateLimiter rateLimiter;
+    @org.springframework.beans.factory.annotation.Autowired private com.exiwave.common.audit.AuditService audit;
 
     public ConversationSimulator(ConnectAccess access, WorkflowService workflows, CatalogService catalog, ConnectRepositories.BusinessAccounts businesses) {
         this.access = access;
@@ -50,7 +56,7 @@ public class ConversationSimulator {
         this.businesses = businesses;
     }
 
-    @Transactional(readOnly = true)
+    @Transactional   // 23 Dec: a live lookup records its call (connector_call) and an audit entry
     public SimulateResult simulate(AuthenticatedUser me, UUID orgId, UUID workflowId, SimulateRequest req) {
         OrgContext ctx = access.require(me, orgId, Permission.WORKFLOW_VIEW);
         Workflow w = workflows.load(ctx, workflowId);
@@ -68,7 +74,14 @@ public class ConversationSimulator {
         if (b != null) business.put("handle", b.getHandle());
         Map<String, Object> customer = Map.of("userId", "simulated-customer", "name", "Test customer");
 
-        ConversationEngine engine = new ConversationEngine(def, effects(ctx.orgId(), ctx.org().getAllowedLinkDomains(), def), customer, business);
+        boolean live = req.liveLookups() && def.nodes().stream().anyMatch(n -> NodeType.parse(n.type()).map(t -> t.readOnly(n.cfg())).orElse(false));
+        if (live) {   // calls the business's own systems: builders only, rate-limited, audited
+            access.require(me, orgId, Permission.WORKFLOW_EDIT);
+            rateLimiter.check("connect:simulate-live:" + me.userId(), 60, java.time.Duration.ofHours(1));
+            audit.recordOrg(orgId, me.userId(), me.deviceId(), "WORKFLOW_SIMULATED_LIVE", "workflow", workflowId.toString(), "SUCCESS", null);
+        }
+        List<String> notes = new ArrayList<>();
+        ConversationEngine engine = new ConversationEngine(def, effects(ctx.orgId(), workflowId, ctx.org().getAllowedLinkDomains(), def, live, notes), customer, business);
         List<Line> transcript = new ArrayList<>();
         List<ConversationEngine.Trace> trace = new ArrayList<>();
         ConversationEngine.State state = null;
@@ -102,6 +115,8 @@ public class ConversationSimulator {
                 }
             }
             for (Map<String, Object> r : turn.replies()) transcript.add(new Line("business", r, null));
+            for (String n : notes) transcript.add(new Line("system", null, n));
+            notes.clear();
             trace.addAll(turn.trace());
             state = turn.state();
             if (state != null && state.status() != ConversationEngine.Status.WAITING)
@@ -180,10 +195,21 @@ public class ConversationSimulator {
         return body;
     }
 
-    private ConversationEngine.Effects effects(UUID orgId, List<String> allowedDomains, WorkflowDefinition def) {
+    private ConversationEngine.Effects effects(UUID orgId, UUID workflowId, List<String> allowedDomains, WorkflowDefinition def, boolean live, List<String> notes) {
         return new ConversationEngine.Effects() {
             @Override public NodeResult run(Node node, NodeType type, Map<String, Object> ctx, Map<String, Object> vars) {
                 Map<String, Object> c = node.cfg();
+                // 23 Dec (audit F6): read-only lookups can run for real; the answer is the system's actual one
+                if (live && type.readOnly(c) && type != NodeType.PAYMENT_STATUS) {   // no real link exists in a simulation
+                    try {
+                        NodeResult r = handlers.simulateLookup(node, type, orgId, workflowId, ctx, vars);
+                        notes.add("Checked your system for real (read-only): " + label(node, type) + ".");
+                        return r;
+                    } catch (com.exiwave.connect.engine.NodeFailure f) {
+                        notes.add(label(node, type) + " — your system didn't answer: " + f.getMessage());
+                        throw f;
+                    }
+                }
                 return switch (type) {
                     case CONDITION -> {
                         boolean r = Conditions.evaluate(list(c.get("conditions")), String.valueOf(c.getOrDefault("match", "ALL")), ctx);
@@ -208,6 +234,28 @@ public class ConversationSimulator {
                     case ORDER_UPDATE -> new NodeResult("out", Map.of("recorded", false, "simulated", true, "note", "Not noted on the order in the simulator."));
                     case CALL_API -> new NodeResult("out", Map.of("status", 200, "simulated", true, "body", sampleBody(def, node.id()),
                             "note", "Simulate chat doesn't contact your system — ‹values› show where its answer goes."));
+                    case PAYMENT_LINK -> {
+                        Long paise = NodeHandlers.rupeesToPaise(Templates.str(c.get("amount"), ctx));
+                        String amount = paise == null ? "‹amount›" : "₹" + new java.math.BigDecimal(paise).movePointLeft(2).stripTrailingZeros().toPlainString();
+                        notes.add("Payment link preview — no link was created in Razorpay.");
+                        yield new NodeResult("out", Map.of("id", "plink_sample", "url", "https://rzp.io/i/sample", "amount", amount, "status", "created", "simulated", true,
+                                "description", Templates.interpolate(String.valueOf(c.getOrDefault("description", "")), ctx)));
+                    }
+                    case PAYMENT_STATUS -> new NodeResult("paid", Map.of("status", "paid", "simulated", true, "note", "Sample answer: paid."));
+                    // 23 Dec (audit F6): messages are previewed, never sent
+                    case SEND_EMAIL -> {
+                        String to = Templates.str(c.get("to"), ctx), subject = Templates.interpolate(String.valueOf(c.getOrDefault("subject", "")), ctx);
+                        notes.add("Email preview (not sent) — to " + to + ": “" + subject + "” " + clip(Templates.interpolate(String.valueOf(c.getOrDefault("body", "")), ctx)));
+                        yield new NodeResult("out", Map.of("status", "SIMULATED", "simulated", true));
+                    }
+                    case SEND_SMS -> {
+                        notes.add("SMS preview (not sent) — to " + Templates.str(c.get("to"), ctx) + ": " + clip(Templates.interpolate(String.valueOf(c.getOrDefault("message", "")), ctx)));
+                        yield new NodeResult("out", Map.of("status", "SIMULATED", "simulated", true));
+                    }
+                    case SEND_NOTIFICATION -> {
+                        notes.add("Notification preview (not sent): “" + Templates.interpolate(String.valueOf(c.getOrDefault("title", "")), ctx) + "”");
+                        yield new NodeResult("out", Map.of("delivered", false, "simulated", true));
+                    }
                     default -> new NodeResult("out", Map.of("simulated", true, "note", type.label() + " is not run in the simulator."));
                 };
             }
@@ -218,6 +266,9 @@ public class ConversationSimulator {
             @Override public String link(String url) { return com.exiwave.connect.support.LinkPolicy.allowedOrNull(url, allowedDomains); }
         };
     }
+
+    private static String label(Node n, NodeType t) { return n.label() == null || n.label().isBlank() ? t.label() : "“" + n.label() + "”"; }
+    private static String clip(String s) { return s.length() > 160 ? s.substring(0, 158) + "…" : s; }
 
     @SuppressWarnings("unchecked")
     private static List<Map<String, Object>> list(Object o) {

@@ -58,6 +58,8 @@ public final class CircleRepositories {
         List<CircleMember> findByCircleIdAndState(UUID circleId, String state);
         long countByCircleIdAndState(UUID circleId, String state);
         Page<CircleMember> findByUserIdAndState(UUID userId, String state, Pageable pageable);
+        /** 23 Dec: invitations I was sent (someone else invited / added me), newest first. */
+        List<CircleMember> findByUserIdAndInvitedByIsNotNullOrderByInvitedAtDesc(UUID userId);
         List<CircleMember> findByUserId(UUID userId);
         @Modifying @Query("delete from CircleMember m where m.userId = :userId")
         int deleteByUserId(UUID userId);

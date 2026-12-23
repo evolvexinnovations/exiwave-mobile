@@ -24,6 +24,44 @@ public class Channel {
     @Column(name = "verified_org_name", length = 120) private String verifiedOrgName;
     @Column(name = "verified_at") private Instant verifiedAt;
     @Column(name = "verified_by") private UUID verifiedBy;
+    /* 23 Dec (Channels settings): category, who can find it, who can follow it, and the invite code (INVITE only). */
+    @Column(nullable = false, length = 16) private String category = "OTHER";
+    @Column(nullable = false, length = 10) private String discoverable = "EVERYONE";
+    @Column(name = "follow_policy", nullable = false, length = 10) private String followPolicy = "EVERYONE";
+    @Column(name = "invite_code", length = 24) private String inviteCode;
+    /** 23 Dec (V108): channel banner (Channel Info). */
+    @Column(name = "banner_updated_at") private Instant bannerUpdatedAt;
+    public Instant getBannerUpdatedAt() { return bannerUpdatedAt; }
+    public void markBanner(Instant now) { this.bannerUpdatedAt = now; this.updatedAt = now; }
+
+    public static final java.util.List<String> CATEGORIES = java.util.List.of("TECH", "NEWS", "SPORTS", "MOVIES", "MUSIC", "COMEDY", "BUSINESS", "EDUCATION", "LIFESTYLE", "OTHER");
+    public static final java.util.Set<String> FIND = java.util.Set.of("EVERYONE", "CONTACTS", "NOBODY");
+    public static final java.util.Set<String> FOLLOW = java.util.Set.of("EVERYONE", "CONTACTS", "INVITE");
+
+    public String getCategory() { return category == null ? "OTHER" : category; }
+    public String getDiscoverable() { return discoverable == null ? "EVERYONE" : discoverable; }
+    public String getFollowPolicy() { return followPolicy == null ? "EVERYONE" : followPolicy; }
+    public String getInviteCode() { return inviteCode; }
+
+    /** Null keeps a value; unknown values are refused. Turning on invite-only makes a code if there is none. */
+    public void setPrivacy(String category, String discoverable, String followPolicy, Instant now) {
+        if (category != null) this.category = pick(category, new java.util.HashSet<>(CATEGORIES), "category");
+        if (discoverable != null) this.discoverable = pick(discoverable, FIND, "who can find");
+        if (followPolicy != null) this.followPolicy = pick(followPolicy, FOLLOW, "who can follow");
+        if ("INVITE".equals(this.followPolicy) && this.inviteCode == null) newInviteCode();
+        this.updatedAt = now;
+    }
+    public String newInviteCode() {
+        byte[] b = new byte[12];
+        new java.security.SecureRandom().nextBytes(b);
+        this.inviteCode = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(b);
+        return inviteCode;
+    }
+    private static String pick(String v, java.util.Set<String> allowed, String what) {
+        String u = v.trim().toUpperCase(java.util.Locale.ROOT);
+        if (!allowed.contains(u)) throw com.exiwave.common.error.ApiException.badRequest("Unknown " + what + ": " + v);
+        return u;
+    }
 
     protected Channel() {}
 
@@ -50,6 +88,7 @@ public class Channel {
         this.updatedAt = now;
     }
     public void markAvatar(Instant now) { this.avatarUpdatedAt = now; this.updatedAt = now; }
+    public void clearAvatar(Instant now) { this.avatarUpdatedAt = null; this.updatedAt = now; }
     public void delete(Instant now) { this.deletedAt = now; this.updatedAt = now; }
     /** Reopen a deleted (closed) channel: public again, posts and followers as they were. */
     public void reopen(Instant now) { this.deletedAt = null; this.updatedAt = now; }

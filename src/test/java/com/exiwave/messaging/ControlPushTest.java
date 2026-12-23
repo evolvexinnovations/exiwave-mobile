@@ -24,10 +24,10 @@ import static org.mockito.Mockito.*;
 class ControlPushTest {
     @Test
     void everyAppControlTypeIsSilent() {
-        for (String t : List.of("reaction", "edit", "delete", "timer", "vote", "resend", "pin", "liveloc", "rsvp", "event-update", "keep", "chatprivacy")) {
+        for (String t : List.of("reaction", "edit", "delete", "timer", "vote", "resend", "pin", "liveloc", "rsvp", "event-update", "keep", "chatprivacy", "wallpaper")) {
             assertThat(MessagingService.pushTypeFor(t)).as(t).isEqualTo(ExpoPushProvider.SILENT_SYNC_TYPE);
         }
-        assertThat(MessagingService.CONTROL_CONTENT_TYPES).hasSize(12);
+        assertThat(MessagingService.CONTROL_CONTENT_TYPES).hasSize(13);
     }
 
     @Test

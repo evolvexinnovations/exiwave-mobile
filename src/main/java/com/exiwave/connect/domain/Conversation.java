@@ -21,6 +21,8 @@ public class Conversation {
     @Enumerated(EnumType.STRING) @Column(name = "status", nullable = false, length = 16) private ConversationStatus status;
     @Column(name = "end_reason", length = 24) private String endReason;
     @Column(name = "waiting_node", length = 64) private String waitingNode;
+    /** 23 Dec: an outside call of this chat is in progress since (see BusinessChatRuntime). */
+    @Column(name = "calling_at") private Instant callingAt;
     @Column(name = "state_enc", columnDefinition = "text") private String stateEnc;
     @Column(name = "turns", nullable = false) private int turns;
     @Column(name = "handoff_task_id") private UUID handoffTaskId;
@@ -63,6 +65,8 @@ public class Conversation {
     public Conversation setStatus(ConversationStatus v) { this.status = v; return this; }
     public String getEndReason() { return endReason; }
     public Conversation setEndReason(String v) { this.endReason = v; return this; }
+    public Instant getCallingAt() { return callingAt; }
+    public Conversation setCallingAt(Instant v) { this.callingAt = v; return this; }
     public String getWaitingNode() { return waitingNode; }
     public Conversation setWaitingNode(String v) { this.waitingNode = v; return this; }
     public String getStateEnc() { return stateEnc; }
@@ -97,6 +101,7 @@ public class Conversation {
         this.endedAt = now;
         this.waitingNode = null;
         this.stateEnc = null;
+        this.callingAt = null;
         return this;
     }
 }

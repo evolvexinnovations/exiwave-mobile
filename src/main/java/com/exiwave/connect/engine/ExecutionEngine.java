@@ -65,6 +65,8 @@ public class ExecutionEngine {
     private final Semaphore slots;
     private final ExecutorService pool;
     private final ExecutorService nodePool;
+    /** Waits on the steps of a 'Do at the same time' (the steps themselves run on nodePool). */
+    private final ExecutorService together = Executors.newCachedThreadPool(r -> { Thread t = new Thread(r, "exi-wf-together"); t.setDaemon(true); return t; });
     private final AtomicLong processed = new AtomicLong();
     private final ExecutorService kicker = Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r, "exi-wf-kick"); t.setDaemon(true); return t; });
     private final java.util.concurrent.atomic.AtomicBoolean kickPending = new java.util.concurrent.atomic.AtomicBoolean();
@@ -156,7 +158,8 @@ public class ExecutionEngine {
             if (ids.isEmpty()) return null;
             WorkflowExecution e = executions.findById(ids.get(0)).orElse(null);
             if (e == null) return null;
-            e.setStatus(ExecutionStatus.RUNNING).setStartedAt(clock.instant()).setClaimedBy(instanceId).setResumeAt(null);
+            // resume_at is kept: a run waking from a Wait step uses it to know its wait is over (startedAt restarts the time limit)
+            e.setStatus(ExecutionStatus.RUNNING).setStartedAt(clock.instant()).setClaimedBy(instanceId);
             executions.save(e);
             return e.getId();
         });
@@ -290,7 +293,7 @@ public class ExecutionEngine {
             if (defJson == null) { finish(id, ExecutionStatus.FAILED, null, "NO_DEFINITION", "The workflow version could not be loaded.", 0); return; }
             WorkflowDefinition def = WorkflowService.definition(defJson);
             String name = workflows.findById(ex.getWorkflowId()).map(Workflow::getName).orElse("workflow");
-            Instant deadline = ex.getStartedAt().plus(props.engine().maxExecutionTime());
+            Instant deadline = ex.getStartedAt().plus(props.engine().maxExecutionTime());   // startedAt restarts when a waiting run is claimed again
             ExecutionContext ctx = new ExecutionContext(ex, name, Json.map(ex.getInput()), requests.findByExecutionId(id).orElse(null), deadline);
 
             Node trigger = def.trigger();
@@ -354,13 +357,36 @@ public class ExecutionEngine {
                 NodeType type = node == null ? null : NodeType.parse(node.type()).orElse(null);
                 if (type == null) { finish(id, ExecutionStatus.FAILED, ctx, "INVALID_DEFINITION", "Unknown step " + nodeId + ".", seq); return; }
 
-                if (hasSideEffects(type, node) && !ex.isTestRun()) {
+                // 23 Dec (workflow audit F7): Wait — park the run (no worker, no transaction) and come back to this step later
+                Step waited = null;
+                if (type == NodeType.WAIT && !ex.isTestRun()) {
+                    Instant wake = ex.getResumeAt();
+                    boolean done = wake != null && cp != null && cp.queue() != null && !cp.queue().isEmpty() && nodeId.equals(cp.queue().get(0)) && !clock.instant().isBefore(wake);
+                    if (!done) {
+                        Instant until = clock.instant().plus(waitDuration(node.cfg()));
+                        List<String> q = prepend(nodeId, queue);
+                        List<String> v = without(visited, nodeId);
+                        final int seqNow = seq;
+                        tx.executeWithoutResult(s -> {
+                            executions.saveCheckpoint(id, new Checkpoint(q, v, seqNow, ctx.userVars(), null).json(), seqNow);
+                            executions.sleepUntil(id, until);
+                        });
+                        log.info("execution {} waits at step {} until {}", id, nodeId, until);
+                        return;
+                    }
+                    waited = new Step(new NodeHandlers.NodeResult("out", Map.of("waitedUntil", wake.toString())), null, 1, wake, clock.instant());
+                }
+                List<Node> together = type == NodeType.PARALLEL ? outgoing.getOrDefault(node.id(), List.of()).stream().filter(e -> "each".equals(e.port()))
+                        .map(e -> def.node(e.target())).filter(Objects::nonNull).limit(5).toList() : List.of();
+                boolean sideEffectsTogether = together.stream().anyMatch(k -> NodeType.parse(k.type()).map(kt -> hasSideEffects(kt, k)).orElse(false));
+                if ((hasSideEffects(type, node) || sideEffectsTogether) && !ex.isTestRun()) {
                     // in flight: if this instance dies now, the step is not repeated blindly
                     List<String> q = new ArrayList<>(queue); q.add(0, nodeId);
                     List<String> v = new ArrayList<>(visited); v.remove(nodeId);
                     checkpoint(id, new Checkpoint(q, v, seq, ctx.userVars(), nodeId), seq);
                 }
-                Step step = runNode(node, type, ctx, deadline);
+                Step step = waited != null ? waited : type == NodeType.PARALLEL ? runTogether(id, node, together, ctx, deadline, visited, seq) : runNode(node, type, ctx, deadline);
+                if (type == NodeType.PARALLEL) seq += together.size();
                 if (step.failure == null && com.exiwave.connect.approval.ApprovalService.WAIT_PORT.equals(step.result.port())) {
                     // Approval requested: park the execution (no worker, no transaction held) and come back to this step
                     // when people decide or the deadline passes; it then returns approved / rejected / expired.
@@ -412,6 +438,56 @@ public class ExecutionEngine {
             MDC.remove("orgId");
             MDC.remove("workflowId");
         }
+    }
+
+    /** Wait step: how long (1 minute – 30 days). */
+    static Duration waitDuration(Map<String, Object> c) {
+        long a;
+        try { a = Long.parseLong(String.valueOf(c.getOrDefault("amount", "0")).trim()); } catch (NumberFormatException e) { a = 0; }
+        Duration d = switch (String.valueOf(c.getOrDefault("unit", "MINUTES"))) { case "HOURS" -> Duration.ofHours(a); case "DAYS" -> Duration.ofDays(a); default -> Duration.ofMinutes(a); };
+        if (d.compareTo(Duration.ofMinutes(1)) < 0) return Duration.ofMinutes(1);
+        return d.compareTo(Duration.ofDays(30)) > 0 ? Duration.ofDays(30) : d;
+    }
+
+    /**
+     * 23 Dec ("Do at the same time", workflow audit F7/F8): runs the steps connected to 'each' side by side, waits for all,
+     * records each one, and answers for the Parallel step: 'done', or 'error' if any failed.
+     */
+    private Step runTogether(UUID executionId, Node parallel, List<Node> steps, ExecutionContext ctx, Instant deadline, Set<String> visited, int seq) {
+        Instant started = clock.instant();
+        List<java.util.concurrent.CompletableFuture<Step>> futures = new ArrayList<>();
+        for (Node k : steps) {
+            NodeType kt = NodeType.parse(k.type()).orElse(null);
+            ExecutionContext own = ctx.fork();
+            futures.add(java.util.concurrent.CompletableFuture.supplyAsync(() -> kt == null
+                    ? new Step(null, new NodeFailure("INVALID_DEFINITION", "Unknown step.", false), 1, clock.instant(), clock.instant())
+                    : runNode(k, kt, own, deadline), together));
+        }
+        Map<String, Object> outcome = new LinkedHashMap<>();
+        List<NodeExecution> runs = new ArrayList<>();
+        int s = seq;
+        boolean anyFailed = false;
+        for (int i = 0; i < steps.size(); i++) {
+            Node k = steps.get(i);
+            Step st = futures.get(i).join();
+            Object out = st.failure != null ? failureOutput(st.failure) : st.result.output();
+            ctx.nodeOutput(k.id(), out);
+            visited.add(k.id());
+            anyFailed |= st.failure != null;
+            outcome.put(k.id(), st.failure == null ? "ok" : "failed");
+            runs.add(NodeExecution.create().setExecutionId(executionId).setNodeId(k.id()).setNodeType(k.type()).setLabel(cut(k.label(), 120))
+                    .setStatus(st.failure == null ? NodeRunStatus.SUCCEEDED : NodeRunStatus.FAILED).setAttempts(st.attempts)
+                    .setPort(st.failure == null ? st.result.port() : "error").setOutput(capJson(out))
+                    .setError(st.failure == null ? null : cut(st.failure.code() + ": " + st.failure.getMessage(), 500))
+                    .setStartedAt(st.started).setFinishedAt(st.finished).setDurationMs(Duration.between(st.started, st.finished).toMillis()).setSeq(++s));
+        }
+        tx.executeWithoutResult(x -> runs.forEach(nodeRuns::save));
+        Map<String, Object> out = Map.of("steps", outcome);
+        if (anyFailed) {
+            List<String> failed = outcome.entrySet().stream().filter(e -> "failed".equals(e.getValue())).map(Map.Entry::getKey).toList();
+            return new Step(null, new NodeFailure("STEP_FAILED", failed.size() + " of " + steps.size() + " steps failed: " + String.join(", ", failed) + ".", false, out), 1, started, clock.instant());
+        }
+        return new Step(new NodeHandlers.NodeResult("done", out), null, 1, started, clock.instant());
     }
 
     private static List<String> prepend(String first, Collection<String> rest) { List<String> l = new ArrayList<>(); l.add(first); l.addAll(rest); return l; }

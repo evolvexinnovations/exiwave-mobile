@@ -103,8 +103,13 @@ public class NodeHandlers {
             case SEND_ALERT -> alerts.send(node, ctx, vars);
             case TRIGGER_GREETING, TRIGGER_KEYWORD, TRIGGER_MESSAGE, TRIGGER_MENU_SELECTION -> new NodeResult("out", vars.get("input"));
             case SWITCH -> switchCase(c, vars);
+            case PAYMENT_LINK -> paymentLink(node, ctx, vars);
+            case PAYMENT_STATUS -> paymentStatus(node, ctx, vars);
+            // Wait and Do-at-the-same-time are run by ExecutionEngine itself; a test run doesn't wait
+            case WAIT -> new NodeResult("out", Map.of("waited", false, "note", "Test run — didn't wait."));
+            case PARALLEL -> new NodeResult("done", Map.of());
             // Chat steps only run inside a business conversation (ConversationEngine), never in the batch engine.
-            case SEND_TEXT, SERVICE_MENU, BUTTON_MENU, PRODUCT_LIST, PRODUCT_DETAILS, CHECKOUT_LINK, USER_INPUT, CONFIRMATION, HANDOFF, END_CONVERSATION, FALLBACK ->
+            case SEND_TEXT, SERVICE_MENU, BUTTON_MENU, PRODUCT_LIST, PRODUCT_DETAILS, CHECKOUT_LINK, USER_INPUT, CONFIRMATION, HANDOFF, END_CONVERSATION, FALLBACK, SEND_MEDIA ->
                     throw new NodeFailure("CONVERSATION_ONLY", "\"" + type.label() + "\" runs only in a business chat (use a conversation trigger).", false);
         };
     }
@@ -252,6 +257,108 @@ public class NodeHandlers {
         out.put("durationMs", r.durationMs());
         if (!r.ok()) throw new NodeFailure(code(r.outcome()), Objects.toString(r.error(), "The API call failed."), r.retryable(), out);
         return new NodeResult("out", out);
+    }
+
+    /**
+     * 23 Dec (workflow audit F6): Simulate chat may run a read-only lookup for real — a GET Call API or an order lookup —
+     * so the owner sees their system's real answer before going live. Nothing is written; staff see the order as the
+     * order-system test does (no customer phone check, there is no customer).
+     */
+    public NodeResult simulateLookup(Node node, NodeType type, UUID orgId, UUID workflowId, Map<String, Object> chatContext, Map<String, Object> chatVars) {
+        if (!type.readOnly(node.cfg())) throw new IllegalArgumentException(type + " writes to a system");
+        WorkflowExecution sim = WorkflowExecution.create().setOrgId(orgId).setWorkflowId(workflowId).setTestRun(false);
+        ExecutionContext ctx = ExecutionContext.conversation(sim, "Simulate chat", chatContext, chatVars, clock.instant().plusSeconds(30));
+        if (type == NodeType.CALL_API) {
+            NodeResult r = callApi(node, ctx, ctx.vars());
+            Map<String, Object> out = new LinkedHashMap<>(r.output() instanceof Map<?, ?> m ? castMap(m) : Map.of());
+            out.put("live", true);
+            return new NodeResult(r.port(), out);
+        }
+        Connector conn = connector(node, ctx, true, "order system");
+        String order = Objects.toString(Templates.str(node.cfg().getOrDefault("orderNumber", "{{vars.orderNumber}}"), ctx.vars()), "");
+        com.exiwave.connect.orders.OrderSystems.Lookup l = orders.lookup(conn, order, null, node.id(), false);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("found", l.found()); out.put("orderNumber", l.orderNumber()); out.put("live", true);
+        if (l.status() != null) out.put("status", l.status());
+        if (l.trackingUrl() != null) out.put("trackingUrl", l.trackingUrl());
+        if (l.eta() != null) out.put("eta", l.eta());
+        if (l.summary() != null) out.put("summary", l.summary());
+        if (l.error() != null) { out.put("error", l.error()); return new NodeResult("error", out); }
+        return new NodeResult(l.found() ? "found" : "not_found", out);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> castMap(Map<?, ?> m) { return (Map<String, Object>) m; }
+
+    // ---------------------------------------------------------------- payments (23 Dec, workflow audit F7)
+
+    /** "₹1,299.50" / "1299.5" / "499" → paise; null when it isn't an amount. */
+    public static Long rupeesToPaise(String raw) {
+        if (raw == null) return null;
+        String s = raw.replace("₹", "").replace("Rs.", "").replace("Rs", "").replace("INR", "").replace(",", "").trim();
+        if (!s.matches("\\d{1,9}(\\.\\d{1,2})?")) return null;
+        return new java.math.BigDecimal(s).movePointRight(2).longValueExact();
+    }
+
+    /**
+     * Creates a Razorpay payment link in the business's own account (POST /payment_links on the connector, whose base is
+     * https://api.razorpay.com/v1 with the key id and secret). ExiWave never handles the money. The customer's phone is not
+     * sent (Razorpay asks on its page).
+     */
+    private NodeResult paymentLink(Node node, ExecutionContext ctx, Map<String, Object> vars) {
+        Connector conn = connector(node, ctx, true, "Razorpay");
+        Long paise = rupeesToPaise(Templates.str(node.cfg().get("amount"), vars));
+        if (paise == null || paise < 100) throw new NodeFailure("INVALID_AMOUNT", "The amount must be at least ₹1.", false);
+        if (paise > 1_000_000_00L) throw new NodeFailure("INVALID_AMOUNT", "The amount is above ₹10,00,000.", false);
+        String description = cut(Objects.toString(Templates.str(node.cfg().get("description"), vars), "Payment"), 2048);
+        int hours = 24;
+        try { Object h = node.cfg().get("expiresInHours"); if (h != null && !String.valueOf(h).isBlank()) hours = Math.max(1, Math.min(720, Integer.parseInt(String.valueOf(h).trim()))); } catch (NumberFormatException ignored) { }
+        String amount = "₹" + new java.math.BigDecimal(paise).movePointLeft(2).stripTrailingZeros().toPlainString();
+        boolean sandbox = conn.getType() == ConnectorType.SANDBOX || conn.getMode() == ConnectorMode.SANDBOX;
+        if (ctx.dryRun() && !sandbox) return new NodeResult("out", Map.of("id", "plink_test", "url", "https://rzp.io/i/test", "amount", amount, "status", "created", "simulated", true));
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("amount", paise);
+        body.put("currency", "INR");
+        body.put("description", description);
+        // one link per run and step: a retry of the same step can't create a second link
+        body.put("reference_id", cut(ctx.executionId().toString().replace("-", "") + node.id().hashCode(), 40));
+        body.put("expire_by", clock.instant().plus(java.time.Duration.ofHours(hours)).getEpochSecond());
+        body.put("notify", Map.of("sms", false, "email", false));
+        Object cust = vars.get("customer");
+        if (cust instanceof Map<?, ?> m && m.get("name") != null) body.put("customer", Map.of("name", cut(String.valueOf(m.get("name")), 80)));
+        IntegrationGateway.CallResult r = gateway.http(conn, "POST", "/payment_links", Map.of("Content-Type", "application/json"), Json.write(body), ctx.executionId(), node.id(), "WORKFLOW", ctx.attempt());
+        if (!r.ok()) throw new NodeFailure(code(r.outcome()), "Razorpay didn't create the link: " + Objects.toString(razorpayError(r.body()), Objects.toString(r.error(), "error")), false);
+        Map<?, ?> res = r.body() instanceof Map<?, ?> m ? m : Map.of();
+        String url = Objects.toString(res.get("short_url"), "");
+        if (!url.startsWith("https://")) throw new NodeFailure("BAD_RESPONSE", "Razorpay's answer had no payment link.", false);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("id", Objects.toString(res.get("id"), ""));
+        out.put("url", url);
+        out.put("amount", amount);
+        out.put("status", Objects.toString(res.get("status"), "created"));
+        out.put("description", description);
+        return new NodeResult("out", out);
+    }
+
+    /** Asks Razorpay whether a payment link was paid (GET /payment_links/{id}). */
+    private NodeResult paymentStatus(Node node, ExecutionContext ctx, Map<String, Object> vars) {
+        Connector conn = connector(node, ctx, true, "Razorpay");
+        String id = Objects.toString(Templates.str(node.cfg().get("linkId"), vars), "").trim();
+        if (!id.matches("plink_[A-Za-z0-9]{1,40}")) throw new NodeFailure("INVALID_CONFIG", "The payment link id is missing or invalid.", false);
+        boolean sandbox = conn.getType() == ConnectorType.SANDBOX || conn.getMode() == ConnectorMode.SANDBOX;
+        if (ctx.dryRun() && !sandbox) return new NodeResult("paid", Map.of("status", "paid", "simulated", true));
+        IntegrationGateway.CallResult r = gateway.http(conn, "GET", "/payment_links/" + id, Map.of(), null, ctx.executionId(), node.id(), "WORKFLOW", ctx.attempt());
+        if (!r.ok()) throw new NodeFailure(code(r.outcome()), "Razorpay couldn't be asked: " + Objects.toString(razorpayError(r.body()), Objects.toString(r.error(), "error")), r.retryable());
+        Map<?, ?> res = r.body() instanceof Map<?, ?> m ? m : Map.of();
+        String status = Objects.toString(res.get("status"), "");
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("status", status);
+        if (res.get("amount_paid") instanceof Number n) out.put("amountPaid", "₹" + new java.math.BigDecimal(n.longValue()).movePointLeft(2).stripTrailingZeros().toPlainString());
+        return new NodeResult(switch (status) { case "paid" -> "paid"; case "created", "partially_paid" -> "pending"; default -> "not_paid"; }, out);
+    }
+
+    private static String razorpayError(Object body) {
+        return body instanceof Map<?, ?> m && m.get("error") instanceof Map<?, ?> e && e.get("description") != null ? String.valueOf(e.get("description")) : null;
     }
 
     // ---------------------------------------------------------------- order systems

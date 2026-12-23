@@ -69,6 +69,12 @@ public class User {
     private String twoStepPinHash;
     @Column(name = "two_step_reset_at")
     private Instant twoStepResetAt;
+    /** 22 Dec: verified recovery email for two-step verification (null = none). */
+    @Column(name = "two_step_email", length = 254)
+    private String twoStepEmail;
+    /** 22 Dec: an address waiting for its emailed code. */
+    @Column(name = "two_step_email_pending", length = 254)
+    private String twoStepEmailPending;
     @Column(name = "deletion_requested_at")
     private Instant deletionRequestedAt;
     /** PERSON (signs in with a phone) or BUSINESS (an ExiWave Connect business account; never signs in). */
@@ -148,6 +154,12 @@ public class User {
     /** "Forgot PIN": the PIN can be skipped after the waiting period (WhatsApp: 7 days). */
     public void requestTwoStepReset(Instant at) { if (this.twoStepResetAt == null) this.twoStepResetAt = at; }
     public boolean twoStepResetDue(Instant now) { return twoStepResetAt != null && !twoStepResetAt.isAfter(now); }
+    public String getTwoStepEmail() { return twoStepEmail; }
+    public String getTwoStepEmailPending() { return twoStepEmailPending; }
+    public void setTwoStepEmailPending(String email, Instant now) { this.twoStepEmailPending = email; this.updatedAt = now; }
+    /** The pending address becomes the recovery email (after its code was typed). */
+    public void confirmTwoStepEmail(Instant now) { this.twoStepEmail = this.twoStepEmailPending; this.twoStepEmailPending = null; this.updatedAt = now; }
+    public void clearTwoStepEmail(Instant now) { this.twoStepEmail = null; this.twoStepEmailPending = null; this.updatedAt = now; }
     public UserState getState() { return state; }
     public Instant getAvatarUpdatedAt() { return avatarUpdatedAt; }
     public void markAvatar(Instant now) { this.avatarUpdatedAt = now; this.updatedAt = now; }
@@ -223,6 +235,8 @@ public class User {
         this.groupAddVisibility = Visibility.EVERYONE;
         this.twoStepPinHash = null;
         this.twoStepResetAt = null;
+        this.twoStepEmail = null;
+        this.twoStepEmailPending = null;
         this.username = null;
         this.languages = "";
         this.aboutVisibility = Visibility.EVERYONE;

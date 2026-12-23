@@ -48,6 +48,7 @@ public final class GroupRepositories {
     public interface Invites extends JpaRepository<GroupInvite, UUID> {
         Optional<GroupInvite> findByIdAndInviteeId(UUID id, UUID inviteeId);
         Page<GroupInvite> findByInviteeIdAndStateOrderByCreatedAtDesc(UUID inviteeId, String state, Pageable pageable);
+        Page<GroupInvite> findByInviteeIdAndStateNotOrderByCreatedAtDesc(UUID inviteeId, String state, Pageable pageable);
         Optional<GroupInvite> findByGroupIdAndInviteeIdAndState(UUID groupId, UUID inviteeId, String state);
         @Modifying @Query("update GroupInvite i set i.state = 'EXPIRED' where i.state = 'PENDING' and i.expiresAt < :now")
         int expire(Instant now);

@@ -81,6 +81,10 @@ public class ConnectController {
 
     // ---- organization
     @GetMapping("/orgs/{orgId}") public ApiResponse<OrgView> org(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId) { return ApiResponse.ok(orgs.get(me, orgId)); }
+    /** 23 Dec: what deleting the organization would stop (owner only). */
+    @GetMapping("/orgs/{orgId}/deletion-check") public ApiResponse<ConnectDtos.OrgDeletionCheck> orgDeletionCheck(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId) { return ApiResponse.ok(orgs.deletionCheck(me, orgId)); }
+    /** 23 Dec: delete the organization (owner only; name typed; active subscriptions acknowledged). */
+    @PostMapping("/orgs/{orgId}/delete") public ApiResponse<Void> deleteOrg(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @Valid @RequestBody ConnectDtos.DeleteOrg req) { orgs.delete(me, orgId, req); return ApiResponse.ok(); }
     @PatchMapping("/orgs/{orgId}") public ApiResponse<OrgView> updateOrg(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @Valid @RequestBody UpdateOrg req) { return ApiResponse.ok(orgs.update(me, orgId, req)); }
     @GetMapping("/orgs/{orgId}/dashboard") public ApiResponse<ConnectDashboard> dashboard(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @RequestParam(required = false) Instant from, @RequestParam(required = false) Instant to) { return ApiResponse.ok(analytics.connect(me, orgId, from, to)); }
 

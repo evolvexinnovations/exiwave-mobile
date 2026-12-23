@@ -59,6 +59,11 @@ public enum NodeType {
             List.of(F.text("url", "Link", true, "https only, on an allowed link domain, e.g. https://shop.example.com/cart?sku={{vars.selectedItem.externalId}}"),
                     F.text("buttonText", "Title", false, "Default: Ready to check out"), F.area("text", "Message", false)),
             "{ url }.", "Placeholders are URL-encoded. A link that is not https on an allowed domain is not sent; the customer is told it isn't available."),
+    SEND_MEDIA(Kind.CONVERSATION, "Photo / File", "Sends a photo you upload to ExiWave, with a title and caption, and optionally a button that opens a file or video on your website (e.g. a brochure PDF or a how-to video).", List.of("out"),
+            List.of(F.image("imageUrl", "Photo", false, "JPG, PNG or WebP under 2 MB, uploaded to ExiWave (photos on other servers are not shown, so they can't see who opened the chat)."),
+                    F.text("title", "Title", true), F.area("caption", "Caption", false),
+                    F.text("link", "File or video link", false, "https on one of your allowed link domains, e.g. https://shop.example.com/brochure.pdf")),
+            "{ sent }.", "Never fails; a link that isn't https on an allowed domain is left out."),
     USER_INPUT(Kind.CONVERSATION, "Ask a Question", "Asks for one value (name, order number, date…), waits, checks it and stores it in {{vars.<variable>}}.", List.of("out", "invalid"),
             List.of(F.area("prompt", "Question", true), F.text("variable", "Save answer as", true, "Variable name, e.g. orderNumber"),
                     F.select("inputType", "Answer type", false, List.of("TEXT", "NUMBER", "EMAIL", "PHONE", "DATE")),
@@ -100,6 +105,16 @@ public enum NodeType {
             List.of(F.connector("connectorId", "Order system", true, "HTTP_API"), F.text("orderNumber", "Order number", true, "Usually {{vars.orderNumber}}"),
                     F.select("kind", "Request", true, List.of("RETURN", "EXCHANGE", "CANCEL")), F.text("reason", "Reason", false, "e.g. {{vars.reason}}")),
             "{ recorded, where }.", "'out' with recorded=false when the system can't take notes (e.g. Shiprocket); 'error' when it refused."),
+    PAYMENT_LINK(Kind.ACTION, "Payment Link", "Creates a payment link in your own Razorpay account (connect it once under Connectors → Razorpay) for the amount you set. In a chat the customer gets a Pay button; the money goes straight to you — ExiWave never handles it.",
+            List.of("out", "error"),
+            List.of(F.connector("connectorId", "Razorpay connector", true, "HTTP_API,SANDBOX"), F.text("amount", "Amount (₹)", true, "e.g. 499 or {{vars.selectedItem.price}}"),
+                    F.text("description", "What it's for", true, "Shown on the payment page, e.g. Order {{vars.orderNumber}}"),
+                    F.number("expiresInHours", "Link expires after (hours)", false, "1 – 720, default 24")),
+            "{ id, url, amount, status }.", "'error' when Razorpay refuses (wrong keys, amount too small) — hand the chat to a person there."),
+    PAYMENT_STATUS(Kind.ACTION, "Check Payment", "Asks your Razorpay account whether a payment link was paid: goes the paid, pending or not paid way. Pair it with a \"I've paid\" button after a Payment Link.",
+            List.of("paid", "pending", "not_paid", "error"),
+            List.of(F.connector("connectorId", "Razorpay connector", true, "HTTP_API,SANDBOX"), F.text("linkId", "Payment link", true, "Usually {{nodes.<payment link step>.output.id}}")),
+            "{ status, amountPaid }.", "'not_paid' for expired or cancelled links; 'error' when Razorpay couldn't be asked."),
     UPDATE_RECORD(Kind.ACTION, "Update Service Record", "Updates the status of the service request that started this execution.", List.of("out", "error"),
             List.of(F.select("status", "New status", true, List.of("IN_REVIEW", "APPROVED", "REJECTED", "COMPLETED", "FAILED")), F.text("note", "Note", false)),
             "{ requestId, reference, status }.", "Fails when the execution has no service request."),
@@ -134,6 +149,12 @@ public enum NodeType {
             List.of(F.rules("rules", "Rules")), "{ valid, errors[] }.", "Never throws; invalid data takes the invalid branch."),
     TRANSFORM(Kind.LOGIC, "Transform / Enrich", "Works out or remembers values to use later (e.g. a total, or a customer's full name).", List.of("out"),
             List.of(F.keyValue("set", "Set variables")), "The variables that were set.", "Never throws; unresolved placeholders become empty."),
+    WAIT(Kind.LOGIC, "Wait", "Pauses the workflow for minutes, hours or days, then continues — e.g. send a reminder 2 days after a booking. Nothing is held while it waits. Not for customer chats.", List.of("out"),
+            List.of(F.number("amount", "Wait for", true, "e.g. 2"), F.select("unit", "Unit", true, List.of("MINUTES", "HOURS", "DAYS"))),
+            "{ waitedUntil }.", "Test runs don't wait. At most 30 days."),
+    PARALLEL(Kind.LOGIC, "Do at the Same Time", "Runs the steps connected to 'Each' (up to 5, e.g. an email, an SMS and a Call API) at the same time, waits for all of them, then continues from 'All done'. Each step's result is available as usual. Not for customer chats.",
+            List.of("each", "done", "error"), List.of(),
+            "{ steps: { <step id>: ok|failed } }.", "Takes 'error' (when connected) if any of the steps failed; otherwise continues from 'All done'."),
     SWITCH(Kind.LOGIC, "Switch", "Picks a path by a value — e.g. Gold, Silver or anything else — like a menu for your workflow.", List.of("default"),
             List.of(F.text("value", "Value", true, "e.g. {{vars.selectedItem.category}}"), F.options("cases", "Cases", true, 10, "Branch id + the value it matches.")),
             "{ value, matched }.", "Never throws.");
@@ -184,10 +205,26 @@ public enum NodeType {
         out.addAll(ports);
         return out;
     }
+    /**
+     * 23 Dec (workflow audit): steps that wait on another system over the network. Live chats run them with no database
+     * transaction or lock held (BusinessChatRuntime).
+     */
+    public boolean remote() {
+        return this == CALL_API || this == ORDER_LOOKUP || this == ORDER_UPDATE || this == SEND_EMAIL || this == SEND_SMS || this == PAYMENT_LINK || this == PAYMENT_STATUS;
+    }
+
+    /** A remote step that only reads (safe to run in the simulator and to repeat). */
+    public boolean readOnly(java.util.Map<String, Object> config) {
+        if (this == ORDER_LOOKUP || this == PAYMENT_STATUS) return true;
+        if (this != CALL_API) return false;
+        Object m = config == null ? null : config.get("method");
+        return m == null || "GET".equalsIgnoreCase(String.valueOf(m));
+    }
+
     /** Nodes with external side effects: simulated in test runs, never re-sent on node retry. */
     public boolean sideEffect() {
         return this == SEND_EMAIL || this == SEND_SMS || this == SEND_NOTIFICATION || this == CALL_API || this == ORDER_UPDATE || this == UPDATE_RECORD
-                || this == CREATE_REVIEW_TASK || this == CREATE_SUPPORT_TICKET || this == HANDOFF;
+                || this == CREATE_REVIEW_TASK || this == CREATE_SUPPORT_TICKET || this == HANDOFF || this == PAYMENT_LINK;
     }
 
     public static Optional<NodeType> parse(String s) {
@@ -215,6 +252,8 @@ public enum NodeType {
         static F business(String n, String l, boolean r) { return new F(n, l, "BUSINESS", r, null, null); }
         static F list(String n, String l, boolean r, String help) { return new F(n, l, "LIST", r, null, help); }
         static F bool(String n, String l, boolean r, String help) { return new F(n, l, "BOOL", r, null, help); }
+        /** A photo uploaded to ExiWave (the console's upload button; the catalog photo address). */
+        static F image(String n, String l, boolean r, String help) { return new F(n, l, "IMAGE", r, null, help); }
         /** Options with ids (become ports); options list carries the maximum count. */
         /** Several members of the organization (user ids). */
         static F members(String n, String l, boolean r, String help) { return new F(n, l, "MEMBERS", r, null, help); }

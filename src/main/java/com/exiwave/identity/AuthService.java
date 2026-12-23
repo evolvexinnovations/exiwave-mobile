@@ -346,12 +346,79 @@ public class AuthService {
         audit.success(me.userId(), me.deviceId(), "TWO_STEP_SET", "user", me.userId().toString());
     }
 
+    /** 21 Dec (tester row 21): off only with the current PIN (wrong PINs count toward a limit). */
     @Transactional
-    public void disableTwoStep(AuthenticatedUser me) {
+    public void disableTwoStep(AuthenticatedUser me, TwoStepOff req) {
+        rateLimiter.check("2sv:off:" + me.userId(), 10, Duration.ofHours(1));
         User user = users.findById(me.userId()).orElseThrow(() -> ApiException.notFound("User"));
+        if (!user.hasTwoStepPin()) return; // already off
+        if (!passwords.matches(req.pin(), user.getTwoStepPinHash())) {
+            audit.record(me.userId(), me.deviceId(), "TWO_STEP_DISABLE_DENIED", "user", me.userId().toString(), "DENIED", null);
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, "That PIN isn't right.");
+        }
         user.setTwoStepPin(null, clock.instant());
         users.save(user);
         audit.success(me.userId(), me.deviceId(), "TWO_STEP_DISABLED", "user", me.userId().toString());
+    }
+
+    static final String PURPOSE_TWO_STEP_RESET = "TWO_STEP_RESET";
+
+    /** "+919876543210" -> "+91•••••3210": enough to recognise your number, not to read it off a shoulder. */
+    static String maskNumber(String e164) {
+        if (e164 == null || e164.length() < 7) return "••••";
+        return e164.substring(0, 3) + "•".repeat(e164.length() - 7) + e164.substring(e164.length() - 4);
+    }
+
+    /**
+     * 21 Dec (tester row 22): Forgot PIN while signed in. A code is texted to the account's registered number
+     * (the same SMS as sign-in). The code is bound to this account.
+     */
+    @Transactional
+    public TwoStepRecoverSent requestTwoStepRecovery(AuthenticatedUser me, String clientIpHash) {
+        User user = users.findById(me.userId()).orElseThrow(() -> ApiException.notFound("User"));
+        if (!user.hasTwoStepPin()) throw ApiException.badRequest("Two-step verification is already off.");
+        String e164 = user.getPhoneE164();
+        if (e164 == null || e164.isBlank()) throw ApiException.badRequest("There's no phone number on this account to send a code to.");
+        var otp = props.auth().otp();
+        rateLimiter.check("2sv:rec:req:" + me.userId(), 5, Duration.ofHours(1));
+        rateLimiter.check("otp:req:ip:" + clientIpHash, 20, Duration.ofMinutes(10));
+        String phoneHash = user.getPhoneHash();
+        Instant now = clock.instant();
+        Optional<OtpChallenge> last = challenges.findFirstByPhoneHashAndPurposeOrderByCreatedAtDesc(phoneHash, PURPOSE_TWO_STEP_RESET);
+        if (last.isPresent() && last.get().getCreatedAt().plus(otp.resendCooldown()).isAfter(now)) {
+            long wait = Duration.between(now, last.get().getCreatedAt().plus(otp.resendCooldown())).getSeconds();
+            throw new ApiException(ErrorCode.TOO_MANY_ATTEMPTS, "Please wait " + Math.max(1, wait) + " seconds before requesting another code.");
+        }
+        var testNumbers = otp.testNumbers();
+        boolean numberAllowed = testNumbers == null || testNumbers.isEmpty() || testNumbers.contains("*") || testNumbers.contains(e164);
+        boolean devCode = otp.devCode() != null && !otp.devCode().isBlank() && numberAllowed;
+        String code = devCode ? otp.devCode() : Hashing.randomDigits(otp.length());
+        challenges.save(new OtpChallenge(phoneHash, hashCode(phoneHash, me.userId() + ":2sv:" + code), PURPOSE_TWO_STEP_RESET, now, now.plus(otp.ttl())));
+        boolean delivered = devCode || sms.sendOtp(e164, code);
+        audit.success(me.userId(), me.deviceId(), "TWO_STEP_RECOVERY_REQUESTED", "user", me.userId().toString());
+        return new TwoStepRecoverSent(maskNumber(e164), code.length(), otp.ttl().getSeconds(), otp.resendCooldown().getSeconds(), delivered);
+    }
+
+    /** With the texted code: set a new PIN ({@code newPin}) or turn two-step verification off. */
+    @Transactional
+    public void recoverTwoStep(AuthenticatedUser me, TwoStepRecover req) {
+        rateLimiter.check("2sv:rec:verify:" + me.userId(), 10, Duration.ofMinutes(15));
+        User user = users.findById(me.userId()).orElseThrow(() -> ApiException.notFound("User"));
+        Instant now = clock.instant();
+        OtpChallenge challenge = challenges.findFirstByPhoneHashAndPurposeOrderByCreatedAtDesc(user.getPhoneHash(), PURPOSE_TWO_STEP_RESET)
+                .orElseThrow(() -> new ApiException(ErrorCode.VALIDATION_FAILED, INVALID_CODE));
+        if (!challenge.isUsable(now, props.auth().otp().maxAttempts())) throw new ApiException(ErrorCode.VALIDATION_FAILED, INVALID_CODE);
+        if (!Hashing.constantTimeEquals(challenge.getCodeHash(), hashCode(user.getPhoneHash(), me.userId() + ":2sv:" + req.code().trim()))) {
+            challenge.recordAttempt();
+            challenges.save(challenge);
+            throw new ApiException(ErrorCode.VALIDATION_FAILED, INVALID_CODE);
+        }
+        challenge.consume(now);
+        challenges.save(challenge);
+        boolean reset = req.newPin() != null && !req.newPin().isBlank();
+        user.setTwoStepPin(reset ? passwords.hash(req.newPin()) : null, now);
+        users.save(user);
+        audit.success(me.userId(), me.deviceId(), reset ? "TWO_STEP_RESET_BY_SMS" : "TWO_STEP_DISABLED_BY_SMS", "user", me.userId().toString());
     }
 
     /** The app's periodic "enter your PIN" reminder (helps people remember it). */

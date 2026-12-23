@@ -314,13 +314,19 @@ public class BusinessMessaging {
         d.put("business", "@" + b.getHandle());
         d.put("customer", customerRef(b, customer));
         Map<String, Object> ev = envelope(type, d);
-        webhooks.submit(() -> {
+        Runnable send = () -> webhooks.submit(() -> {
             for (int attempt = 0; attempt < 3; attempt++) {
                 String st = deliver(t, ev);
                 if (st.startsWith("2")) return;
                 try { Thread.sleep(attempt == 0 ? 2_000 : 10_000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return; }
             }
         });
+        // 23 Dec (workflow audit F10): only once the chat turn is saved — a turn that rolls back notifies nobody
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(new org.springframework.transaction.support.TransactionSynchronization() {
+                @Override public void afterCommit() { send.run(); }
+            });
+        } else send.run();
     }
 
     /** The customer as the business knows them: their phone number (the business messages them by it). */

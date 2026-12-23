@@ -84,6 +84,24 @@ public class AccountLifecycleService {
         events.publishEvent(new DomainEvents.AccountStateChanged(userId, u.getState().name()));
     }
 
+    /**
+     * 23 Dec (owner): Admin Console → Users → Remove. The account is closed now (sessions revoked, hidden like an
+     * account whose owner asked to delete it) and erased by the retention job after the usual grace period, unless an
+     * administrator reinstates it first.
+     */
+    @Transactional
+    public Instant removeByAdmin(UUID userId, String reason) {
+        User u = users.findById(userId).orElseThrow(() -> ApiException.notFound("User"));
+        if (u.getState() == UserState.DELETED) throw ApiException.invalidState("The account is deleted.");
+        Instant now = clock.instant();
+        u.setState(UserState.DELETION_REQUESTED, now);
+        users.save(u);
+        auth.revokeAllSessions(userId, "ACCOUNT_REMOVED_BY_ADMIN", null);
+        audit.record(null, null, "ACCOUNT_REMOVED_BY_ADMIN", "user", userId.toString(), "SUCCESS", reason);
+        events.publishEvent(new DomainEvents.AccountStateChanged(userId, "DELETION_REQUESTED"));
+        return now.plus(props.retention().deletionGrace());
+    }
+
     /** Runs the irreversible purge for one account. */
     @Transactional
     public void purge(UUID userId) {

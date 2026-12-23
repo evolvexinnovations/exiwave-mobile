@@ -33,6 +33,7 @@ public class TrustController {
     private final BusinessVerificationService verification;
     private final PlanService plans;
     private final WorkflowPlanService workflowPlans;
+    @org.springframework.beans.factory.annotation.Autowired private ConnectSettings connectSettings;
 
     public TrustController(BusinessVerificationService verification, PlanService plans, WorkflowPlanService workflowPlans) {
         this.verification = verification;
@@ -136,6 +137,32 @@ public class TrustController {
     public ApiResponse<WorkflowPlanView> workflowConfirm(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID workflowId,
                                                          @Valid @RequestBody ConfirmPayment req) {
         return ApiResponse.ok(workflowPlans.confirm(me, orgId, workflowId, req));
+    }
+
+    @PostMapping("/api/v1/connect/orgs/{orgId}/workflows/{workflowId}/plan/trial")
+    @Operation(summary = "Start the organization's one free trial on this workflow (when ExiWave offers one)")
+    public ApiResponse<WorkflowPlanView> workflowTrial(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID workflowId) {
+        return ApiResponse.ok(workflowPlans.startTrial(me, orgId, workflowId));
+    }
+
+    @GetMapping("/api/v1/connect/review-times")
+    @Operation(summary = "How long business verification reviews took lately (median, last 90 days)")
+    public ApiResponse<ReviewTimes> reviewTimes() {
+        return ApiResponse.ok(connectSettings.reviewTimes());
+    }
+
+    @GetMapping("/api/v1/admin/connect-settings")
+    @Operation(summary = "Super administrators: Connect platform settings (first-workflow free trial days)")
+    public ApiResponse<java.util.Map<String, Object>> settings(@AuthenticationPrincipal AuthenticatedUser me) {
+        return ApiResponse.ok(connectSettings.adminView(me));
+    }
+
+    public record TrialDays(@jakarta.validation.constraints.Min(0) @jakarta.validation.constraints.Max(30) int days, @jakarta.validation.constraints.NotBlank String reason) {}
+
+    @PutMapping("/api/v1/admin/connect-settings/workflow-trial-days")
+    @Operation(summary = "Super administrators: free trial for an organization's first workflow, in days (0 = off). Audited.")
+    public ApiResponse<java.util.Map<String, Object>> trialDays(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody TrialDays req) {
+        return ApiResponse.ok(connectSettings.setTrialDays(me, req.days(), req.reason()));
     }
 
     @PostMapping("/api/v1/admin/workflows/{workflowId}/plan/complimentary")

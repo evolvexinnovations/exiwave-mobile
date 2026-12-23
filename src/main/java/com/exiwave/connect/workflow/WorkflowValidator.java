@@ -162,6 +162,50 @@ public final class WorkflowValidator {
                 if (h == null || h < 1 || h > 720) out.add(Issue.error(n.id(), "\"" + label(n) + "\": 'Expires after' must be 1 to 720 hours."));
             }
         }
+        // 23 Dec (workflow audit F7): new steps
+        for (Node n : nodes) {
+            NodeType t = NodeType.parse(n.type()).orElse(null);
+            if (t == null) continue;
+            Map<String, Object> c = n.cfg();
+            switch (t) {
+                case WAIT -> {
+                    if (chat) out.add(Issue.error(n.id(), "\"" + label(n) + "\": the customer is waiting in a chat, so Wait can't be used there. Use it in a background workflow (schedule, form, API, webhook or manual)."));
+                    Integer a = intOrNull(c.get("amount"));
+                    String unit = c.get("unit") == null ? "" : String.valueOf(c.get("unit"));
+                    long minutes = a == null ? -1 : switch (unit) { case "MINUTES" -> a; case "HOURS" -> a * 60L; case "DAYS" -> a * 1440L; default -> -1; };
+                    if (minutes < 1 || minutes > 30L * 1440) out.add(Issue.error(n.id(), "\"" + label(n) + "\": wait between 1 minute and 30 days."));
+                }
+                case PARALLEL -> {
+                    if (chat) out.add(Issue.error(n.id(), "\"" + label(n) + "\": a chat follows one path, so 'Do at the same time' can't be used there."));
+                    List<Edge> each = outgoing.getOrDefault(n.id(), List.of()).stream().filter(e -> "each".equals(e.port())).toList();
+                    if (each.isEmpty()) out.add(Issue.error(n.id(), "\"" + label(n) + "\": connect the steps to run to 'Each'."));
+                    if (each.size() > MAX_PARALLEL) out.add(Issue.error(n.id(), "\"" + label(n) + "\": at most " + MAX_PARALLEL + " steps can run at the same time."));
+                    for (Edge e : each) {
+                        Node child = byId.get(e.target());
+                        NodeType ct = child == null ? null : NodeType.parse(child.type()).orElse(null);
+                        if (ct == null) continue;
+                        if (ct.kind() != NodeType.Kind.ACTION || ct == NodeType.APPROVAL)
+                            out.add(Issue.error(child.id(), "\"" + label(child) + "\": only action steps (email, SMS, Call API, tasks…) can run at the same time."));
+                        if (!outgoing.getOrDefault(child.id(), List.of()).isEmpty())
+                            out.add(Issue.error(child.id(), "\"" + label(child) + "\" runs at the same time as others: connect what comes next to 'All done' of \"" + label(n) + "\", not to this step."));
+                    }
+                }
+                case SEND_MEDIA -> {
+                    Object img = c.get("imageUrl");
+                    if (img != null && !String.valueOf(img).isBlank() && !String.valueOf(img).matches("https?://[^\\s]+/public/catalog/images/[0-9a-f-]{36}"))
+                        out.add(Issue.error(n.id(), "\"" + label(n) + "\": upload the photo to ExiWave with the Upload button (photos on other servers aren't shown in the chat)."));
+                }
+                case PAYMENT_LINK -> {
+                    Object amt = c.get("amount");
+                    String s = amt == null ? "" : String.valueOf(amt).trim();
+                    if (!s.isEmpty() && !s.contains("{{")) {
+                        Long paise = com.exiwave.connect.engine.NodeHandlers.rupeesToPaise(s);
+                        if (paise == null || paise < 100) out.add(Issue.error(n.id(), "\"" + label(n) + "\": the amount must be at least ₹1, e.g. 499 or 1,299.50."));
+                    }
+                }
+                default -> { }
+            }
+        }
         if (chat) {
             Map<String, Integer> perPort = new HashMap<>();
             for (Edge e : def.edges()) if (perPort.merge(e.source() + "\u0000" + e.port(), 1, Integer::sum) == 2)
@@ -182,9 +226,16 @@ public final class WorkflowValidator {
     }
 
     static final int MAX_CALLS_BEFORE_REPLY = 5;
+    static final int MAX_PARALLEL = 5;
+
+    private static Integer intOrNull(Object o) {
+        if (o instanceof Number n) return n.intValue();
+        String s = o == null ? "" : String.valueOf(o).trim();
+        return s.matches("\\d{1,6}") ? Integer.valueOf(s) : null;
+    }
 
     private static boolean callsOutside(NodeType t) {
-        return switch (t) { case CALL_API, ORDER_LOOKUP, ORDER_UPDATE, SEND_EMAIL, SEND_SMS -> true; default -> false; };
+        return t.remote();
     }
 
     /** Most outside calls on any path from {@code id} until the conversation pauses (a question/menu) or ends. DAG: memoised. */

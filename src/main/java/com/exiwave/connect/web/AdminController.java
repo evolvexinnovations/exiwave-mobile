@@ -78,6 +78,8 @@ public class AdminController {
     @GetMapping("/users") public ApiResponse<PageResponse<AdminUserView>> users(@AuthenticationPrincipal AuthenticatedUser me, @RequestParam(required = false) String q, @RequestParam(required = false) String state, @RequestParam(required = false) String role, @RequestParam(required = false) UUID orgId, @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "25") int size) { return ApiResponse.ok(users.list(me, q, state, role, orgId, page, size)); }
     @GetMapping("/users/{id}") public ApiResponse<AdminUserView> user(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) { return ApiResponse.ok(users.get(me, id)); }
     @PutMapping("/users/{id}/platform-role") public ApiResponse<AdminUserView> platformRole(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id, @RequestBody GrantPlatformRole req) { return ApiResponse.ok(users.setPlatformRole(me, id, req.role())); }
+    @PostMapping("/users/{id}/remove") public ApiResponse<AdminUserView> removeUser(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id, @Valid @RequestBody RemoveUser req) { return ApiResponse.ok(users.remove(me, id, req)); }
+    @PostMapping("/users/{id}/delete") public ApiResponse<Void> deleteUser(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id, @Valid @RequestBody DeleteUser req) { users.deleteNow(me, id, req); return ApiResponse.ok(); }
     @PostMapping("/users/{id}/suspension") public ApiResponse<AdminUserView> suspend(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id, @Valid @RequestBody SuspendUser req) { return ApiResponse.ok(users.suspend(me, id, req)); }
 
     // ---- cross-organization inventories

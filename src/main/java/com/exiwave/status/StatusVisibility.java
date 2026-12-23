@@ -7,6 +7,7 @@ import org.springframework.stereotype.Component;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -52,8 +53,23 @@ public class StatusVisibility implements StatusMediaAccess {
     @Override
     public boolean canViewStatus(UUID statusId, UUID viewer) {
         Instant now = clock.instant();
-        return posts.findById(statusId)
-                .filter(p -> p.isVisible(now) || (p.getAuthorId().equals(viewer) && p.isAliveForAuthor(now)))
+        Optional<StatusPost> post = posts.findById(statusId);
+        if (post.isEmpty()) return channelStatusMedia(statusId, viewer, now);
+        return post.filter(p -> p.isVisible(now) || (p.getAuthorId().equals(viewer) && p.isAliveForAuthor(now)))
                 .map(p -> canView(p, viewer)).orElse(false);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false) private org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+    /**
+     * 23 Dec: a channel's Status photo / video (channels are public): anyone may fetch it while the status is live, the
+     * channel is open and they haven't blocked it. (SQL here, not a call into the channels module, to keep the
+     * transfer → status → channels beans free of a cycle; same rule as ChannelStatusService.canViewMedia.)
+     */
+    private boolean channelStatusMedia(UUID statusId, UUID viewer, Instant now) {
+        if (jdbc == null) return false;
+        return Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from channel_status s join channel c on c.id = s.channel_id "
+                + "where s.id = ? and s.deleted_at is null and s.expires_at > ? and c.deleted_at is null "
+                + "and not exists (select 1 from channel_block b where b.user_id = ? and b.channel_id = c.id))", Boolean.class, statusId, java.sql.Timestamp.from(now), viewer));
     }
 }
