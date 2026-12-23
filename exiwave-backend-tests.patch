@@ -1,0 +1,591 @@
+diff --git a/pom.xml b/pom.xml
+index 5ef67c9..18955b8 100644
+--- a/pom.xml
++++ b/pom.xml
+@@ -235,10 +235,23 @@
+             <param>com.exiwave.common.crypto.Hashing</param>
+             <param>com.exiwave.common.security.JwtService</param>
+             <param>com.exiwave.transfer.TransferService</param>
++            <param>com.exiwave.games.Elo</param>
++            <param>com.exiwave.games.engine.TicTacToeEngine</param>
++            <param>com.exiwave.games.engine.RpsEngine</param>
++            <param>com.exiwave.games.room.MultiplayerElo</param>
++            <param>com.exiwave.games.room.engine.LudoEngine</param>
+           </targetClasses>
++          <timeoutConstant>4000</timeoutConstant>
++          <threads>4</threads>
+           <targetTests>
+             <param>com.exiwave.privacy.PolicyEvaluatorTest</param>
+             <param>com.exiwave.privacy.PolicyEvaluatorWindowTest</param>
++            <param>com.exiwave.privacy.PolicyEvaluatorVideoCallTest</param>
++            <param>com.exiwave.games.EloAndRatingTest</param>
++            <param>com.exiwave.games.TicTacToeEngineTest</param>
++            <param>com.exiwave.games.RpsEngineTest</param>
++            <param>com.exiwave.games.room.MultiplayerEloTest</param>
++            <param>com.exiwave.games.room.engine.LudoEngineTest</param>
+             <param>com.exiwave.messaging.MessageDeliveryTest</param>
+             <param>com.exiwave.assistant.TimeExpressionParserTest</param>
+             <param>com.exiwave.assistant.RuleBasedIntentParserTest</param>
+@@ -247,6 +260,8 @@
+             <param>com.exiwave.common.crypto.HashingTest</param>
+             <param>com.exiwave.transfer.TransferServiceTest</param>
+             <param>com.exiwave.transfer.TransferSanitizeTest</param>
++            <param>com.exiwave.transfer.TransferServiceMutationTest</param>
++            <param>com.exiwave.privacy.PolicyEvaluatorMutationTest</param>
+           </targetTests>
+           <outputFormats>
+             <param>HTML</param>
+diff --git a/src/test/java/com/exiwave/privacy/PolicyEvaluatorMutationTest.java b/src/test/java/com/exiwave/privacy/PolicyEvaluatorMutationTest.java
+new file mode 100644
+index 0000000..108a0d0
+--- /dev/null
++++ b/src/test/java/com/exiwave/privacy/PolicyEvaluatorMutationTest.java
+@@ -0,0 +1,252 @@
++package com.exiwave.privacy;
++
++import org.junit.jupiter.api.Test;
++
++import java.time.*;
++import java.util.List;
++import java.util.UUID;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++/**
++ * Targeted tests written from surviving PIT mutants of {@link PolicyEvaluator}: per-person rule
++ * matching (right sender AND right channel), temporary overrides (channel, expiry, mode), the
++ * VIDEO_CALL specialisation, DND / quiet-hours switches and the notification-only path.
++ */
++class PolicyEvaluatorMutationTest {
++    private static final UUID ME = UUID.randomUUID();
++    private static final UUID SENDER = UUID.randomUUID();
++    private static final UUID OTHER = UUID.randomUUID();
++    private static final PolicyEvaluator.Relationship CONTACT = new PolicyEvaluator.Relationship(true, false, false);
++    private static final PolicyEvaluator.Relationship STRANGER = new PolicyEvaluator.Relationship(false, false, false);
++    private static final Instant NOON = LocalDateTime.parse("2026-10-21T12:00:00").atZone(ZoneId.of("UTC")).toInstant(); // Wednesday
++
++    private static PolicySnapshot policy(BasePolicy call, BasePolicy msg, String unknown, boolean callSched, boolean quiet, LocalTime qs, LocalTime qe,
++                                         boolean dnd, Instant dndUntil, List<PolicySnapshot.PersonRule> rules,
++                                         List<PolicySnapshot.ScheduleWindow> windows, List<PolicySnapshot.TemporaryOverride> overrides) {
++        return new PolicySnapshot(ME, 3, call, msg, unknown, callSched, false, quiet, qs, qe, dnd, dndUntil, "UTC", true, rules, windows, overrides);
++    }
++
++    private static PolicySnapshot open() {
++        return policy(BasePolicy.EVERYONE, BasePolicy.EVERYONE, "ALLOW", false, false, null, null, false, null, List.of(), List.of(), List.of());
++    }
++
++    private static PolicySnapshot withRules(PolicySnapshot p, PolicySnapshot.PersonRule... r) {
++        return new PolicySnapshot(p.userId(), p.version(), p.callBase(), p.messageBase(), p.unknownContactMode(), p.callScheduleEnabled(), p.messageScheduleEnabled(),
++                p.quietHoursEnabled(), p.quietStart(), p.quietEnd(), p.dndEnabled(), p.dndUntil(), p.timezone(), p.readReceiptsEnabled(), List.of(r), p.windows(), p.overrides());
++    }
++
++    private static PolicySnapshot withOverrides(PolicySnapshot p, PolicySnapshot.TemporaryOverride... o) {
++        return new PolicySnapshot(p.userId(), p.version(), p.callBase(), p.messageBase(), p.unknownContactMode(), p.callScheduleEnabled(), p.messageScheduleEnabled(),
++                p.quietHoursEnabled(), p.quietStart(), p.quietEnd(), p.dndEnabled(), p.dndUntil(), p.timezone(), p.readReceiptsEnabled(), p.personRules(), p.windows(), List.of(o));
++    }
++
++    private static Decision eval(PolicySnapshot p, UUID sender, PolicyEvaluator.Relationship rel, Channel ch) {
++        return PolicyEvaluator.evaluate(p, sender, rel, ch, NOON);
++    }
++
++    // ---- person rules must match the sender AND the channel ----
++
++    @Test
++    void denyRuleForAnotherPerson_doesNotAffectSender() {
++        var p = withRules(open(), new PolicySnapshot.PersonRule(OTHER, Channel.CALL, false, false, false));
++        assertThat(eval(p, SENDER, CONTACT, Channel.CALL).authorized()).isTrue();
++        assertThat(eval(p, OTHER, CONTACT, Channel.CALL).reason()).isEqualTo(Decision.Reason.PERSON_DENIED);
++    }
++
++    @Test
++    void allowRuleForAnotherPerson_doesNotSelectSender() {
++        var base = policy(BasePolicy.SELECTED_PEOPLE_ONLY, BasePolicy.EVERYONE, "ALLOW", false, false, null, null, false, null, List.of(), List.of(), List.of());
++        var p = withRules(base, new PolicySnapshot.PersonRule(OTHER, Channel.CALL, true, false, false));
++        assertThat(eval(p, SENDER, CONTACT, Channel.CALL).reason()).isEqualTo(Decision.Reason.NOT_SELECTED);
++        assertThat(eval(p, OTHER, STRANGER, Channel.CALL).authorized()).isTrue();
++    }
++
++    @Test
++    void explicitAllowRule_bypassFlagsOnlyApplyWhenAllowIsTrue() {
++        // a rule with allow=false short-circuits to PERSON_DENIED before bypass flags matter
++        var p = withRules(open(), new PolicySnapshot.PersonRule(SENDER, Channel.CALL, false, true, true));
++        assertThat(eval(p, SENDER, CONTACT, Channel.CALL).reason()).isEqualTo(Decision.Reason.PERSON_DENIED);
++    }
++
++    @Test
++    void unknownRejected_butExplicitAllowRuleLetsStrangerIn() {
++        var base = policy(BasePolicy.EVERYONE, BasePolicy.EVERYONE, "REJECT", false, false, null, null, false, null, List.of(), List.of(), List.of());
++        assertThat(eval(base, SENDER, STRANGER, Channel.MESSAGE).reason()).isEqualTo(Decision.Reason.UNKNOWN_REJECTED);
++        var allowed = withRules(base, new PolicySnapshot.PersonRule(SENDER, Channel.MESSAGE, true, false, false));
++        assertThat(eval(allowed, SENDER, STRANGER, Channel.MESSAGE).authorized()).isTrue();
++        // an allow rule on a different channel is not an explicit allow for messages
++        var wrongChannel = withRules(base, new PolicySnapshot.PersonRule(SENDER, Channel.CALL, true, false, false));
++        assertThat(eval(wrongChannel, SENDER, STRANGER, Channel.MESSAGE).reason()).isEqualTo(Decision.Reason.UNKNOWN_REJECTED);
++        // unknownContactMode ALLOW lets strangers message
++        assertThat(eval(open(), SENDER, STRANGER, Channel.MESSAGE).authorized()).isTrue();
++    }
++
++    // ---- temporary overrides ----
++
++    @Test
++    void closedOverride_deniesOnlyItsChannel_andOnlyUntilExpiry() {
++        var closedCall = new PolicySnapshot.TemporaryOverride(UUID.randomUUID(), Channel.CALL, "CLOSED", NOON.plus(Duration.ofHours(1)));
++        var p = withOverrides(open(), closedCall);
++        assertThat(eval(p, SENDER, CONTACT, Channel.CALL).reason()).isEqualTo(Decision.Reason.OVERRIDE_CLOSED);
++        assertThat(eval(p, SENDER, CONTACT, Channel.MESSAGE).authorized()).isTrue();
++        var expired = withOverrides(open(), new PolicySnapshot.TemporaryOverride(UUID.randomUUID(), Channel.CALL, "CLOSED", NOON.minusSeconds(1)));
++        assertThat(eval(expired, SENDER, CONTACT, Channel.CALL).authorized()).isTrue();
++        var ending = withOverrides(open(), new PolicySnapshot.TemporaryOverride(UUID.randomUUID(), Channel.CALL, "CLOSED", NOON));
++        assertThat(eval(ending, SENDER, CONTACT, Channel.CALL).authorized()).as("until is exclusive").isTrue();
++    }
++
++    @Test
++    void closedOverride_isBypassedByScheduleBypassRule() {
++        var closed = withOverrides(open(), new PolicySnapshot.TemporaryOverride(UUID.randomUUID(), Channel.CALL, "CLOSED", NOON.plus(Duration.ofHours(1))));
++        var vip = withRules(closed, new PolicySnapshot.PersonRule(SENDER, Channel.CALL, true, true, false));
++        assertThat(eval(vip, SENDER, CONTACT, Channel.CALL).authorized()).isTrue();
++        var plainAllow = withRules(closed, new PolicySnapshot.PersonRule(SENDER, Channel.CALL, true, false, false));
++        assertThat(eval(plainAllow, SENDER, CONTACT, Channel.CALL).reason()).isEqualTo(Decision.Reason.OVERRIDE_CLOSED);
++    }
++
++    @Test
++    void openOverride_ignoresScheduleOnlyOnItsOwnChannel() {
++        // Schedule enabled with NO windows => always outside schedule.
++        var sched = policy(BasePolicy.EVERYONE, BasePolicy.EVERYONE, "ALLOW", true, false, null, null, false, null, List.of(), List.of(), List.of());
++        assertThat(eval(sched, SENDER, CONTACT, Channel.CALL).reason()).isEqualTo(Decision.Reason.OUTSIDE_SCHEDULE);
++        var open = withOverrides(sched, new PolicySnapshot.TemporaryOverride(UUID.randomUUID(), Channel.CALL, "OPEN", NOON.plus(Duration.ofHours(1))));
++        assertThat(eval(open, SENDER, CONTACT, Channel.CALL).authorized()).isTrue();
++        var otherChannel = withOverrides(sched, new PolicySnapshot.TemporaryOverride(UUID.randomUUID(), Channel.MESSAGE, "OPEN", NOON.plus(Duration.ofHours(1))));
++        assertThat(eval(otherChannel, SENDER, CONTACT, Channel.CALL).reason()).isEqualTo(Decision.Reason.OUTSIDE_SCHEDULE);
++        var expiredOpen = withOverrides(sched, new PolicySnapshot.TemporaryOverride(UUID.randomUUID(), Channel.CALL, "OPEN", NOON.minusSeconds(5)));
++        assertThat(eval(expiredOpen, SENDER, CONTACT, Channel.CALL).reason()).isEqualTo(Decision.Reason.OUTSIDE_SCHEDULE);
++        var bypass = withRules(sched, new PolicySnapshot.PersonRule(SENDER, Channel.CALL, true, true, false));
++        assertThat(eval(bypass, SENDER, CONTACT, Channel.CALL).authorized()).isTrue();
++    }
++
++    // ---- DND / quiet hours ----
++
++    @Test
++    void dnd_blocksCalls_silencesMessages_untilItEnds() {
++        var forever = policy(BasePolicy.EVERYONE, BasePolicy.EVERYONE, "ALLOW", false, false, null, null, true, null, List.of(), List.of(), List.of());
++        assertThat(eval(forever, SENDER, CONTACT, Channel.CALL).reason()).isEqualTo(Decision.Reason.DO_NOT_DISTURB);
++        assertThat(eval(forever, SENDER, CONTACT, Channel.CALL).authorized()).isFalse();
++        var msg = eval(forever, SENDER, CONTACT, Channel.MESSAGE);
++        assertThat(msg.authorized()).isTrue();
++        assertThat(msg.notifyAllowed()).isFalse();
++        var future = policy(BasePolicy.EVERYONE, BasePolicy.EVERYONE, "ALLOW", false, false, null, null, true, NOON.plusSeconds(60), List.of(), List.of(), List.of());
++        assertThat(eval(future, SENDER, CONTACT, Channel.CALL).reason()).isEqualTo(Decision.Reason.DO_NOT_DISTURB);
++        var past = policy(BasePolicy.EVERYONE, BasePolicy.EVERYONE, "ALLOW", false, false, null, null, true, NOON.minusSeconds(60), List.of(), List.of(), List.of());
++        assertThat(eval(past, SENDER, CONTACT, Channel.CALL).authorized()).isTrue();
++        var off = policy(BasePolicy.EVERYONE, BasePolicy.EVERYONE, "ALLOW", false, false, null, null, false, null, List.of(), List.of(), List.of());
++        assertThat(eval(off, SENDER, CONTACT, Channel.CALL).notifyAllowed()).isTrue();
++    }
++
++    @Test
++    void dnd_isBypassedByQuietBypassRule_onlyWhenAllowed() {
++        var dnd = policy(BasePolicy.EVERYONE, BasePolicy.EVERYONE, "ALLOW", false, false, null, null, true, null, List.of(), List.of(), List.of());
++        var vip = withRules(dnd, new PolicySnapshot.PersonRule(SENDER, Channel.CALL, true, false, true));
++        assertThat(eval(vip, SENDER, CONTACT, Channel.CALL).authorized()).isTrue();
++        var noBypass = withRules(dnd, new PolicySnapshot.PersonRule(SENDER, Channel.CALL, true, true, false));
++        assertThat(eval(noBypass, SENDER, CONTACT, Channel.CALL).reason()).isEqualTo(Decision.Reason.DO_NOT_DISTURB);
++    }
++
++    @Test
++    void quietHours_silenceButAllow_requireAllThreeSettings() {
++        var q = policy(BasePolicy.EVERYONE, BasePolicy.EVERYONE, "ALLOW", false, true, LocalTime.of(11, 0), LocalTime.of(13, 0), false, null, List.of(), List.of(), List.of());
++        var d = eval(q, SENDER, CONTACT, Channel.MESSAGE);
++        assertThat(d.authorized()).isTrue();
++        assertThat(d.notifyAllowed()).isFalse();
++        assertThat(d.reason()).isEqualTo(Decision.Reason.QUIET_HOURS);
++        var disabled = policy(BasePolicy.EVERYONE, BasePolicy.EVERYONE, "ALLOW", false, false, LocalTime.of(11, 0), LocalTime.of(13, 0), false, null, List.of(), List.of(), List.of());
++        assertThat(eval(disabled, SENDER, CONTACT, Channel.MESSAGE).notifyAllowed()).isTrue();
++        var noStart = policy(BasePolicy.EVERYONE, BasePolicy.EVERYONE, "ALLOW", false, true, null, LocalTime.of(13, 0), false, null, List.of(), List.of(), List.of());
++        assertThat(eval(noStart, SENDER, CONTACT, Channel.MESSAGE).notifyAllowed()).isTrue();
++        var noEnd = policy(BasePolicy.EVERYONE, BasePolicy.EVERYONE, "ALLOW", false, true, LocalTime.of(11, 0), null, false, null, List.of(), List.of(), List.of());
++        assertThat(eval(noEnd, SENDER, CONTACT, Channel.MESSAGE).notifyAllowed()).isTrue();
++        var vip = withRules(q, new PolicySnapshot.PersonRule(SENDER, Channel.MESSAGE, true, false, true));
++        assertThat(eval(vip, SENDER, CONTACT, Channel.MESSAGE).notifyAllowed()).isTrue();
++        var outside = policy(BasePolicy.EVERYONE, BasePolicy.EVERYONE, "ALLOW", false, true, LocalTime.of(20, 0), LocalTime.of(22, 0), false, null, List.of(), List.of(), List.of());
++        assertThat(eval(outside, SENDER, CONTACT, Channel.MESSAGE).notifyAllowed()).isTrue();
++    }
++
++    // ---- VIDEO_CALL ----
++
++    @Test
++    void videoCall_inheritsCallDenials() {
++        var nobody = policy(BasePolicy.NOBODY, BasePolicy.EVERYONE, "ALLOW", false, false, null, null, false, null, List.of(), List.of(), List.of());
++        assertThat(eval(nobody, SENDER, CONTACT, Channel.VIDEO_CALL).reason()).isEqualTo(Decision.Reason.BASE_NOBODY);
++        assertThat(eval(open(), SENDER, CONTACT, Channel.VIDEO_CALL).authorized()).isTrue();
++        var self = eval(open(), ME, CONTACT, Channel.VIDEO_CALL);
++        assertThat(self.reason()).isEqualTo(Decision.Reason.SELF);
++    }
++
++    @Test
++    void videoCall_personRuleDeniesVideoOnly() {
++        var p = withRules(open(), new PolicySnapshot.PersonRule(SENDER, Channel.VIDEO_CALL, false, false, false));
++        assertThat(eval(p, SENDER, CONTACT, Channel.VIDEO_CALL).reason()).isEqualTo(Decision.Reason.PERSON_DENIED);
++        assertThat(eval(p, SENDER, CONTACT, Channel.CALL).authorized()).as("audio still allowed").isTrue();
++        assertThat(eval(p, OTHER, CONTACT, Channel.VIDEO_CALL).authorized()).as("rule is per person").isTrue();
++        var onCallOnly = withRules(open(), new PolicySnapshot.PersonRule(SENDER, Channel.CALL, true, false, false));
++        assertThat(eval(onCallOnly, SENDER, CONTACT, Channel.VIDEO_CALL).authorized()).isTrue();
++    }
++
++    @Test
++    void videoCall_personWindow_isEnforcedInRecipientTimezone() {
++        var window = new PolicySnapshot.PersonRule(SENDER, Channel.VIDEO_CALL, true, false, false, LocalTime.of(18, 0), LocalTime.of(21, 0));
++        var p = withRules(open(), window);
++        assertThat(eval(p, SENDER, CONTACT, Channel.VIDEO_CALL).reason()).isEqualTo(Decision.Reason.PERSON_OUTSIDE_WINDOW); // 12:00 UTC
++        var evening = LocalDateTime.parse("2026-10-21T19:30:00").atZone(ZoneId.of("UTC")).toInstant();
++        assertThat(PolicyEvaluator.evaluate(p, SENDER, CONTACT, Channel.VIDEO_CALL, evening).authorized()).isTrue();
++        // allow rule without window never restricts
++        var noWindow = withRules(open(), new PolicySnapshot.PersonRule(SENDER, Channel.VIDEO_CALL, true, false, false));
++        assertThat(eval(noWindow, SENDER, CONTACT, Channel.VIDEO_CALL).authorized()).isTrue();
++    }
++
++    @Test
++    void videoCall_closedOverride_blocksVideoUntilExpiry() {
++        var closed = withOverrides(open(), new PolicySnapshot.TemporaryOverride(UUID.randomUUID(), Channel.VIDEO_CALL, "CLOSED", NOON.plusSeconds(600)));
++        assertThat(eval(closed, SENDER, CONTACT, Channel.VIDEO_CALL).reason()).isEqualTo(Decision.Reason.OVERRIDE_CLOSED);
++        assertThat(eval(closed, SENDER, CONTACT, Channel.CALL).authorized()).isTrue();
++        var expired = withOverrides(open(), new PolicySnapshot.TemporaryOverride(UUID.randomUUID(), Channel.VIDEO_CALL, "CLOSED", NOON.minusSeconds(1)));
++        assertThat(eval(expired, SENDER, CONTACT, Channel.VIDEO_CALL).authorized()).isTrue();
++        var openMode = withOverrides(open(), new PolicySnapshot.TemporaryOverride(UUID.randomUUID(), Channel.VIDEO_CALL, "OPEN", NOON.plusSeconds(600)));
++        assertThat(eval(openMode, SENDER, CONTACT, Channel.VIDEO_CALL).authorized()).isTrue();
++        var closedMsg = withOverrides(open(), new PolicySnapshot.TemporaryOverride(UUID.randomUUID(), Channel.MESSAGE, "CLOSED", NOON.plusSeconds(600)));
++        assertThat(eval(closedMsg, SENDER, CONTACT, Channel.VIDEO_CALL).authorized()).isTrue();
++    }
++
++    // ---- notifyNow ----
++
++    @Test
++    void notifyNow_respectsDndQuietAndBypass() {
++        var plain = open();
++        assertThat(PolicyEvaluator.notifyNow(plain, SENDER, NOON)).isTrue();
++        var dnd = policy(BasePolicy.EVERYONE, BasePolicy.EVERYONE, "ALLOW", false, false, null, null, true, null, List.of(), List.of(), List.of());
++        assertThat(PolicyEvaluator.notifyNow(dnd, SENDER, NOON)).isFalse();
++        var dndEnded = policy(BasePolicy.EVERYONE, BasePolicy.EVERYONE, "ALLOW", false, false, null, null, true, NOON.minusSeconds(1), List.of(), List.of(), List.of());
++        assertThat(PolicyEvaluator.notifyNow(dndEnded, SENDER, NOON)).isTrue();
++        var quiet = policy(BasePolicy.EVERYONE, BasePolicy.EVERYONE, "ALLOW", false, true, LocalTime.of(11, 0), LocalTime.of(13, 0), false, null, List.of(), List.of(), List.of());
++        assertThat(PolicyEvaluator.notifyNow(quiet, SENDER, NOON)).isFalse();
++        var quietOff = policy(BasePolicy.EVERYONE, BasePolicy.EVERYONE, "ALLOW", false, false, LocalTime.of(11, 0), LocalTime.of(13, 0), false, null, List.of(), List.of(), List.of());
++        assertThat(PolicyEvaluator.notifyNow(quietOff, SENDER, NOON)).isTrue();
++        var noEnd = policy(BasePolicy.EVERYONE, BasePolicy.EVERYONE, "ALLOW", false, true, LocalTime.of(11, 0), null, false, null, List.of(), List.of(), List.of());
++        assertThat(PolicyEvaluator.notifyNow(noEnd, SENDER, NOON)).isTrue();
++        var noStart = policy(BasePolicy.EVERYONE, BasePolicy.EVERYONE, "ALLOW", false, true, null, LocalTime.of(13, 0), false, null, List.of(), List.of(), List.of());
++        assertThat(PolicyEvaluator.notifyNow(noStart, SENDER, NOON)).isTrue();
++        // bypass: only an ALLOW rule of THIS sender with bypassQuietHours
++        assertThat(PolicyEvaluator.notifyNow(withRules(dnd, new PolicySnapshot.PersonRule(SENDER, Channel.MESSAGE, true, false, true)), SENDER, NOON)).isTrue();
++        assertThat(PolicyEvaluator.notifyNow(withRules(dnd, new PolicySnapshot.PersonRule(OTHER, Channel.MESSAGE, true, false, true)), SENDER, NOON)).isFalse();
++        assertThat(PolicyEvaluator.notifyNow(withRules(dnd, new PolicySnapshot.PersonRule(SENDER, Channel.MESSAGE, false, false, true)), SENDER, NOON)).isFalse();
++        assertThat(PolicyEvaluator.notifyNow(withRules(dnd, new PolicySnapshot.PersonRule(SENDER, Channel.MESSAGE, true, true, false)), SENDER, NOON)).isFalse();
++    }
++
++    // ---- window helpers ----
++
++    @Test
++    void inWindow_edgeCases() {
++        assertThat(PolicyEvaluator.inWindow(LocalTime.of(3, 0), LocalTime.of(9, 0), LocalTime.of(9, 0))).as("start==end is whole day").isTrue();
++        assertThat(PolicyEvaluator.inWindow(LocalTime.of(9, 0), LocalTime.of(9, 0), LocalTime.of(17, 0))).as("start inclusive").isTrue();
++        assertThat(PolicyEvaluator.inWindow(LocalTime.of(17, 0), LocalTime.of(9, 0), LocalTime.of(17, 0))).as("end exclusive").isFalse();
++        assertThat(PolicyEvaluator.inWindow(LocalTime.of(23, 30), LocalTime.of(22, 0), LocalTime.of(6, 0))).isTrue();
++        assertThat(PolicyEvaluator.inWindow(LocalTime.of(5, 59), LocalTime.of(22, 0), LocalTime.of(6, 0))).isTrue();
++        assertThat(PolicyEvaluator.inWindow(LocalTime.of(6, 0), LocalTime.of(22, 0), LocalTime.of(6, 0))).isFalse();
++        assertThat(PolicyEvaluator.inWindow(LocalTime.of(12, 0), LocalTime.of(22, 0), LocalTime.of(6, 0))).isFalse();
++    }
++}
+diff --git a/src/test/java/com/exiwave/transfer/TransferServiceMutationTest.java b/src/test/java/com/exiwave/transfer/TransferServiceMutationTest.java
+new file mode 100644
+index 0000000..4ec4b31
+--- /dev/null
++++ b/src/test/java/com/exiwave/transfer/TransferServiceMutationTest.java
+@@ -0,0 +1,290 @@
++package com.exiwave.transfer;
++
++import com.exiwave.common.config.ExiWaveProperties;
++import com.exiwave.common.error.ApiException;
++import com.exiwave.common.ratelimit.RateLimiter;
++import com.exiwave.common.security.AuthenticatedUser;
++import com.exiwave.groups.GroupMembershipQuery;
++import com.exiwave.privacy.CommunicationAuthorizationService;
++import com.exiwave.privacy.Decision;
++import io.micrometer.core.instrument.MeterRegistry;
++import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.extension.ExtendWith;
++import org.mockito.Mock;
++import org.mockito.junit.jupiter.MockitoExtension;
++import org.mockito.junit.jupiter.MockitoSettings;
++import org.mockito.quality.Strictness;
++import org.springframework.data.domain.PageRequest;
++
++import java.time.Clock;
++import java.time.Duration;
++import java.time.Instant;
++import java.time.ZoneOffset;
++import java.util.List;
++import java.util.Optional;
++import java.util.UUID;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.ArgumentMatchers.anyInt;
++import static org.mockito.ArgumentMatchers.anyLong;
++import static org.mockito.ArgumentMatchers.anyString;
++import static org.mockito.ArgumentMatchers.eq;
++import static org.mockito.Mockito.*;
++
++/**
++ * Tests written from surviving PIT mutants of {@link TransferService}: real metrics registry (so
++ * counters can be asserted), rate-limit calls, access rules in {@code authorized}, upload/expiry
++ * boundaries and the exact checks in {@code pinToStatus}.
++ */
++@ExtendWith(MockitoExtension.class)
++@MockitoSettings(strictness = Strictness.LENIENT)
++class TransferServiceMutationTest {
++    private static final long MAX = 1024;
++    @Mock TransferRepositories.Sessions sessions;
++    @Mock TransferBlobStore blobs;
++    @Mock CommunicationAuthorizationService authz;
++    @Mock GroupMembershipQuery groups;
++    @Mock RateLimiter rateLimiter;
++    @Mock ExiWaveProperties props;
++    @Mock StatusMediaAccess statusAccess;
++
++    private final Clock clock = Clock.fixed(Instant.parse("2026-10-21T10:00:00Z"), ZoneOffset.UTC);
++    private final MeterRegistry metrics = new SimpleMeterRegistry();
++    private TransferService service;
++    private final UUID me = UUID.randomUUID();
++    private final UUID peer = UUID.randomUUID();
++    private AuthenticatedUser principal;
++
++    @BeforeEach
++    void setUp() {
++        when(props.transfer()).thenReturn(new ExiWaveProperties.Transfer(MAX, Duration.ofHours(24), List.of("image/jpeg", "application/octet-stream")));
++        when(sessions.save(any(TransferSession.class))).thenAnswer(i -> i.getArgument(0));
++        when(authz.authorize(eq(me), eq(peer), any())).thenReturn(Decision.allow(true, Decision.Reason.ALLOWED, 1L));
++        service = new TransferService(sessions, blobs, authz, groups, rateLimiter, props, clock, metrics, statusAccess);
++        principal = new AuthenticatedUser(me, UUID.randomUUID(), UUID.randomUUID());
++    }
++
++    private TransferSession session(UUID sender, UUID recipient, UUID group, long size) {
++        Instant now = clock.instant();
++        return new TransferSession(sender, recipient, group, "a.jpg", "image/jpeg", size, null, now, now.plus(Duration.ofHours(24)));
++    }
++
++    private double count(String name) {
++        var c = metrics.find(name).counter();
++        return c == null ? 0 : c.count();
++    }
++
++    // ---- create ----
++
++    @Test
++    void create_rateLimitsPerUser_andCountsMetric() {
++        service.create(principal, new TransferService.CreateTransfer(peer, null, "a.jpg", "image/jpeg", 10, null));
++        verify(rateLimiter).check(eq("xfer:create:" + me), eq(120), eq(Duration.ofHours(1)));
++        assertThat(count("exiwave.transfer.created")).isEqualTo(1.0);
++    }
++
++    @Test
++    void create_rejectsOneByteOverTheLimit_butAllowsTheLimit() {
++        assertThat(service.create(principal, new TransferService.CreateTransfer(peer, null, "a.jpg", "image/jpeg", MAX, null)).declaredSize()).isEqualTo(MAX);
++        assertThatThrownBy(() -> service.create(principal, new TransferService.CreateTransfer(peer, null, "a.jpg", "image/jpeg", MAX + 1, null))).isInstanceOf(ApiException.class);
++    }
++
++    @Test
++    void create_openSessionCapIsExactlyFifty() {
++        when(sessions.countBySenderIdAndStateIn(eq(me), any())).thenReturn(50L);
++        assertThatThrownBy(() -> service.create(principal, new TransferService.CreateTransfer(peer, null, "a.jpg", "image/jpeg", 10, null))).isInstanceOf(ApiException.class);
++        when(sessions.countBySenderIdAndStateIn(eq(me), any())).thenReturn(49L);
++        assertThat(service.create(principal, new TransferService.CreateTransfer(peer, null, "a.jpg", "image/jpeg", 10, null)).state()).isEqualTo("CREATED");
++    }
++
++    @Test
++    void create_statusMedia_neverConsultsAuthorizationOrGroups_andGroupPathNeverTouchesAuthz() {
++        var s = service.create(principal, new TransferService.CreateTransfer(null, null, "s.bin", "application/octet-stream", 4, null, "status"));
++        assertThat(s.purpose()).isEqualTo("status");
++        verifyNoInteractions(authz, groups);
++        UUID gid = UUID.randomUUID();
++        when(groups.canPost(gid, me)).thenReturn(true);
++        service.create(principal, new TransferService.CreateTransfer(null, gid, "a.jpg", "image/jpeg", 4, null));
++        verify(groups).canPost(gid, me);
++        verify(authz, never()).authorize(any(), any(), any());
++    }
++
++    // ---- upload ----
++
++    @Test
++    void upload_expiredSession_rejected_andBoundaryIsInclusiveOfNow() {
++        var expired = new TransferSession(me, peer, null, "a.jpg", "image/jpeg", 2, null, clock.instant().minusSeconds(100), clock.instant().minusSeconds(1));
++        when(sessions.findById(expired.getId())).thenReturn(Optional.of(expired));
++        assertThatThrownBy(() -> service.upload(principal, expired.getId(), new byte[2])).isInstanceOf(ApiException.class);
++        verify(blobs, never()).put(any(), any());
++        var ending = new TransferSession(me, peer, null, "a.jpg", "image/jpeg", 2, null, clock.instant().minusSeconds(100), clock.instant());
++        when(sessions.findById(ending.getId())).thenReturn(Optional.of(ending));
++        assertThat(service.upload(principal, ending.getId(), new byte[2]).state()).isEqualTo("READY");
++    }
++
++    @Test
++    void upload_secondTimeRejected_andMetricsRecorded() {
++        var s = session(me, peer, null, 3);
++        when(sessions.findById(s.getId())).thenReturn(Optional.of(s));
++        service.upload(principal, s.getId(), new byte[]{1, 2, 3});
++        assertThat(count("exiwave.transfer.uploaded")).isEqualTo(1.0);
++        assertThat(metrics.find("exiwave.transfer.bytes").summary().totalAmount()).isEqualTo(3.0);
++        assertThatThrownBy(() -> service.upload(principal, s.getId(), new byte[]{1, 2, 3})).isInstanceOf(ApiException.class);
++        verify(blobs, times(1)).put(any(), any());
++    }
++
++    @Test
++    void upload_oneByteTooLargeRejected() {
++        var s = session(me, peer, null, 3);
++        when(sessions.findById(s.getId())).thenReturn(Optional.of(s));
++        assertThatThrownBy(() -> service.upload(principal, s.getId(), new byte[4])).isInstanceOf(ApiException.class);
++        verify(blobs, never()).put(any(), any());
++    }
++
++    // ---- download ----
++
++    @Test
++    void download_rateLimited_andCountedAndMarksDownloaded() {
++        var s = session(me, peer, null, 2);
++        s.uploaded(2, "d");
++        when(sessions.findById(s.getId())).thenReturn(Optional.of(s));
++        when(blobs.get(s.getId())).thenReturn(Optional.of(new byte[]{5, 6}));
++        var d = service.download(new AuthenticatedUser(peer, UUID.randomUUID(), UUID.randomUUID()), s.getId());
++        verify(rateLimiter).check(eq("xfer:download:" + peer), eq(300), eq(Duration.ofHours(1)));
++        assertThat(count("exiwave.transfer.downloaded")).isEqualTo(1.0);
++        assertThat(s.getDownloadCount()).isEqualTo(1);
++        assertThat(d.contentType()).isEqualTo("image/jpeg");
++        assertThat(d.fileName()).isEqualTo("a.jpg");
++    }
++
++    @Test
++    void download_notReady_doesNotConsumeRateLimit() {
++        var s = session(me, peer, null, 2);
++        when(sessions.findById(s.getId())).thenReturn(Optional.of(s));
++        assertThatThrownBy(() -> service.download(principal, s.getId())).isInstanceOf(ApiException.class);
++        verifyNoInteractions(rateLimiter);
++    }
++
++    // ---- access rules ----
++
++    @Test
++    void authorized_senderRecipientGroupMemberStatusViewer_andNobodyElse() {
++        var stranger = new AuthenticatedUser(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
++        UUID gid = UUID.randomUUID();
++        var groupSession = session(peer, null, gid, 2);
++        when(sessions.findById(groupSession.getId())).thenReturn(Optional.of(groupSession));
++        when(groups.isMember(gid, me)).thenReturn(true);
++        when(groups.isMember(gid, stranger.userId())).thenReturn(false);
++        assertThat(service.get(principal, groupSession.getId()).groupId()).isEqualTo(gid);
++        assertThatThrownBy(() -> service.get(stranger, groupSession.getId())).isInstanceOf(ApiException.class);
++
++        // A direct session must NOT consult group membership (groupId null) even if isMember would say yes.
++        var direct = session(peer, UUID.randomUUID(), null, 2);
++        when(sessions.findById(direct.getId())).thenReturn(Optional.of(direct));
++        when(groups.isMember(any(), any())).thenReturn(true);
++        assertThatThrownBy(() -> service.get(principal, direct.getId())).isInstanceOf(ApiException.class);
++
++        // Direct: a recipient id that is not me must not admit me.
++        var notMine = session(peer, UUID.randomUUID(), null, 2);
++        when(sessions.findById(notMine.getId())).thenReturn(Optional.of(notMine));
++        assertThatThrownBy(() -> service.get(principal, notMine.getId())).isInstanceOf(ApiException.class);
++    }
++
++    @Test
++    void complete_directRecipientCompletes_senderOnCreatedCancels_senderOnReadyCompletes() {
++        var created = session(me, peer, null, 2);
++        when(sessions.findById(created.getId())).thenReturn(Optional.of(created));
++        assertThat(service.complete(principal, created.getId()).state()).isEqualTo("CANCELLED");
++        var readyByRecipient = session(me, peer, null, 2);
++        // recipient on a CREATED session completes (not cancel): only the sender cancels
++        when(sessions.findById(readyByRecipient.getId())).thenReturn(Optional.of(readyByRecipient));
++        assertThat(service.complete(new AuthenticatedUser(peer, UUID.randomUUID(), UUID.randomUUID()), readyByRecipient.getId()).state()).isEqualTo("COMPLETED");
++    }
++
++    // ---- pinToStatus ----
++
++    @Test
++    void pinToStatus_expiredUpload_rejected_samePinIsIdempotent() {
++        UUID statusId = UUID.randomUUID();
++        Instant exp = clock.instant().plus(Duration.ofHours(24));
++        var expired = new TransferSession(me, null, null, "s.bin", "application/octet-stream", 4, null, clock.instant().minusSeconds(100), clock.instant().minusSeconds(1));
++        expired.markStatusPurpose(); expired.uploaded(4, "x");
++        when(sessions.findById(expired.getId())).thenReturn(Optional.of(expired));
++        assertThatThrownBy(() -> service.pinToStatus(me, expired.getId(), statusId, exp)).isInstanceOf(ApiException.class);
++
++        var s = new TransferSession(me, null, null, "s.bin", "application/octet-stream", 4, null, clock.instant(), clock.instant().plusSeconds(60));
++        s.markStatusPurpose(); s.uploaded(4, "x");
++        when(sessions.findById(s.getId())).thenReturn(Optional.of(s));
++        service.pinToStatus(me, s.getId(), statusId, exp);
++        service.pinToStatus(me, s.getId(), statusId, exp); // re-pin to the SAME status is allowed
++        assertThat(s.getStatusId()).isEqualTo(statusId);
++    }
++
++    // ---- release / expire / erase ----
++
++    @Test
++    void releaseStatusMedia_neverExpiresCompleted_butExpiresReadyAndCreated() {
++        var created = new TransferSession(me, null, null, "s.bin", "application/octet-stream", 4, null, clock.instant(), clock.instant().plusSeconds(60));
++        created.markStatusPurpose();
++        var ready = new TransferSession(me, null, null, "s.bin", "application/octet-stream", 4, null, clock.instant(), clock.instant().plusSeconds(60));
++        ready.markStatusPurpose(); ready.uploaded(4, "x");
++        var done = new TransferSession(me, null, null, "s.bin", "application/octet-stream", 4, null, clock.instant(), clock.instant().plusSeconds(60));
++        done.markStatusPurpose(); done.uploaded(4, "x"); done.complete(clock.instant());
++        List<UUID> ids = List.of(UUID.randomUUID());
++        when(sessions.findByStatusIdIn(ids)).thenReturn(List.of(created, ready, done));
++        assertThat(service.releaseStatusMedia(ids)).isEqualTo(3);
++        assertThat(created.getState()).isEqualTo("EXPIRED");
++        assertThat(ready.getState()).isEqualTo("EXPIRED");
++        assertThat(done.getState()).isEqualTo("COMPLETED");
++        verify(sessions, times(3)).save(any(TransferSession.class));
++    }
++
++    @Test
++    void expire_countsExpiredPlusDeleted_andReportsMetric_onlyWhenSomethingHappened() {
++        var e = session(me, peer, null, 2);
++        when(sessions.findExpired(any(), any(PageRequest.class))).thenReturn(List.of(e));
++        when(sessions.findFinishedBefore(any(), any(PageRequest.class))).thenReturn(List.of());
++        assertThat(service.expire(5)).isEqualTo(1);
++        assertThat(count("exiwave.transfer.expired")).isEqualTo(1.0);
++        verify(sessions, never()).deleteByIds(any());
++
++        when(sessions.findExpired(any(), any(PageRequest.class))).thenReturn(List.of());
++        assertThat(service.expire(5)).isZero();
++        assertThat(count("exiwave.transfer.expired")).isEqualTo(1.0); // unchanged: nothing to report
++    }
++
++    @Test
++    void expire_removesFinishedOlderThanSevenDays() {
++        when(sessions.findExpired(any(), any(PageRequest.class))).thenReturn(List.of());
++        UUID old = UUID.randomUUID();
++        when(sessions.findFinishedBefore(eq(clock.instant().minus(Duration.ofDays(7))), any(PageRequest.class))).thenReturn(List.of(old));
++        when(sessions.deleteByIds(List.of(old))).thenReturn(1);
++        assertThat(service.expire(5)).isEqualTo(1);
++        verify(blobs).delete(old);
++    }
++
++    @Test
++    void eraseUserData_withNothing_doesNotCallDelete() {
++        when(sessions.idsInvolving(me)).thenReturn(List.of());
++        service.eraseUserData(me);
++        verify(sessions, never()).deleteByIds(any());
++        verifyNoInteractions(blobs);
++    }
++
++    // ---- sanitize ----
++
++    @Test
++    void sanitize_boundaries() {
++        assertThat(TransferService.sanitize("a".repeat(255))).hasSize(255);
++        assertThat(TransferService.sanitize("a".repeat(256))).hasSize(255);
++        assertThat(TransferService.sanitize("b".repeat(250) + "END__")).endsWith("END__").hasSize(255);
++        assertThat(TransferService.sanitize("...hidden")).isEqualTo("hidden");
++        assertThat(TransferService.sanitize("..")).isEqualTo("file");
++        assertThat(TransferService.sanitize("C:\\dir\\x.txt")).isEqualTo("x.txt");
++        assertThat(TransferService.sanitize("a\u0000b\nc.txt")).isEqualTo("abc.txt");
++    }
++}

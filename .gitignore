@@ -1,0 +1,38 @@
+
+# Firebase config (per-developer; not secret but keep out of git)
+google-services.json
+
+# local env (API keys, URLs)
+.env
+# Dependencies
+node_modules/
+
+# Build outputs
+build/
+dist/
+out/
+
+# Android
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+
+# Gradle
+.gradle/
+
+# IDE
+.idea/
+*.iml
+
+# Logs
+*.log
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# OS
+.DS_Store
+Thumbs.db

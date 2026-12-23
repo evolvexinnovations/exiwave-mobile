@@ -1,0 +1,13 @@
+881763f061208bb8d81ea0414448e19c  modules/exi-calls/android/src/main/java/com/evolvex/exiwave/calls/ExiCallsModule.kt
+fab48c06b063b1e157b9ab77a7f46748  modules/exi-calls/android/src/main/java/com/evolvex/exiwave/calls/NaclSecretbox.kt
+a57116918aeffd353feec4f3f3a59bd0  modules/exi-calls/index.ts
+268e698961ba4dcda942bdfc7f589940  src/app/(tabs)/calls.tsx
+cd0e7fbe5d5366f7a81036d0edd321cf  src/app/chat/[id].tsx
+7f6d22cc3e630a4a2940e2779a646044  src/core/crypto/secretboxCore.ts
+aa88255fcfe3d191a43ba873b9756f7a  src/core/crypto/secretboxFast.ts
+ab4b019aa57137cdfa1c1179708a0495  src/features/chat/attachments.ts
+19baa1e9e5b3af744f14c176287fd818  src/features/chat/localMedia.ts
+5c41b900faf9092052b17d048476da44  src/features/chat/mediaCrypto.ts
+5f3548f13c1418014e4e06b27f1c6758  src/features/chat/messageStore.ts
+92927089eb1d8045eaa3b4afd43b9c99  src/modules/transfers.ts
+6be68b330bf875dc9000601fd251a7b7  test/tester-1221d.test.ts

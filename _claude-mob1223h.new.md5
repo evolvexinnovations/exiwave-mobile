@@ -1,0 +1,7 @@
+79137a53edcb71a485ef49b13ae99e55  src/features/settings/SettingsSections.tsx
+cf556ad759f20a80a7736a33ae0922e4  package.json
+63c013339cfa0efb0425a359c64ebdef  src/app/settings/help-request.tsx
+070b46c64f864fb81dde80a1d47eb008  src/modules/support.ts
+5c3f150e63164642e907af442296ff27  src/features/support/supportModel.ts
+eb29d144cf73ef9b7a1ab960a07094df  src/core/i18n/extra/help1223.ts
+bc390374f67a3e6b08c5932d37311ded  test/owner-1223-help.test.ts
