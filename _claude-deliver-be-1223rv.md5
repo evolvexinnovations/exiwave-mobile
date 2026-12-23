@@ -1,0 +1,4 @@
+8c8c2b0336f685c94b27d4f27d726c0c  src/main/java/com/exiwave/connect/ai/ChatReviewer.java
+3d9ddeccda167ee5ab668175ba07ce87  src/main/java/com/exiwave/connect/ai/WorkflowGeneratorController.java
+088635b1ca90c6b303235730733dd773  src/test/java/com/exiwave/connect/ai/ChatReviewerTest.java
+54ad29ac7d9d82627ece9c147ab919db  src/test/java/com/exiwave/it/WorkflowGeneratorIT.java

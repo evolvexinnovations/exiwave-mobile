@@ -1,0 +1,15 @@
+69baf92fa6f16eab54330acd55df55e4  pom.xml
+3cdaef0d82c6bf3a35a7ecb4f326e53d  src/main/java/com/exiwave/common/config/ExiWaveProperties.java
+efb981778babf306eb655c778a6091e7  src/main/java/com/exiwave/common/events/DomainEvents.java
+417efe17e4f525e274f3035a81689ede  src/main/java/com/exiwave/messaging/MessageEnvelope.java
+2b4d6f6e6c3c3d7f263669b20ca19af0  src/main/java/com/exiwave/messaging/MessagingController.java
+06eb8555c1d4fa6716f9a70597da23c5  src/main/java/com/exiwave/messaging/MessagingRepositories.java
+028af04bff45346ead2a16871018b169  src/main/java/com/exiwave/messaging/MessagingService.java
+450276017b6a2f18f39fca7c717548d0  src/main/java/com/exiwave/messaging/dto/MessagingDtos.java
+3f01a438675ac16bf4faed3bfa1a8507  src/main/java/com/exiwave/messaging/kafka/KafkaAdminStatsService.java
+f71d96be6bb1a4e5992b0dbf106b4dd7  src/main/java/com/exiwave/messaging/kafka/KafkaConfig.java
+571b185aada37426db59831136b4cef7  src/main/java/com/exiwave/messaging/kafka/KafkaTopicInitializer.java
+b311f2169e5a2cff0ff0f6ebb9fa0395  src/main/java/com/exiwave/messaging/kafka/MessageEventConsumers.java
+88574c1b160b755dc0d41c6268d2da6d  src/main/java/com/exiwave/notifications/NotificationService.java
+ad809569b4279d114d6d6b8dbbad1f16  src/main/resources/application.yml
+35cec3ef0f0e1acd4480931e73b305de  src/test/java/com/exiwave/messaging/MessageToSelfTest.java

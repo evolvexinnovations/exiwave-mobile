@@ -235,6 +235,32 @@ public class ChannelController {
         adminService.cancel(me, id); return ApiResponse.ok();
     }
 
+    // ---------------------------------------------------------------- 23 Dec: paid verification plans (mockup 5–6)
+
+    @org.springframework.beans.factory.annotation.Autowired private ChannelPlanService plans;
+
+    @GetMapping("/{id}/verification/plan")
+    public ApiResponse<ChannelPlanService.Overview> verificationPlan(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) {
+        return ApiResponse.ok(plans.overview(me, id));
+    }
+
+    public record PlanOrderRequest(@jakarta.validation.constraints.NotBlank String plan) {}
+
+    @PostMapping("/{id}/verification/plan/order")
+    public ApiResponse<ChannelPlanService.OrderView> verificationOrder(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id,
+            @jakarta.validation.Valid @RequestBody PlanOrderRequest req) {
+        return ApiResponse.ok(plans.order(me, id, req.plan()));
+    }
+
+    public record PlanConfirmRequest(@jakarta.validation.constraints.NotBlank String orderId, @jakarta.validation.constraints.NotBlank String paymentId,
+                                     @jakarta.validation.constraints.NotBlank String signature) {}
+
+    @PostMapping("/{id}/verification/plan/confirm")
+    public ApiResponse<ChannelPlanService.Overview> verificationConfirm(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id,
+            @jakarta.validation.Valid @RequestBody PlanConfirmRequest req) {
+        return ApiResponse.ok(plans.confirm(me, id, new ChannelPlanService.Confirm(req.orderId(), req.paymentId(), req.signature())));
+    }
+
     @GetMapping("/verification/queue")
     public ApiResponse<com.exiwave.common.api.PageResponse<ChannelAdminService.RequestView>> verificationQueue(@AuthenticationPrincipal AuthenticatedUser me,
             @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int size) {

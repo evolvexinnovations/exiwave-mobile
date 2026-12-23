@@ -94,8 +94,19 @@ public class Channel {
     public void reopen(Instant now) { this.deletedAt = null; this.updatedAt = now; }
     public Instant getDeletedAt() { return deletedAt; }
     public boolean isTakenDown() { return takenDownAt != null; }
+    public Instant getTakenDownAt() { return takenDownAt; }
     public String getVerifiedOrgName() { return verifiedOrgName; }
     public Instant getVerifiedAt() { return verifiedAt; }
+    /** 23 Dec: paid plans — verified until this time (null = no end, e.g. a reviewer-granted badge). */
+    @Column(name = "verified_until") private Instant verifiedUntil;
+    @Column(name = "verified_plan", length = 8) private String verifiedPlan;
+    public Instant getVerifiedUntil() { return verifiedUntil; }
+    public String getVerifiedPlan() { return verifiedPlan; }
+    public void verifyUntil(String orgName, UUID reviewer, String plan, Instant until, Instant now) {
+        verify(orgName, reviewer, now); this.verifiedPlan = plan; this.verifiedUntil = until;
+    }
+    /** Renewal: the badge stays, the end moves later. */
+    public void extendVerification(String plan, Instant until, Instant now) { this.verifiedPlan = plan; this.verifiedUntil = until; this.updatedAt = now; }
     public void verify(String orgName, UUID reviewer, Instant now) { this.verified = true; this.verifiedOrgName = orgName; this.verifiedAt = now; this.verifiedBy = reviewer; this.updatedAt = now; }
-    public void unverify(Instant now) { this.verified = false; this.verifiedOrgName = null; this.verifiedAt = null; this.verifiedBy = null; this.updatedAt = now; }
+    public void unverify(Instant now) { this.verified = false; this.verifiedOrgName = null; this.verifiedAt = null; this.verifiedBy = null; this.verifiedUntil = null; this.verifiedPlan = null; this.updatedAt = now; }
 }

@@ -19,7 +19,9 @@ import java.util.UUID;
 @Service
 public class AvatarService implements AccountDataEraser {
     static final long MAX_BYTES = 1_048_576; // 1 MiB — a profile photo, not a gallery upload
-    static final Set<String> ALLOWED = Set.of("image/jpeg", "image/png", "image/webp");
+    /** 23 Dec (owner mockup "GIF ▶"): animated GIF profile photos, up to 2 MiB (a few seconds of a small loop). */
+    static final long MAX_GIF_BYTES = 2_097_152;
+    static final Set<String> ALLOWED = Set.of("image/jpeg", "image/png", "image/webp", "image/gif");
 
     private final UserAvatarRepository avatars;
     private final UserRepository users;
@@ -38,9 +40,12 @@ public class AvatarService implements AccountDataEraser {
     @Transactional
     public Instant setAvatar(AuthenticatedUser me, String contentType, byte[] data) {
         String ct = contentType == null ? "" : contentType.toLowerCase().trim();
-        if (!ALLOWED.contains(ct)) throw new ApiException(ErrorCode.UNSUPPORTED_MEDIA_TYPE, "Use a JPEG, PNG, or WebP image.");
+        if (!ALLOWED.contains(ct)) throw new ApiException(ErrorCode.UNSUPPORTED_MEDIA_TYPE, "Use a JPEG, PNG, WebP or GIF image.");
         if (data.length == 0) throw ApiException.badRequest("The image is empty.");
-        if (data.length > MAX_BYTES) throw new ApiException(ErrorCode.PAYLOAD_TOO_LARGE, "Profile photos must be under 1 MB.");
+        boolean gif = "image/gif".equals(ct);
+        if (gif && !isGif(data)) throw new ApiException(ErrorCode.UNSUPPORTED_MEDIA_TYPE, "That file isn't a GIF.");
+        if (data.length > (gif ? MAX_GIF_BYTES : MAX_BYTES))
+            throw new ApiException(ErrorCode.PAYLOAD_TOO_LARGE, gif ? "Animated profile photos must be under 2 MB." : "Profile photos must be under 1 MB.");
         User u = users.findById(me.userId()).orElseThrow(() -> ApiException.notFound("User"));
         Instant now = clock.instant();
         avatars.findById(me.userId())
@@ -64,6 +69,11 @@ public class AvatarService implements AccountDataEraser {
     public void deleteAvatar(AuthenticatedUser me) {
         if (avatars.existsById(me.userId())) avatars.deleteById(me.userId());
         users.findById(me.userId()).ifPresent(u -> { u.clearAvatar(clock.instant()); users.save(u); });
+    }
+
+    /** The file really is a GIF ("GIF87a" / "GIF89a"), not something else labelled as one. */
+    static boolean isGif(byte[] d) {
+        return d.length >= 6 && d[0] == 'G' && d[1] == 'I' && d[2] == 'F' && d[3] == '8' && (d[4] == '7' || d[4] == '9') && d[5] == 'a';
     }
 
     /** Strong ETag for a photo version: changes whenever the photo is replaced. */

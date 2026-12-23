@@ -187,7 +187,7 @@ public class MessagingService implements AccountDataEraser {
         MessageEnvelope draft = new MessageEnvelope(me.userId(), me.deviceId(), req.clientMessageId(), DIRECT,
                 req.recipientUserId(), null, req.contentType(), req.header(), shared, envelopes.nextSequence(), now, now.plus(ttl(req.ttlSeconds())));
         applyTimer(draft, timers.ttlSeconds(DisappearingService.directKey(me.userId(), req.recipientUserId())), now);
-        MessageEnvelope env = envelopes.save(draft);
+        MessageEnvelope env = envelopes.saveAndFlush(draft); // flush: the database numbers it (conv_seq) on insert
         Instant expiresAt = env.getExpiresAt();
         events.publishEvent(new DomainEvents.MessageCreated(env.getId(), DIRECT,
                 DisappearingService.directKey(me.userId(), req.recipientUserId()), me.userId(), req.recipientUserId(), null,
@@ -200,7 +200,7 @@ public class MessagingService implements AccountDataEraser {
         int[] counts = fanOut(env, targets, perDevice, now, expiresAt, Map.of(req.recipientUserId(), !recovery && decision.notifyAllowed()), "message.new");
         metrics.counter("exiwave.messaging.accepted", "type", "direct").increment();
         countMessage("direct", req.contentType());
-        return new SendResult(env.getId(), env.getClientMessageId(), env.getSequence(), now, expiresAt, counts[0], counts[1], false, env.getDisappearAt());
+        return new SendResult(env.getId(), env.getClientMessageId(), env.getSequence(), now, expiresAt, counts[0], counts[1], false, env.getDisappearAt(), env.getConversationKey(), env.getConvSeq());
     }
 
     /**
@@ -213,11 +213,11 @@ public class MessagingService implements AccountDataEraser {
         Map<UUID, byte[]> perDevice = decodeMap(req.deviceCiphertexts());
         Instant now = clock.instant();
         Instant expiresAt = now.plus(ttl(req.ttlSeconds()));
-        MessageEnvelope env = envelopes.save(new MessageEnvelope(me.userId(), me.deviceId(), req.clientMessageId(), DIRECT,
+        MessageEnvelope env = envelopes.saveAndFlush(new MessageEnvelope(me.userId(), me.deviceId(), req.clientMessageId(), DIRECT,
                 req.recipientUserId(), null, req.contentType(), req.header(), shared, envelopes.nextSequence(), now, expiresAt));
         int[] counts = fanOut(env, otherDevices(me), perDevice, now, expiresAt, Map.of(), "message.new");
         metrics.counter("exiwave.messaging.rejected", "reason", "BLOCKED_SILENT").increment();
-        return new SendResult(env.getId(), env.getClientMessageId(), env.getSequence(), now, expiresAt, counts[0], counts[1], false, env.getDisappearAt());
+        return new SendResult(env.getId(), env.getClientMessageId(), env.getSequence(), now, expiresAt, counts[0], counts[1], false, env.getDisappearAt(), env.getConversationKey(), env.getConvSeq());
     }
 
     /**
@@ -229,12 +229,12 @@ public class MessagingService implements AccountDataEraser {
         Map<UUID, byte[]> perDevice = decodeMap(req.deviceCiphertexts());
         Instant now = clock.instant();
         Instant expiresAt = now.plus(ttl(req.ttlSeconds()));
-        MessageEnvelope env = envelopes.save(new MessageEnvelope(me.userId(), me.deviceId(), req.clientMessageId(), DIRECT,
+        MessageEnvelope env = envelopes.saveAndFlush(new MessageEnvelope(me.userId(), me.deviceId(), req.clientMessageId(), DIRECT,
                 me.userId(), null, req.contentType(), req.header(), shared, envelopes.nextSequence(), now, expiresAt));
         List<Device> targets = otherDevices(me);
         int[] counts = fanOut(env, targets, perDevice, now, expiresAt, Map.of(), "message.new");
         metrics.counter("exiwave.messaging.accepted", "type", "self").increment();
-        return new SendResult(env.getId(), env.getClientMessageId(), env.getSequence(), now, expiresAt, counts[0], counts[1], false, env.getDisappearAt());
+        return new SendResult(env.getId(), env.getClientMessageId(), env.getSequence(), now, expiresAt, counts[0], counts[1], false, env.getDisappearAt(), env.getConversationKey(), env.getConvSeq());
     }
 
     /**
@@ -288,7 +288,7 @@ public class MessagingService implements AccountDataEraser {
         MessageEnvelope draft = new MessageEnvelope(me.userId(), me.deviceId(), req.clientMessageId(), GROUP,
                 null, req.groupId(), req.contentType(), req.header(), shared, envelopes.nextSequence(), now, now.plus(ttl(req.ttlSeconds())));
         applyTimer(draft, timers.ttlSeconds(DisappearingService.groupKey(req.groupId())), now);
-        MessageEnvelope env = envelopes.save(draft);
+        MessageEnvelope env = envelopes.saveAndFlush(draft); // flush: the database numbers it (conv_seq) on insert
         Instant expiresAt = env.getExpiresAt();
         events.publishEvent(new DomainEvents.MessageCreated(env.getId(), GROUP,
                 DisappearingService.groupKey(req.groupId()), me.userId(), null, req.groupId(),
@@ -303,7 +303,7 @@ public class MessagingService implements AccountDataEraser {
         int[] counts = fanOut(env, targets, perDevice, now, expiresAt, notify, "message.new", mentioned);
         metrics.counter("exiwave.messaging.accepted", "type", "group").increment();
         countMessage("group", req.contentType());
-        return new SendResult(env.getId(), env.getClientMessageId(), env.getSequence(), now, expiresAt, counts[0], counts[1], false, env.getDisappearAt());
+        return new SendResult(env.getId(), env.getClientMessageId(), env.getSequence(), now, expiresAt, counts[0], counts[1], false, env.getDisappearAt(), env.getConversationKey(), env.getConvSeq());
     }
 
     /** Server-originated metadata envelope (receipts, group events) to every active device of a user. */
@@ -432,10 +432,12 @@ public class MessagingService implements AccountDataEraser {
         int queued = 0, skipped = 0;
         int cap = props.messaging().maxPendingPerRecipientDevice();
         for (Device d : targets) {
+            // 23 Dec: a device far behind (cap = exiwave.messaging.max-pending-per-recipient-device) used to have new
+            // messages SILENTLY skipped. A message is never dropped now: it is queued like any other (rows still
+            // expire after the queue retention), and the backlog is logged and counted so it can be looked into.
             if (deliveries.countPendingForDevice(d.getId()) >= cap) {
-                skipped++;
-                metrics.counter("exiwave.messaging.dropped", "reason", "device_queue_full").increment();
-                continue;
+                metrics.counter("exiwave.messaging.queue_over_cap").increment();
+                log.warn("device {} has {}+ undelivered messages; queued message {} anyway", d.getId(), cap, env.getId());
             }
             byte[] ct = perDevice.get(d.getId());
             MessageDelivery del = deliveries.save(new MessageDelivery(env.getId(), d.getUserId(), d.getId(), ct, now, expiresAt));
@@ -462,7 +464,28 @@ public class MessagingService implements AccountDataEraser {
 
     private SendResult duplicate(MessageEnvelope e) {
         metrics.counter("exiwave.messaging.duplicate").increment();
-        return new SendResult(e.getId(), e.getClientMessageId(), e.getSequence(), e.getCreatedAt(), e.getExpiresAt(), 0, 0, true, e.getDisappearAt());
+        return new SendResult(e.getId(), e.getClientMessageId(), e.getSequence(), e.getCreatedAt(), e.getExpiresAt(), 0, 0, true, e.getDisappearAt(), e.getConversationKey(), e.getConvSeq());
+    }
+
+    /**
+     * 23 Dec (Kafka realtime-fanout consumer): nudge every device that still hasn't fetched this message — the same
+     * "message.new" frame the send already emitted, so a frame lost between instances (Redis publish failure, socket
+     * reconnecting) still reaches the phone. The app only treats the frame as "sync now" and merges nudges that
+     * arrive within 250 ms, so a repeat costs nothing. Returns how many devices were nudged.
+     */
+    @Transactional(readOnly = true)
+    public int renudge(UUID envelopeId) {
+        MessageEnvelope env = envelopes.findById(envelopeId).orElse(null);
+        if (env == null) return 0; // already fetched and acknowledged by everyone (or expired)
+        Instant now = clock.instant();
+        if (disappeared(env, now)) return 0;
+        int n = 0;
+        for (MessageDelivery d : deliveries.findByEnvelopeId(envelopeId)) {
+            if (d.getState() != DeliveryState.QUEUED) continue;
+            events.publishEvent(new DomainEvents.RealtimeFrame(d.getRecipientUserId(), d.getRecipientDeviceId(), "message.new", inbound(env, d)));
+            n++;
+        }
+        return n;
     }
 
     // ------------------------------------------------------------------ receive
@@ -480,6 +503,36 @@ public class MessagingService implements AccountDataEraser {
         }
         deviceService.touch(me.deviceId());
         return new SyncResponse(out, hasMore);
+    }
+
+    private static final java.util.regex.Pattern CONVERSATION_KEY =
+            java.util.regex.Pattern.compile("^(d:[0-9a-f-]{36}:[0-9a-f-]{36}|g:[0-9a-f-]{36})$");
+
+    /**
+     * 23 Dec: fill a gap. The app saw message numbers jump in a conversation (e.g. 41, 43) and asks for everything
+     * after the last number it has. Only this device's own deliveries are returned (nothing it couldn't already
+     * sync), including ones it already acknowledged — the app ignores what it already has. Never another
+     * conversation's data: the caller must be one of the two people / a member of the group.
+     */
+    @Transactional(readOnly = true)
+    public ResyncResponse resync(AuthenticatedUser me, String conversationKey, long afterSeq, int limit) {
+        if (conversationKey == null || !CONVERSATION_KEY.matcher(conversationKey).matches()) throw ApiException.badRequest("Unknown conversation.");
+        boolean participant = conversationKey.startsWith("d:")
+                ? conversationKey.contains(me.userId().toString())
+                : groups.isMember(UUID.fromString(conversationKey.substring(2)), me.userId());
+        if (!participant) throw ApiException.notFound("Conversation not found.");
+        int size = Math.min(Math.max(limit, 1), props.messaging().syncPageSize());
+        long after = Math.max(0, afterSeq);
+        List<MessageDelivery> found = deliveries.findForDeviceInConversation(me.deviceId(), conversationKey, after, PageRequest.of(0, size + 1));
+        boolean hasMore = found.size() > size;
+        Instant now = clock.instant();
+        List<InboundEnvelope> out = new ArrayList<>();
+        for (MessageDelivery d : found.subList(0, Math.min(size, found.size()))) {
+            envelopes.findById(d.getEnvelopeId()).filter(e -> !disappeared(e, now)).ifPresent(e -> out.add(inbound(e, d)));
+        }
+        List<Long> own = envelopes.ownConvSeqs(conversationKey, me.deviceId(), after, PageRequest.of(0, 1000));
+        metrics.counter("exiwave.messaging.resync", "found", out.isEmpty() ? "none" : "some").increment();
+        return new ResyncResponse(out, own, envelopes.lastConvSeq(conversationKey), hasMore);
     }
 
     @Transactional
@@ -760,6 +813,7 @@ public class MessagingService implements AccountDataEraser {
         byte[] ct = d.getCiphertext() != null ? d.getCiphertext() : e.getCiphertext();
         return new InboundEnvelope(d.getId(), e.getId(), e.getSenderId(), e.getSenderDeviceId(), e.getClientMessageId(),
                 e.getConversationType(), e.getGroupId(), e.getContentType(), e.getHeader(),
-                ct == null ? null : Base64.getEncoder().encodeToString(ct), e.getSequence(), e.getCreatedAt(), e.getExpiresAt(), d.getState(), e.getDisappearAt());
+                ct == null ? null : Base64.getEncoder().encodeToString(ct), e.getSequence(), e.getCreatedAt(), e.getExpiresAt(), d.getState(), e.getDisappearAt(),
+                e.getConversationKey(), e.getConvSeq());
     }
 }

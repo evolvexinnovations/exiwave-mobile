@@ -60,6 +60,13 @@ public class MessagingController {
         return ApiResponse.ok(messaging.sync(me, limit));
     }
 
+    @GetMapping("/resync")
+    @Operation(summary = "This device's messages in one conversation after a sequence number (gap repair)")
+    public ApiResponse<com.exiwave.messaging.dto.MessagingDtos.ResyncResponse> resync(@AuthenticationPrincipal AuthenticatedUser me,
+            @RequestParam String conversation, @RequestParam(defaultValue = "0") long afterSeq, @RequestParam(defaultValue = "100") int limit) {
+        return ApiResponse.ok(messaging.resync(me, conversation, afterSeq, limit));
+    }
+
     @PostMapping("/ack")
     @Operation(summary = "Acknowledge DELIVERED / PERSISTED / READ for this device")
     public ApiResponse<AckResponse> ack(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody AckRequest req) {

@@ -1,0 +1,17 @@
+fe3dfa5477334ec0efd02e681a035093  src/main/java/com/exiwave/channels/Channel.java
+8d5e100a7c97af11a353e46a2d6b10b6  src/main/java/com/exiwave/channels/ChannelAdminService.java
+c90029835778bdc8fc228237bd434adb  src/main/java/com/exiwave/channels/ChannelController.java
+9983e7d7a9650d018d42af5ee678c8f2  src/main/java/com/exiwave/channels/ChannelRepositories.java
+7f384a9169b6c04ae0491c94d585b6df  src/main/java/com/exiwave/channels/ChannelVerificationRequest.java
+2a5b19499e5fc4299afd9cd35c86f969  src/main/java/com/exiwave/connect/trust/PlanService.java
+24ad6acfe6f74b0ef27c199db9d9d56f  src/main/java/com/exiwave/identity/AvatarService.java
+ae007e30d3dda56efa8e186f074f4255  src/main/java/com/exiwave/identity/UserAvatarRepository.java
+91dc6bbe000754f1bdfe6fedc87e71c5  src/main/java/com/exiwave/identity/UserController.java
+d17078893adf091822243bb9caa55f1e  src/main/java/com/exiwave/identity/UserService.java
+a47e97a85723184d72802ac432b2363b  src/main/java/com/exiwave/identity/dto/UserDtos.java
+ac60fa4472b8b0172bb58ad9edf5cc04  src/test/java/com/exiwave/identity/AvatarServiceTest.java
+12726e9c66394f071681e6888bbed8d7  src/main/java/com/exiwave/channels/ChannelPlanService.java
+2d7db1ffb566671813a2237c6705afc8  src/main/java/com/exiwave/channels/ChannelVerificationPayment.java
+59ea346bada5d67463d876e8ccfd451a  src/main/resources/db/migration/V110__channel_verification_plans.sql
+186976d4752bb8cf6488132f444f4f68  src/test/java/com/exiwave/it/ChannelPlan1223IT.java
+23e0e3b6a8649aa90418847b02a22949  src/test/java/com/exiwave/it/GifAvatar1223IT.java

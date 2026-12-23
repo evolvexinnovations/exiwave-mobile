@@ -353,6 +353,11 @@ exiwave:
     bootstrap-servers: ${EXIWAVE_KAFKA_BOOTSTRAP_SERVERS:}
     topic-message-created: exiwave.message.created
     topic-message-receipt: exiwave.message.receipt
+    # 23 Dec: delivery reliability (outbox relay, retry topic, dead-letter topic). See messaging/kafka.
+    security: ${EXIWAVE_KAFKA_SECURITY:iam}
+    replication-factor: ${EXIWAVE_KAFKA_REPLICATION:3}
+    retry-delays: PT2S,PT10S,PT30S,PT60S,PT60S
+    relay-enabled: true
   retention:
     cleanup-interval: PT60S
     deletion-grace: P30D

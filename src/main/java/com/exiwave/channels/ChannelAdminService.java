@@ -46,6 +46,9 @@ public class ChannelAdminService {
     private final AuditService audit;
     private final ApplicationEventPublisher events;
     private final Clock clock;
+    /** 23 Dec: payments behind paid requests (a rejected paid request is marked for refund). Optional for unit tests. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ChannelRepositories.VerificationPayments planPayments;
 
     public ChannelAdminService(ChannelRepositories.Channels channels, ChannelRepositories.Admins admins, ChannelRepositories.Follows follows,
                                ChannelRepositories.VerificationRequests requests, UserService users, CommunityVerificationService reviewers,
@@ -61,7 +64,7 @@ public class ChannelAdminService {
     /** A request as its channel's admins and reviewers see it. */
     public record RequestView(UUID id, UUID channelId, String channelName, long followers, String orgName, String category, String website,
                               String officialEmail, String note, String status, String reviewNote, String requestedByName,
-                              Instant createdAt, Instant decidedAt) {}
+                              Instant createdAt, Instant decidedAt, String plan) {}
     /** The channel's badge plus its latest request (null when none). */
     public record VerificationView(boolean verified, String verifiedOrgName, Instant verifiedAt, RequestView latest) {}
 
@@ -131,7 +134,7 @@ public class ChannelAdminService {
     @Transactional(readOnly = true)
     public PageResponse<RequestView> queue(AuthenticatedUser me, int page, int size) {
         requireReviewer(me);
-        var p = requests.findByStatusOrderByCreatedAtAsc("PENDING", PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 50)));
+        var p = requests.queue("PENDING", PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 50)));
         return PageResponse.from(p, r -> view(r, channels.findById(r.getChannelId()).orElse(null)));
     }
 
@@ -147,7 +150,14 @@ public class ChannelAdminService {
         Instant now = clock.instant();
         r.decide(d.approve() ? "APPROVED" : "REJECTED", me.userId(), note, now);
         requests.save(r);
-        if (d.approve()) { c.verify(r.getOrgName(), me.userId(), now); channels.save(c); }
+        if (d.approve()) {
+            // 23 Dec: a paid request verifies until the plan ends; a free one has no end (as before).
+            if (r.getPlan() != null) c.verifyUntil(r.getOrgName(), me.userId(), r.getPlan(), now.plus(ChannelPlanService.period(r.getPlan())), now);
+            else c.verify(r.getOrgName(), me.userId(), now);
+            channels.save(c);
+        } else if (r.getPaymentId() != null && planPayments != null) {
+            planPayments.findById(r.getPaymentId()).ifPresent(p -> { p.refundDue(); planPayments.save(p); });
+        }
         audit.record(me.userId(), me.deviceId(), d.approve() ? "CHANNEL_VERIFIED" : "CHANNEL_VERIFICATION_REJECTED", "channel", c.getId().toString(), "SUCCESS", r.getId().toString());
         events.publishEvent(new DomainEvents.PushRequested(r.getRequestedBy(), null, "channel.verification", "cver:" + r.getId(),
                 Map.of("channelId", c.getId().toString(), "channelName", c.getName(), "status", r.getStatus()), false, false));
@@ -196,7 +206,7 @@ public class ChannelAdminService {
         String by = Optional.ofNullable(users.publicProfiles(List.of(r.getRequestedBy())).get(r.getRequestedBy())).map(UserDtos.PublicProfile::displayName).orElse("");
         return new RequestView(r.getId(), r.getChannelId(), c == null ? "" : c.getName(), c == null ? 0 : follows.countByChannelId(c.getId()),
                 r.getOrgName(), r.getCategory(), r.getWebsite(), r.getOfficialEmail(), r.getNote(), r.getStatus(), r.getReviewNote(), by,
-                r.getCreatedAt(), r.getDecidedAt());
+                r.getCreatedAt(), r.getDecidedAt(), r.getPlan());
     }
 
     private static String blankToNull(String s) { return s == null || s.isBlank() ? null : s.trim(); }

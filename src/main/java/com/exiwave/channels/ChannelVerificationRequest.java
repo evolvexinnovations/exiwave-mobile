@@ -22,6 +22,12 @@ public class ChannelVerificationRequest {
     @Column(name = "review_note", length = 500) private String reviewNote;
     @Column(name = "created_at", nullable = false) private Instant createdAt;
     @Column(name = "decided_at") private Instant decidedAt;
+    /** 23 Dec: set when the request came with a paid plan (MONTHLY / YEARLY) — reviewed first, badge until the plan ends. */
+    @Column(length = 8) private String plan;
+    @Column(name = "payment_id") private UUID paymentId;
+    public String getPlan() { return plan; }
+    public UUID getPaymentId() { return paymentId; }
+    public void paidWith(String plan, UUID paymentId) { this.plan = plan; this.paymentId = paymentId; }
 
     protected ChannelVerificationRequest() {}
 

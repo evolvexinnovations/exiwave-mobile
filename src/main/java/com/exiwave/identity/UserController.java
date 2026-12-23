@@ -42,12 +42,14 @@ public class UserController {
     }
 
     /** Upload/replace my profile photo. Raw image bytes; type comes from Content-Type. */
-    @PutMapping(value = "/me/avatar", consumes = { MediaType.IMAGE_JPEG_VALUE, MediaType.IMAGE_PNG_VALUE, "image/webp" })
+    @PutMapping(value = "/me/avatar", consumes = { MediaType.IMAGE_JPEG_VALUE, MediaType.IMAGE_PNG_VALUE, "image/webp", MediaType.IMAGE_GIF_VALUE })
     public ApiResponse<Map<String, Instant>> setAvatar(@AuthenticationPrincipal AuthenticatedUser me, HttpServletRequest req) throws IOException {
-        if (req.getContentLengthLong() > AvatarService.MAX_BYTES) throw new ApiException(ErrorCode.PAYLOAD_TOO_LARGE, "Profile photos must be under 1 MB.");
+        // 23 Dec: animated GIFs may be up to 2 MB; the service applies the exact limit per type.
+        long cap = AvatarService.MAX_GIF_BYTES;
+        if (req.getContentLengthLong() > cap) throw new ApiException(ErrorCode.PAYLOAD_TOO_LARGE, "Profile photos must be under 2 MB.");
         try (InputStream in = req.getInputStream()) {
-            byte[] data = in.readNBytes((int) AvatarService.MAX_BYTES + 1);
-            if (data.length > AvatarService.MAX_BYTES) throw new ApiException(ErrorCode.PAYLOAD_TOO_LARGE, "Profile photos must be under 1 MB.");
+            byte[] data = in.readNBytes((int) cap + 1);
+            if (data.length > cap) throw new ApiException(ErrorCode.PAYLOAD_TOO_LARGE, "Profile photos must be under 2 MB.");
             Instant at = avatars.setAvatar(me, req.getContentType(), data);
             // Saved (the service's transaction has committed): people who saved me see the new photo now.
             profileFanout.profileChanged(me.userId(), at);

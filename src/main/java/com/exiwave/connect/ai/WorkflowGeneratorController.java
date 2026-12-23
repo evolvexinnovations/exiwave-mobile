@@ -18,8 +18,15 @@ import java.util.UUID;
 @Tag(name = "ExiWave Connect — AI workflow generator")
 public class WorkflowGeneratorController {
     private final WorkflowGenerator generator;
+    private final ChatReviewer reviewer;
 
-    public WorkflowGeneratorController(WorkflowGenerator generator) { this.generator = generator; }
+    public WorkflowGeneratorController(WorkflowGenerator generator, ChatReviewer reviewer) { this.generator = generator; this.reviewer = reviewer; }
+
+    @PostMapping("/api/v1/connect/orgs/{orgId}/workflows/{id}/review")
+    @Operation(summary = "Review my chat: follows every path a customer can take and lists what loses customers, with how to fix it (nothing is changed)")
+    public ApiResponse<ChatReviewer.Review> review(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID orgId, @PathVariable UUID id) {
+        return ApiResponse.ok(reviewer.review(me, orgId, id));
+    }
 
     @GetMapping("/api/v1/connect/workflow-generator")
     @Operation(summary = "Whether Exi's AI drafts workflows (otherwise a rules-based draft is made)")

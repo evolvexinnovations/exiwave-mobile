@@ -51,7 +51,13 @@ public class KafkaConfig {
         cfg.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, 3_000);
         cfg.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, 10_000);
         cfg.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, 30_000);
-        iamSasl(cfg);
+        // 23 Dec: retries spelled out (idempotence makes them safe: no duplicates, no reordering within a partition).
+        // Inside delivery.timeout.ms the producer retries without limit, 100 ms → 1 s apart; after that the record
+        // fails back to the outbox relay, which keeps the row and tries again later (MessageOutboxRelay).
+        cfg.put(ProducerConfig.RETRIES_CONFIG, Integer.MAX_VALUE);
+        cfg.put(ProducerConfig.RETRY_BACKOFF_MS_CONFIG, 100);
+        cfg.put("retry.backoff.max.ms", 1_000);
+        security(cfg, props);
         return new DefaultKafkaProducerFactory<>(cfg);
     }
 
@@ -62,7 +68,7 @@ public class KafkaConfig {
 
     /**
      * One shared consumer factory; each {@code @KafkaListener}'s own {@code groupId} (set per method, see
-     * MessageEventConsumers) is what actually makes realtime-fanout / push-dispatch / receipt-aggregator
+     * MessageEventConsumers) is what actually makes realtime-fanout / push-dispatch (and their -retry groups)
      * independent consumer groups — Kafka fans the same topic out to each group separately.
      */
     @Bean
@@ -75,17 +81,50 @@ public class KafkaConfig {
         // crashed/restarted consumer instance replays from its last committed offset, nothing is skipped.
         cfg.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
         cfg.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
-        iamSasl(cfg);
+        security(cfg, props);
         return new DefaultKafkaConsumerFactory<>(cfg);
     }
 
+    /**
+     * 23 Dec: offsets are committed by the listener itself ({@code Acknowledgment.acknowledge()}), only after its
+     * database write / socket emit succeeded (MessageEventConsumers). A failure is retried twice in place, then
+     * handed to {@link RetryOrDeadLetter}: retry topic with backoff, then the dead-letter topic, then (if even that
+     * can't be written) the kafka_dead_letter table. The offset moves on only once one of those has the record.
+     */
     @Bean
     public ConcurrentKafkaListenerContainerFactory<String, String> exiwaveKafkaListenerContainerFactory(
-            ConsumerFactory<String, String> exiwaveKafkaConsumerFactory) {
+            ConsumerFactory<String, String> exiwaveKafkaConsumerFactory, RetryOrDeadLetter recoverer) {
+        return listenerFactory(exiwaveKafkaConsumerFactory, recoverer);
+    }
+
+    /** Retry topics: one record per poll, because a record may wait out its backoff (up to 60 s) before running. */
+    @Bean
+    public ConcurrentKafkaListenerContainerFactory<String, String> exiwaveKafkaRetryContainerFactory(
+            ExiWaveProperties props, RetryOrDeadLetter recoverer) {
+        Map<String, Object> cfg = new HashMap<>(exiwaveKafkaConsumerFactory(props).getConfigurationProperties());
+        cfg.put(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, 1);
+        return listenerFactory(new DefaultKafkaConsumerFactory<>(cfg), recoverer);
+    }
+
+    static ConcurrentKafkaListenerContainerFactory<String, String> listenerFactory(ConsumerFactory<String, String> cf, RetryOrDeadLetter recoverer) {
         ConcurrentKafkaListenerContainerFactory<String, String> factory = new ConcurrentKafkaListenerContainerFactory<>();
-        factory.setConsumerFactory(exiwaveKafkaConsumerFactory);
-        factory.getContainerProperties().setAckMode(org.springframework.kafka.listener.ContainerProperties.AckMode.RECORD);
+        factory.setConsumerFactory(cf);
+        factory.getContainerProperties().setAckMode(org.springframework.kafka.listener.ContainerProperties.AckMode.MANUAL_IMMEDIATE);
+        org.springframework.kafka.listener.DefaultErrorHandler handler = new org.springframework.kafka.listener.DefaultErrorHandler(
+                recoverer, new org.springframework.util.backoff.FixedBackOff(500L, 2L));
+        handler.addNotRetryableExceptions(MessageEvent.InvalidEventException.class);
+        handler.setAckAfterHandle(true); // commit only after the recoverer has put the record somewhere safe
+        factory.setCommonErrorHandler(handler);
         return factory;
+    }
+
+    /** IAM SASL on MSK (default), or plaintext for a local broker / the embedded test broker. */
+    static void security(Map<String, Object> cfg, ExiWaveProperties props) {
+        if (props.kafka().plaintext()) {
+            cfg.put(CommonClientConfigs.SECURITY_PROTOCOL_CONFIG, "PLAINTEXT");
+            return;
+        }
+        iamSasl(cfg);
     }
 
     /** IAM SASL — the ECS task role authenticates; least-privilege per-topic/group IAM policy is in messaging.tf.

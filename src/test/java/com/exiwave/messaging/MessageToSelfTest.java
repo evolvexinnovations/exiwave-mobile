@@ -67,6 +67,7 @@ class MessageToSelfTest {
                 mock(GroupMembershipQuery.class), mock(RateLimiter.class), events, new ObjectMapper(), props, clock, metrics);
         when(envelopes.findBySenderIdAndClientMessageId(any(), any())).thenReturn(Optional.empty());
         when(envelopes.save(any(MessageEnvelope.class))).thenAnswer(i -> i.getArgument(0));
+        when(envelopes.saveAndFlush(any(MessageEnvelope.class))).thenAnswer(i -> i.getArgument(0)); // 23 Dec: sends flush so the database can number them
         when(envelopes.nextSequence()).thenReturn(42L);
         when(deliveries.save(any(MessageDelivery.class))).thenAnswer(i -> { saved.add(i.getArgument(0)); return i.getArgument(0); });
         when(devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(me)).thenReturn(List.of(phone, web, tablet));
@@ -90,7 +91,7 @@ class MessageToSelfTest {
         assertThat(metrics.counter("exiwave.messaging.accepted", "type", "direct").count()).isZero();
 
         ArgumentCaptor<MessageEnvelope> env = ArgumentCaptor.forClass(MessageEnvelope.class);
-        verify(envelopes).save(env.capture());
+        verify(envelopes).saveAndFlush(env.capture()); // 23 Dec: flushed so the database numbers it
         assertThat(env.getValue().getSenderId()).isEqualTo(me);
         assertThat(env.getValue().getRecipientUserId()).isEqualTo(me);
         assertThat(env.getValue().getSenderDeviceId()).isEqualTo(phone.getId());

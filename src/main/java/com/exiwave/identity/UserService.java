@@ -20,6 +20,11 @@ public class UserService {
     private final UserRepository users;
     private final ProfilePrivacyService privacy;
     private final Clock clock;
+    private UserAvatarRepository avatars;
+
+    /** Optional (unit tests build the service without it): tells MeView whether the photo is an animated GIF. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setAvatars(UserAvatarRepository avatars) { this.avatars = avatars; }
 
     public UserService(UserRepository users, ProfilePrivacyService privacy, Clock clock) {
         this.users = users;
@@ -32,7 +37,8 @@ public class UserService {
         User u = require(me.userId());
         return new MeView(u.getId(), u.getDisplayName(), u.getAbout(), u.getPhoneRegion(), u.getPhoneE164(), u.getState().name(),
                 u.getAvatarUpdatedAt(), u.getPhotoVisibility(), u.getCreatedAt(), u.getDeletionRequestedAt(),
-                u.getGroupAddVisibility(), u.getAboutVisibility(), u.hasTwoStepPin(), u.getUsername(), u.getLanguages(), u.getPhoneVisibility());
+                u.getGroupAddVisibility(), u.getAboutVisibility(), u.hasTwoStepPin(), u.getUsername(), u.getLanguages(), u.getPhoneVisibility(),
+                u.getAvatarUpdatedAt() != null && avatars != null && avatars.contentTypeOf(u.getId()).map("image/gif"::equals).orElse(false));
     }
 
     @Transactional

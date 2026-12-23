@@ -35,7 +35,6 @@ import java.util.concurrent.TimeUnit;
 public class KafkaTopicInitializer {
     private static final Logger log = LoggerFactory.getLogger(KafkaTopicInitializer.class);
     private static final int PARTITIONS = 12;
-    private static final short REPLICATION = 3;
     private static final int ATTEMPTS = 5;
 
     private final ExiWaveProperties props;
@@ -53,12 +52,17 @@ public class KafkaTopicInitializer {
         Set<String> wanted = new LinkedHashSet<>();
         if (props.kafka().topicMessageCreated() != null) wanted.add(props.kafka().topicMessageCreated());
         if (props.kafka().topicMessageReceipt() != null) wanted.add(props.kafka().topicMessageReceipt());
+        // 23 Dec: retry topic per consumer group + one dead-letter topic (RetryOrDeadLetter).
+        if (props.kafka().topicMessageCreated() != null) {
+            for (String g : DeliveryTopics.GROUPS) wanted.add(DeliveryTopics.retry(props, g));
+            wanted.add(DeliveryTopics.dlq(props));
+        }
         if (wanted.isEmpty()) return;
         for (int attempt = 1; attempt <= ATTEMPTS; attempt++) {
             try (AdminClient admin = AdminClient.create(adminConfig())) {
                 Set<String> existing = admin.listTopics().names().get(60, TimeUnit.SECONDS);
                 List<NewTopic> missing = wanted.stream().filter(n -> !existing.contains(n))
-                        .map(n -> new NewTopic(n, PARTITIONS, REPLICATION)).toList();
+                        .map(n -> new NewTopic(n, PARTITIONS, props.kafka().replication())).toList();
                 if (missing.isEmpty()) {
                     log.info("Kafka topics present: {}", wanted);
                     return;
@@ -86,7 +90,7 @@ public class KafkaTopicInitializer {
         cfg.put(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, props.kafka().bootstrapServers());
         cfg.put(AdminClientConfig.REQUEST_TIMEOUT_MS_CONFIG, 30_000);
         cfg.put(AdminClientConfig.DEFAULT_API_TIMEOUT_MS_CONFIG, 60_000);
-        KafkaConfig.iamSasl(cfg);
+        KafkaConfig.security(cfg, props);
         return cfg;
     }
 }

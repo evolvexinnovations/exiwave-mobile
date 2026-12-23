@@ -52,6 +52,24 @@ class AvatarServiceTest {
         verify(avatars, never()).save(any());
     }
 
+    /** 23 Dec: animated GIF profile photos — a real GIF up to 2 MB is kept as-is; other types keep the 1 MB limit. */
+    @Test
+    void setAvatar_acceptsRealGifUpTo2MB_andKeepsTheOtherLimits() {
+        byte[] gif = new byte[1_500_000];
+        System.arraycopy("GIF89a".getBytes(java.nio.charset.StandardCharsets.US_ASCII), 0, gif, 0, 6);
+        service.setAvatar(me, "image/gif", gif);
+        verify(avatars).save(org.mockito.ArgumentMatchers.argThat(a -> "image/gif".equals(a.getContentType()) && a.getData().length == 1_500_000));
+
+        byte[] tooBig = new byte[2_097_153];
+        System.arraycopy("GIF87a".getBytes(java.nio.charset.StandardCharsets.US_ASCII), 0, tooBig, 0, 6);
+        assertThatThrownBy(() -> service.setAvatar(me, "image/gif", tooBig))
+                .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.PAYLOAD_TOO_LARGE));
+        assertThatThrownBy(() -> service.setAvatar(me, "image/jpeg", new byte[1_500_000]))
+                .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.code()).isEqualTo(ErrorCode.PAYLOAD_TOO_LARGE));
+        assertThat(AvatarService.isGif("GIF89a...".getBytes())).isTrue();
+        assertThat(AvatarService.isGif(new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 0, 0, 0})).isFalse();
+    }
+
     @Test
     void setAvatar_rejectsEmpty() {
         assertThatThrownBy(() -> service.setAvatar(me, "image/png", new byte[0])).isInstanceOf(ApiException.class);

@@ -65,6 +65,24 @@ class WorkflowGeneratorIT extends AbstractIT {
         assertThat(form).contains("Which department would you like?");
     }
 
+    /** 23 Dec: "Review my chat" on a generated draft — members only, nothing changed, findings name real steps. */
+    @Test
+    void reviewMyChat_followsEveryPath_andNamesTheStepToFix() throws Exception {
+        when(exi.enabled()).thenReturn(false);
+        Session owner = signUp(), stranger = signUp();
+        String orgId = setUp(owner), o = "/api/v1/connect/orgs/" + orgId;
+        JsonNode draft = ok(postJson(o + "/workflows/generate", owner, Map.of("description", HOSPITAL)));
+        String wf = ok(postJson(o + "/workflows", owner, Map.of("name", draft.get("name").asText(), "definition", draft.get("definition"))))
+                .get("workflow").get("id").asText();
+        assertThat(status(postJson(o + "/workflows/" + wf + "/review", stranger, Map.of()))).isEqualTo(404);
+        JsonNode r = ok(postJson(o + "/workflows/" + wf + "/review", owner, Map.of()));
+        assertThat(r.get("paths").asInt()).isGreaterThan(3);
+        assertThat(r.get("summary").asText()).contains("ways a customer can go through this chat");
+        java.util.Set<String> ids = new java.util.HashSet<>();
+        draft.get("definition").get("nodes").forEach(n -> ids.add(n.get("id").asText()));
+        r.get("findings").forEach(f -> assertThat(ids).contains(f.get("nodeId").asText()));
+    }
+
     @Test
     void exiDraftsFromTheDescription_andNonsenseFallsBackToRules() throws Exception {
         when(exi.enabled()).thenReturn(true);

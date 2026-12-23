@@ -84,6 +84,16 @@ public class NotificationService implements AccountDataEraser {
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void onPushRequested(DomainEvents.PushRequested e) {
+        enqueue(e);
+    }
+
+    /**
+     * 23 Dec: the push decision + push_outbox write, callable inside someone else's transaction — the Kafka
+     * push-dispatch consumer marks the event processed and writes the push in ONE transaction. Safe to run twice
+     * for the same push (inline after-commit path and the Kafka path): push_outbox.dedupe_key is unique.
+     */
+    @Transactional
+    public void enqueue(DomainEvents.PushRequested e) {
         if (!users.findById(e.userId()).map(User::isActive).orElse(false)) return;
         NotificationPreference pref = preferences.findById(e.userId()).orElseGet(() -> new NotificationPreference(e.userId()));
         if (!pref.allows(e.type())) {

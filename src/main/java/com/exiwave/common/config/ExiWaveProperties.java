@@ -65,5 +65,20 @@ public record ExiWaveProperties(
     }
     public record Retention(Duration cleanupInterval, Duration deletionGrace, Duration auditRetention) {}
     /** Message-delivery event backbone (Amazon MSK). Off unless EXIWAVE_KAFKA_ENABLED=true. */
-    public record Kafka(boolean enabled, String bootstrapServers, String topicMessageCreated, String topicMessageReceipt) {}
+    /**
+     * {@code security}: "iam" (MSK, default) or "plaintext" (local broker / tests). {@code replicationFactor}: topic
+     * replication when the app creates topics (3 on MSK). {@code retryDelays}: wait before each retry-topic attempt;
+     * after the last one the event goes to the dead-letter topic. {@code relayEnabled}: run the outbox relay loop.
+     */
+    public record Kafka(boolean enabled, String bootstrapServers, String topicMessageCreated, String topicMessageReceipt,
+                        String security, Integer replicationFactor, java.util.List<Duration> retryDelays, Boolean relayEnabled) {
+        public boolean plaintext() { return "plaintext".equalsIgnoreCase(security); }
+        public short replication() { return (short) (replicationFactor == null ? 3 : Math.max(1, replicationFactor)); }
+        public java.util.List<Duration> delays() {
+            return retryDelays == null || retryDelays.isEmpty()
+                    ? java.util.List.of(Duration.ofSeconds(2), Duration.ofSeconds(10), Duration.ofSeconds(30), Duration.ofSeconds(60), Duration.ofSeconds(60))
+                    : retryDelays;
+        }
+        public boolean relayOn() { return relayEnabled == null || relayEnabled; }
+    }
 }

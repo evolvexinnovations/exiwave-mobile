@@ -122,6 +122,9 @@ public class PlanService {
      * Razorpay webhook (payment.captured / order.paid). Signed with the webhook secret; unknown orders and repeated
      * deliveries are acknowledged without effect. Returns what happened, for the log.
      */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.beans.factory.ObjectProvider<com.exiwave.channels.ChannelPlanService> channelPlans;
+
     @Transactional
     public String webhook(String rawBody, String signature) {
         if (!razorpay.webhookSignatureValid(rawBody, signature)) {
@@ -137,7 +140,13 @@ public class PlanService {
             String paymentId = pay.path("id").asText();
             long amount = pay.path("amount").asLong(-1);
             Optional<TrustRecords.Payment> p = payments.findByProviderOrderId(orderId);
-            if (p.isEmpty() || paymentId.isBlank()) return "unknown";
+            if (paymentId.isBlank()) return "unknown";
+            if (p.isEmpty()) {
+                // 23 Dec: channel verification plans share the Razorpay account and this webhook.
+                com.exiwave.channels.ChannelPlanService cp = channelPlans == null ? null : channelPlans.getIfAvailable();
+                String r = cp == null ? null : cp.onWebhookPaid(orderId, paymentId, amount, pay.path("currency").asText());
+                return r == null ? "unknown" : r;
+            }
             if (amount != p.get().getAmountPaise() || !p.get().getCurrency().equals(pay.path("currency").asText())) {
                 audit.recordOrg(p.get().getOrgId(), null, null, "BUSINESS_PLAN_PAYMENT_MISMATCH", "business_account", p.get().getBusinessAccountId().toString(), "DENIED", "amount " + amount);
                 return "mismatch";

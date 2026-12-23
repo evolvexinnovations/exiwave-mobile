@@ -46,9 +46,9 @@ public final class DomainEvents {
                                 boolean highPriority, boolean bypassQuietHours) {}
 
     /**
-     * A message envelope was committed (direct or group). Additive, feature-flagged bridge to Kafka
-     * (see messaging.kafka.MessageEventKafkaBridge): decouples realtime fan-out / push dispatch / receipt
-     * aggregation from the synchronous send path, without changing the existing in-process RealtimeFrame
+     * A message envelope was created (direct or group), published inside the send's transaction. 23 Dec: when
+     * Kafka is on, messaging.kafka.MessageOutboxWriter turns it into an outbox row in that same transaction
+     * (MessageOutboxRelay publishes it, MessageEventConsumers consume it), without changing the in-process RealtimeFrame
      * and PushRequested delivery (still the source of truth; this is an additional event stream).
      * conversationKey is DisappearingService.directKey(...)/groupKey(...) — the same canonical per-
      * conversation key used elsewhere, so Kafka partitioning preserves per-conversation ordering.

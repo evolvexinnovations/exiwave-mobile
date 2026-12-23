@@ -31,6 +31,17 @@ public class MessageEnvelope {
     private byte[] ciphertext;
     @Column(nullable = false)
     private long sequence;
+    /**
+     * 23 Dec (V109): the conversation this envelope belongs to ("d:<a>:<b>" / "g:<groupId>") and its number in that
+     * conversation (1, 2, 3 ... with no gaps). Set by the database trigger in the insert itself, read back after it;
+     * null for server-made envelopes (receipts, read sync, group events, official.*).
+     */
+    @org.hibernate.annotations.Generated(event = org.hibernate.generator.EventType.INSERT)
+    @Column(name = "conversation_key", insertable = false, updatable = false, length = 80)
+    private String conversationKey;
+    @org.hibernate.annotations.Generated(event = org.hibernate.generator.EventType.INSERT)
+    @Column(name = "conv_seq", insertable = false, updatable = false)
+    private Long convSeq;
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
     @Column(name = "expires_at", nullable = false)
@@ -69,6 +80,8 @@ public class MessageEnvelope {
     public String getHeader() { return header; }
     public byte[] getCiphertext() { return ciphertext; }
     public long getSequence() { return sequence; }
+    public String getConversationKey() { return conversationKey; }
+    public Long getConvSeq() { return convSeq; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getExpiresAt() { return expiresAt; }
     public Instant getDisappearAt() { return disappearAt; }

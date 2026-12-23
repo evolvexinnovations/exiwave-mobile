@@ -14,7 +14,16 @@ public final class UserDtos {
     public record MeView(UUID id, String displayName, String about, String phoneRegion, String phoneNumber, String state,
                          Instant avatarUpdatedAt, PhotoVisibility photoVisibility, Instant createdAt, Instant deletionRequestedAt,
                          Visibility groupAddVisibility, Visibility aboutVisibility, boolean twoStepEnabled, String username,
-                         List<String> languages, Visibility phoneVisibility) {}
+                         List<String> languages, Visibility phoneVisibility, boolean avatarAnimated) {
+        /** 23 Dec: {@code avatarAnimated} = the profile photo is an animated GIF (apps show a GIF badge and play it). */
+        public MeView(UUID id, String displayName, String about, String phoneRegion, String phoneNumber, String state,
+                      Instant avatarUpdatedAt, PhotoVisibility photoVisibility, Instant createdAt, Instant deletionRequestedAt,
+                      Visibility groupAddVisibility, Visibility aboutVisibility, boolean twoStepEnabled, String username,
+                      List<String> languages, Visibility phoneVisibility) {
+            this(id, displayName, about, phoneRegion, phoneNumber, state, avatarUpdatedAt, photoVisibility, createdAt, deletionRequestedAt,
+                    groupAddVisibility, aboutVisibility, twoStepEnabled, username, languages, phoneVisibility, false);
+        }
+    }
 
     /** Found by username: never the phone number (that's the point of usernames). */
     public record UsernameProfile(UUID id, String displayName, String username, String about, Instant avatarUpdatedAt, List<String> languages) {}

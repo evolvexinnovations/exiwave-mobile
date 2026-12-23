@@ -35,15 +35,19 @@ import java.util.stream.Collectors;
 @Service
 @ConditionalOnProperty(prefix = "exiwave.kafka", name = "enabled", havingValue = "true")
 public class KafkaAdminStatsService {
-    /** The three consumer groups scaffolded in MessageEventConsumers; kept in one place in case more are added. */
-    public static final List<String> CONSUMER_GROUPS = List.of("realtime-fanout", "push-dispatch", "receipt-aggregator");
+    /** The delivery consumer groups (MessageEventConsumers, 23 Dec). */
+    public static final List<String> CONSUMER_GROUPS = DeliveryTopics.GROUPS;
 
     private final ExiWaveProperties props;
     private final MeterRegistry metrics;
     private final KafkaPublishHealth health;
     private volatile AdminClient admin;
 
-    public KafkaAdminStatsService(ExiWaveProperties props, MeterRegistry metrics, KafkaPublishHealth health) {
+    private final org.springframework.beans.factory.ObjectProvider<MessageOutboxRelay> relay;
+
+    public KafkaAdminStatsService(ExiWaveProperties props, MeterRegistry metrics, KafkaPublishHealth health,
+                                  org.springframework.beans.factory.ObjectProvider<MessageOutboxRelay> relay) {
+        this.relay = relay;
         this.props = props;
         this.metrics = metrics;
         this.health = health;
@@ -54,7 +58,7 @@ public class KafkaAdminStatsService {
         if (admin == null) {
             Map<String, Object> cfg = new HashMap<>();
             cfg.put(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, props.kafka().bootstrapServers());
-            KafkaConfig.iamSasl(cfg);
+            KafkaConfig.security(cfg, props);
             admin = AdminClient.create(cfg);
         }
         return admin;
@@ -62,17 +66,22 @@ public class KafkaAdminStatsService {
 
     public record GroupStats(String group, String topic, int partitionCount, long lag, boolean hasCommittedOffsets) {}
     public record LastErrorView(String type, String message, String at, String topic) {}
-    public record Stats(boolean enabled, double published, double consumedTotal, double publishFailed, List<GroupStats> groups, LastErrorView lastError) {}
+    /** {@code outboxPending} (23 Dec): events saved but not yet accepted by Kafka; {@code deadLettered}: gave up after every retry. */
+    public record Stats(boolean enabled, double published, double consumedTotal, double publishFailed, List<GroupStats> groups, LastErrorView lastError,
+                        long outboxPending, double deadLettered) {}
 
     public Stats stats() {
         String topic = props.kafka().topicMessageCreated();
         List<GroupStats> groups = CONSUMER_GROUPS.stream().map(g -> groupLag(g, topic)).collect(Collectors.toList());
         double published = counter("exiwave.kafka.published");
         double publishFailed = counter("exiwave.kafka.publish_failed");
-        double consumedTotal = CONSUMER_GROUPS.stream().mapToDouble(g -> counterTagged("exiwave.kafka.consumed", "group", g)).sum();
+        double consumedTotal = metrics.find("exiwave.kafka.consumed").counters().stream().mapToDouble(c -> c.count()).sum();
         KafkaPublishHealth.LastError le = health.lastError();
         LastErrorView lastError = le == null ? null : new LastErrorView(le.type(), le.message(), le.at().toString(), le.topic());
-        return new Stats(true, published, consumedTotal, publishFailed, groups, lastError);
+        long pending = -1;
+        try { MessageOutboxRelay r = relay.getIfAvailable(); if (r != null) pending = r.pending(); } catch (RuntimeException ignored) { /* stats only */ }
+        double dead = metrics.find("exiwave.kafka.dead_lettered").counters().stream().mapToDouble(c -> c.count()).sum();
+        return new Stats(true, published, consumedTotal, publishFailed, groups, lastError, pending, dead);
     }
 
     private GroupStats groupLag(String group, String topic) {
@@ -105,11 +114,6 @@ public class KafkaAdminStatsService {
 
     private double counter(String name) {
         var c = metrics.find(name).counter();
-        return c == null ? 0 : c.count();
-    }
-
-    private double counterTagged(String name, String tagKey, String tagValue) {
-        var c = metrics.find(name).tag(tagKey, tagValue).counter();
         return c == null ? 0 : c.count();
     }
 }

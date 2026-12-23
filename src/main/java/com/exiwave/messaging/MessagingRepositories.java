@@ -20,6 +20,16 @@ public final class MessagingRepositories {
         @Query(value = "select nextval('message_sequence')", nativeQuery = true)
         long nextSequence();
 
+        /** 23 Dec: newest number handed out in a conversation (0 when it has none yet). */
+        @Query(value = "select coalesce((select last_seq from conversation_sequence where conversation_key = :key), 0)", nativeQuery = true)
+        long lastConvSeq(@org.springframework.data.repository.query.Param("key") String key);
+
+        /** Numbers in (after, upTo] of envelopes this device sent itself (it never receives those). */
+        @Query("select e.convSeq from MessageEnvelope e where e.conversationKey = :key and e.senderDeviceId = :deviceId and e.convSeq > :after order by e.convSeq asc")
+        List<Long> ownConvSeqs(@org.springframework.data.repository.query.Param("key") String key,
+                               @org.springframework.data.repository.query.Param("deviceId") UUID deviceId,
+                               @org.springframework.data.repository.query.Param("after") long after, Pageable page);
+
         @Query("select e.id from MessageEnvelope e where e.expiresAt < :now")
         List<UUID> findExpiredIds(Instant now, Pageable pageable);
 
@@ -41,6 +51,14 @@ public final class MessagingRepositories {
     }
 
     public interface Deliveries extends JpaRepository<MessageDelivery, UUID> {
+        /** 23 Dec (resync): this device's deliveries in one conversation after a number, oldest first, any live state. */
+        @Query("select d from MessageDelivery d, MessageEnvelope e where e.id = d.envelopeId and d.recipientDeviceId = :deviceId "
+                + "and e.conversationKey = :key and e.convSeq > :after "
+                + "and d.state not in (com.exiwave.messaging.DeliveryState.EXPIRED, com.exiwave.messaging.DeliveryState.DROPPED) order by e.convSeq asc")
+        List<MessageDelivery> findForDeviceInConversation(@org.springframework.data.repository.query.Param("deviceId") UUID deviceId,
+                                                          @org.springframework.data.repository.query.Param("key") String key,
+                                                          @org.springframework.data.repository.query.Param("after") long after, Pageable page);
+
         @Query("select d from MessageDelivery d where d.recipientDeviceId = :deviceId and d.state in (com.exiwave.messaging.DeliveryState.QUEUED, com.exiwave.messaging.DeliveryState.DELIVERED) order by d.queuedAt asc, d.id asc")
         List<MessageDelivery> findPendingForDevice(UUID deviceId, Pageable pageable);
 

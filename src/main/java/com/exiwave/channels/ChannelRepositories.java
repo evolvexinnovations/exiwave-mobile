@@ -14,6 +14,9 @@ public final class ChannelRepositories {
     private ChannelRepositories() {}
 
     public interface Channels extends JpaRepository<Channel, UUID> {
+        /** 23 Dec: channels whose paid verification plan has ended. */
+        @Query("select c from Channel c where c.verified = true and c.verifiedUntil is not null and c.verifiedUntil < :now")
+        java.util.List<Channel> findVerifiedUntilBefore(@org.springframework.data.repository.query.Param("now") java.time.Instant now);
         @Query("select c from Channel c where c.deletedAt is null and (:q = '' or lower(c.name) like lower(concat('%', :q, '%')) or lower(c.description) like lower(concat('%', :q, '%'))) order by c.verified desc, c.createdAt desc")
         Page<Channel> directory(String q, Pageable pageable);
         /** 23 Dec: Find Channels — who-can-find, the viewer's blocks and categories (allCats = no category filter). */
@@ -74,5 +77,13 @@ public final class ChannelRepositories {
         java.util.Optional<ChannelVerificationRequest> findFirstByChannelIdOrderByCreatedAtDesc(UUID channelId);
         java.util.Optional<ChannelVerificationRequest> findFirstByChannelIdAndStatus(UUID channelId, String status);
         Page<ChannelVerificationRequest> findByStatusOrderByCreatedAtAsc(String status, Pageable pageable);
+        /** 23 Dec: paid (priority) requests first, then oldest first. */
+        @org.springframework.data.jpa.repository.Query("select r from ChannelVerificationRequest r where r.status = :status order by case when r.plan is null then 1 else 0 end, r.createdAt asc")
+        Page<ChannelVerificationRequest> queue(@org.springframework.data.repository.query.Param("status") String status, Pageable pageable);
+    }
+
+    public interface VerificationPayments extends JpaRepository<ChannelVerificationPayment, UUID> {
+        java.util.Optional<ChannelVerificationPayment> findByProviderOrderId(String orderId);
+        java.util.List<ChannelVerificationPayment> findTop5ByChannelIdOrderByCreatedAtDesc(UUID channelId);
     }
 }
