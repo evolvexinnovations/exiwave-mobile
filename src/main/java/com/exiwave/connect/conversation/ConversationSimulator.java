@@ -221,7 +221,9 @@ public class ConversationSimulator {
                     }
                     case TRANSFORM -> {
                         Map<String, Object> set = new LinkedHashMap<>();
-                        if (c.get("set") instanceof Map<?, ?> m) m.forEach((k, v) -> { Object val = Templates.resolve(v, ctx); set.put(String.valueOf(k), val); vars.put(String.valueOf(k), val); });
+                        // 24 Dec: same as the live engine, both shapes: {product: "X"} and the builder's [{key, value}] list
+                        // (the list was ignored here, so Simulate chat showed empty values the real chat would fill).
+                        NodeHandlers.pairs(c.get("set")).forEach((k, v) -> { Object val = Templates.resolve(v, ctx); set.put(k, val); vars.put(k, val); });
                         yield new NodeResult("out", set);
                     }
                     case SWITCH -> NodeHandlers.switchCase(c, ctx);

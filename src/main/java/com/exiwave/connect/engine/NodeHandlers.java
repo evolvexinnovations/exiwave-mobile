@@ -498,7 +498,7 @@ public class NodeHandlers {
     }
 
     /** KEYVALUE config: either an object {k: v} or a list of {key, value}. */
-    static Map<String, Object> pairs(Object o) {
+    public static Map<String, Object> pairs(Object o) {
         Map<String, Object> out = new LinkedHashMap<>();
         if (o instanceof Map<?, ?> m) m.forEach((k, v) -> out.put(String.valueOf(k), v));
         else if (o instanceof List<?> l) for (Object x : l) if (x instanceof Map<?, ?> m && m.get("key") != null && !String.valueOf(m.get("key")).isBlank())

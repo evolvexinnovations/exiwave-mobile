@@ -65,6 +65,24 @@ class WorkflowGeneratorIT extends AbstractIT {
         assertThat(form).contains("Which department would you like?");
     }
 
+    /** 24 Dec: Simulate chat remembers values set with the builder's key/value list, exactly like the live chat. */
+    @Test
+    void simulateChat_transformListFormIsRemembered() throws Exception {
+        Session owner = signUp();
+        String orgId = setUp(owner), o = "/api/v1/connect/orgs/" + orgId;
+        String ba = ok(getAs(o + "/business-accounts", owner)).get(0).get("id").asText();
+        Map<String, Object> def = Map.of(
+                "nodes", List.of(
+                        Map.of("id", "greet", "type", "TRIGGER_GREETING", "label", "Hi", "config", Map.of("businessAccountId", ba, "entry", true)),
+                        Map.of("id", "set", "type", "TRANSFORM", "label", "Remember", "config", Map.of("set", List.of(Map.of("key", "product", "value", "ExiTracker")))),
+                        Map.of("id", "bye", "type", "END_CONVERSATION", "label", "Bye", "config", Map.of("text", "Your interest in {{vars.product}} is noted."))),
+                "edges", List.of(Map.of("id", "e1", "source", "greet", "target", "set", "sourceHandle", "out"),
+                        Map.of("id", "e2", "source", "set", "target", "bye", "sourceHandle", "out")));
+        String wf = ok(postJson(o + "/workflows", owner, Map.of("name", "Remember test", "definition", def))).get("workflow").get("id").asText();
+        String sim = ok(postJson(o + "/workflows/" + wf + "/simulate", owner, Map.of("messages", List.of(Map.of("text", "Hi"))))).toString();
+        assertThat(sim).contains("Your interest in ExiTracker is noted.");
+    }
+
     /** 23 Dec: "Review my chat" on a generated draft — members only, nothing changed, findings name real steps. */
     @Test
     void reviewMyChat_followsEveryPath_andNamesTheStepToFix() throws Exception {
