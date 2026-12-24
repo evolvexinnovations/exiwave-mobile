@@ -1,0 +1,3 @@
+67c64cdb4d01b0bd4ddb1bca6e4443df  src/main/java/com/exiwave/messaging/historysync/HistorySyncController.java
+0b392264a09f60587f66088c12ee2cd8  src/main/java/com/exiwave/messaging/historysync/HistorySyncService.java
+26c51342737b0e39c9310fbed4647d15  src/test/java/com/exiwave/it/HistorySyncIT.java

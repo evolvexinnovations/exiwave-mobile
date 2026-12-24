@@ -58,6 +58,19 @@ class HistorySyncIT extends AbstractIT {
     }
 
     @Test
+    void webAsksThePhoneToSendHistoryAgain_onlyPhonesAreAsked() throws Exception {
+        Session phone = signUp();
+        Session web = signIn(phone.phone(), null, "WEB");
+        events.clear();
+        JsonNode r = data(postJson("/api/v1/history-sync/request", web).andExpect(status(200)).andReturn());
+        assertThat(r.get("asked").asInt()).isEqualTo(1);
+        assertThat(events.stream(DomainEvents.RealtimeFrame.class).filter(f -> "history-sync.request".equals(f.type())))
+                .extracting(DomainEvents.RealtimeFrame::deviceId).containsExactly(phone.deviceId());
+        assertThat(events.stream(DomainEvents.RealtimeFrame.class).filter(f -> "history-sync.request".equals(f.type())).findFirst().orElseThrow().payload())
+                .isEqualTo(Map.of("deviceId", web.deviceId().toString()));
+    }
+
+    @Test
     void linkApproval_returnsTheNewDeviceId() throws Exception {
         Session phone = signUp();
         JsonNode start = data(postJson("/api/v1/link/start", null, Map.of()).andExpect(status(200)).andReturn());

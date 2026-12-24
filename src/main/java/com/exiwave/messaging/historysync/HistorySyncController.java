@@ -48,6 +48,12 @@ public class HistorySyncController {
         return ApiResponse.ok(service.complete(me, id));
     }
 
+    @PostMapping("/request")
+    @Operation(summary = "Ask my phone to send the chat history to this device again")
+    public ApiResponse<java.util.Map<String, Integer>> request(@AuthenticationPrincipal AuthenticatedUser me) {
+        return ApiResponse.ok(java.util.Map.of("asked", service.request(me)));
+    }
+
     @GetMapping("/incoming")
     @Operation(summary = "History waiting for this device")
     public ApiResponse<List<HistorySyncService.SyncView>> incoming(@AuthenticationPrincipal AuthenticatedUser me) {

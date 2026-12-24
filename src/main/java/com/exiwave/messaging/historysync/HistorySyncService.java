@@ -64,6 +64,23 @@ public class HistorySyncService implements AccountDataEraser {
         return view(s);
     }
 
+    /**
+     * 24 Dec (tester row 2, "previous messages are not syncing in ExiWave Web"): a linked browser asks the phone to
+     * hand over the chat history again (the hand-over used to run only once, right after linking, and failed
+     * silently if the phone was busy or offline). The phone does the work — the server only relays the ask.
+     * Returns how many phones were asked (0 = no phone is linked to this account, or none is reachable now).
+     */
+    public int request(AuthenticatedUser me) {
+        rateLimiter.check("history:request:" + me.deviceId(), 6, Duration.ofHours(1));
+        int asked = 0;
+        for (Device d : devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(me.userId())) {
+            if (d.getId().equals(me.deviceId()) || d.getPlatform() != com.exiwave.identity.Platform.ANDROID && d.getPlatform() != com.exiwave.identity.Platform.IOS) continue;
+            events.publishEvent(new DomainEvents.RealtimeFrame(me.userId(), d.getId(), "history-sync.request", Map.of("deviceId", me.deviceId().toString())));
+            asked++;
+        }
+        return asked;
+    }
+
     @Transactional
     public void putChunk(AuthenticatedUser me, UUID id, int idx, byte[] data) {
         rateLimiter.check("history:chunk:" + me.deviceId(), 600, Duration.ofHours(1));
