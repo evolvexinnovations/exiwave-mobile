@@ -50,7 +50,7 @@ interface ChatExtrasState {
   removeSticker: (id: string) => void
 }
 /** A favourite sticker: an image file (uri) or an emoji sticker (emoji). `id` is a content hash, so the same sticker is saved once. */
-export type SavedSticker = { id: string; uri: string; emoji?: string; width?: number; height?: number; savedAt: string }
+export type SavedSticker = { id: string; uri: string; emoji?: string; width?: number; height?: number; savedAt: string; /** 24 Dec: made with Create sticker (synced as "Created by me") */ made?: boolean }
 
 const without = (list: string[], v: string) => list.filter((x) => x !== v)
 

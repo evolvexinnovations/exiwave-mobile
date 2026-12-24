@@ -4,6 +4,7 @@ import { devicesApi } from '../modules/devices'
 import { ensureOwnCountry } from '../features/contacts/ownCountry'
 import { notifyStatusLike } from '../features/status/likeNotice'
 import { installChatSync } from '../features/chat/chatSync'
+import { installStickerSync } from '../features/stickers/stickerSync'
 import { installMembershipEvents } from '../features/groups/membershipEvents'
 import { useEffect, useRef } from 'react'
 import { reportDeviceIdentity } from '../features/devices/identity'
@@ -23,6 +24,7 @@ import { useCallStore } from './calls/callStore'
 import { ExiCalls } from '../../modules/exi-calls'
 import { callNow } from './i18n/extra/call1130'
 import { useMessageStore, resendNetworkFailed } from '../features/chat/messageStore'
+import { handleHistoryRequest } from '../features/chat/historySync'
 import { reconcileTray } from '../features/chat/notifier'
 import { onConnectivityRestored } from './network/connectivity'
 import { countPersistedMessages } from '../features/chat/persistence'
@@ -99,9 +101,11 @@ export function AppServices() {
     installTypingListener()
     installMembershipEvents()
     installChatSync() // pins, archive, mute, favourites, unread, starred, clear: same on web and linked devices
+    installStickerSync() // 24 Dec: My stickers are the same on the phone and ExiWave Web
     realtime.start()
     const off = realtime.on((frame: RealtimeFrame) => {
       const type = frame.type
+      if (handleHistoryRequest(frame as never)) return
       if (type === 'realtime.connected') {
         // Catch up on anything that arrived while we were disconnected.
         scheduleSync()

@@ -45,7 +45,7 @@ async function makeSticker(source: { uri: string; width: number; height: number 
   const id = stickerId(Date.now(), bytesToHex(Crypto.getRandomBytes(4)))
   const dest = new File(stickerDir(), stickerFileName(id))
   await new File(chosen.uri).copy(dest, { overwrite: true })
-  useChatExtras.getState().saveSticker({ id, uri: dest.uri, width: STICKER_SIZE, height: STICKER_SIZE, savedAt: new Date().toISOString() })
+  useChatExtras.getState().saveSticker({ id, uri: dest.uri, width: STICKER_SIZE, height: STICKER_SIZE, savedAt: new Date().toISOString(), made: true })
   return id
 }
 
