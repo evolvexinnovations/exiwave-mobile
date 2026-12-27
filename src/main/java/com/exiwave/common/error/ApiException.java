@@ -25,6 +25,11 @@ public class ApiException extends RuntimeException {
         return details;
     }
 
+    /** True for a "not found" (RESOURCE_NOT_FOUND or NOT_FOUND) error. */
+    public static boolean isNotFound(ApiException e) {
+        return e.code() == ErrorCode.RESOURCE_NOT_FOUND || e.code() == ErrorCode.NOT_FOUND;
+    }
+
     public static ApiException notFound(String what) {
         return new ApiException(ErrorCode.RESOURCE_NOT_FOUND, what + " was not found.");
     }

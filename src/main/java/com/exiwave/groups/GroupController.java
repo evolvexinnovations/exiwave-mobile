@@ -181,8 +181,16 @@ public class GroupController {
     }
 
     @GetMapping("/{groupId}/avatar")
-    public ResponseEntity<byte[]> getAvatar(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID groupId) {
-        GroupAvatarService.AvatarImage img = groupAvatars.getAvatar(me, groupId);
+    public ResponseEntity<byte[]> getAvatar(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID groupId,
+                                            @RequestParam(value = "optional", defaultValue = "false") boolean optional) {
+        // 27 Dec: ?optional=1 (the web) gets 204 No Content when there is no photo (or it's hidden by privacy), instead
+        // of a 404 that browsers print as a red console error. Without it the answer is unchanged (the phone).
+        GroupAvatarService.AvatarImage img;
+        try { img = groupAvatars.getAvatar(me, groupId); }
+        catch (com.exiwave.common.error.ApiException e) {
+            if (optional && com.exiwave.common.error.ApiException.isNotFound(e)) return ResponseEntity.noContent().cacheControl(CacheControl.noCache().cachePrivate()).build();
+            throw e;
+        }
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType(img.contentType()))
                 .cacheControl(CacheControl.maxAge(Duration.ofHours(1)).cachePrivate())

@@ -119,8 +119,16 @@ public class ChannelController {
     public ApiResponse<Void> deleteAvatar(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) { channels.deleteAvatar(me, id); return ApiResponse.ok(); }
 
     @GetMapping("/{id}/avatar")
-    public ResponseEntity<byte[]> avatar(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) {
-        ChannelService.Avatar a = channels.avatar(me, id);
+    public ResponseEntity<byte[]> avatar(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id,
+                                         @RequestParam(value = "optional", defaultValue = "false") boolean optional) {
+        // 27 Dec: ?optional=1 (the web) gets 204 No Content when there is no photo (or it's hidden by privacy), instead
+        // of a 404 that browsers print as a red console error. Without it the answer is unchanged (the phone).
+        ChannelService.Avatar a;
+        try { a = channels.avatar(me, id); }
+        catch (com.exiwave.common.error.ApiException e) {
+            if (optional && com.exiwave.common.error.ApiException.isNotFound(e)) return ResponseEntity.noContent().cacheControl(CacheControl.noCache().cachePrivate()).build();
+            throw e;
+        }
         return ResponseEntity.ok().contentType(MediaType.parseMediaType(a.contentType())).cacheControl(CacheControl.maxAge(Duration.ofDays(1)).cachePrivate()).body(a.data());
     }
 

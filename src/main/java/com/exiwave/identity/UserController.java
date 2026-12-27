@@ -66,8 +66,13 @@ public class UserController {
 
     @GetMapping("/{id}/avatar")
     public ResponseEntity<byte[]> getAvatar(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id,
-                                            @RequestHeader(value = "If-None-Match", required = false) String ifNoneMatch) {
-        AvatarService.AvatarImage img = avatars.getAvatar(id, me == null ? null : me.userId());
+                                            @RequestHeader(value = "If-None-Match", required = false) String ifNoneMatch,
+                                            @RequestParam(value = "optional", defaultValue = "false") boolean optional) {
+        // 27 Dec: ?optional=1 (the web) gets 204 No Content when there is no photo (or it's hidden by privacy), instead
+        // of a 404 that browsers print as a red console error. Without it the answer is unchanged (the phone).
+        AvatarService.AvatarImage img;
+        try { img = avatars.getAvatar(id, me == null ? null : me.userId()); }
+        catch (com.exiwave.common.error.ApiException e) { if (optional && com.exiwave.common.error.ApiException.isNotFound(e)) return noPhoto(); throw e; }
         // Revalidate every time (ETag = the photo's timestamp). A 1-hour max-age made Android's HTTP cache
         // keep showing the OLD photo after someone changed it (rows 48–49); a 304 keeps it cheap.
         String etag = AvatarService.etagFor(img.updatedAt());
@@ -127,5 +132,9 @@ public class UserController {
     public ApiResponse<Map<String, Instant>> requestDeletion(@AuthenticationPrincipal AuthenticatedUser me) {
         return ApiResponse.ok("Your account will be deleted after the grace period unless you sign in again.",
                 Map.of("purgeAfter", lifecycle.requestDeletion(me)));
+    }
+
+    static ResponseEntity<byte[]> noPhoto() {
+        return ResponseEntity.noContent().cacheControl(CacheControl.noCache().cachePrivate()).build();
     }
 }
