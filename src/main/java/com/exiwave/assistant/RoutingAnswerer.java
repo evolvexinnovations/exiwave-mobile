@@ -25,7 +25,9 @@ public class RoutingAnswerer implements AssistantAnswerer {
     }
 
     private <T> Optional<T> route(String question, java.util.function.Function<AssistantAnswerer, Optional<T>> call) {
-        if (QuestionRouter.isHard(question)) {
+        if (QuestionRouter.isHard(question) && !BigModelBudget.allowed()) {
+            count("usual_capped");   // 29 Dec: this person's big-model turns for today are used up
+        } else if (QuestionRouter.isHard(question)) {
             count("big");
             Optional<T> r = call.apply(big);
             if (r.isPresent()) return r;

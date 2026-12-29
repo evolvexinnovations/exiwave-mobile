@@ -64,6 +64,17 @@ public class RateLimiter {
         }
     }
 
+    /**
+     * 28 Dec: forget {@code key}'s count now (used as a short lock: tryAcquire(key, 1, ttl) … release(key)), so the
+     * next tryAcquire succeeds at once. The window's TTL still clears it if this is never called (e.g. a crash).
+     */
+    public void release(String key) {
+        if (!enabled) return;
+        local.remove(key);
+        try { redis.delete("rl:" + key); }
+        catch (RuntimeException e) { redisFailures.increment(); }
+    }
+
     private boolean localAcquire(String key, int limit, Duration window) {
         long now = clock.millis();
         if (local.size() > LOCAL_MAX_KEYS) local.entrySet().removeIf(e -> e.getValue().resetAt.get() < now);

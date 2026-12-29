@@ -80,7 +80,7 @@ public class WorkEmailVerificationService {
         EmailCheck check = checks.save(new EmailCheck(c.getId(), me.userId(), domain, WorkEmailPolicy.keyed(props.security().hashPepper(), normalized), org.length() > 120 ? org.substring(0, 120) : org,
                 sector.name(), keyed(c.getId() + ":" + code), now.plus(CODE_TTL), now));
         boolean sent = mail.send(normalized, "Your ExiWave verification code: " + code,
-                "Your code to verify the community \"" + c.getName() + "\" on ExiWave is " + code + ".\n\n"
+                "Your code to verify the circle \"" + c.getName() + "\" on ExiWave is " + code + ".\n\n"
                         + "It expires in 15 minutes. If you didn't ask for this, you can ignore this email.\n\n— ExiWave");
         if (!sent) {
             checks.delete(check);
@@ -110,7 +110,7 @@ public class WorkEmailVerificationService {
             throw ApiException.badRequest("That code isn't right. Check the email and try again.");
         }
         // The sector may have changed after the code was sent: the address was only checked for the old one.
-        if (!check.getSector().equals(c.getSector())) throw ApiException.badRequest("The community's sector changed. Ask for a new code.");
+        if (!check.getSector().equals(c.getSector())) throw ApiException.badRequest("The circle's sector changed. Ask for a new code.");
         blockIfReviewerHold(c);
         check.verified(now);
         checks.save(check);
@@ -123,14 +123,14 @@ public class WorkEmailVerificationService {
     }
 
     private static Sector sectorOf(Circle c) {
-        if (c.getSector() == null) throw ApiException.badRequest("Choose the community's sector first.");
+        if (c.getSector() == null) throw ApiException.badRequest("Choose the circle's sector first.");
         return Sector.valueOf(c.getSector());
     }
 
     /** A reviewer's suspension or revocation can't be undone by the community itself. */
     private static void blockIfReviewerHold(Circle c) {
         String s = c.getVerificationStatus();
-        if ("SUSPENDED".equals(s) || "REVOKED".equals(s)) throw ApiException.invalidState("Verification for this community is on hold. Contact ExiWave support.");
+        if ("SUSPENDED".equals(s) || "REVOKED".equals(s)) throw ApiException.invalidState("Verification for this circle is on hold. Contact ExiWave support.");
     }
 
     private String keyed(String v) { return Hashing.hmacSha256Hex(props.security().hashPepper(), "work-email:" + v); }

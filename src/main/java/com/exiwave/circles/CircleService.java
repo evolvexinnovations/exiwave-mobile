@@ -124,7 +124,7 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
     public CircleView update(AuthenticatedUser me, UUID circleId, UpdateCircle req) {
         Circle c = active(circleId);
         requireAdmin(circleId, me.userId());
-        if (req.name() != null && req.name().isBlank()) throw ApiException.badRequest("The community needs a name.");
+        if (req.name() != null && req.name().isBlank()) throw ApiException.badRequest("The circle needs a name.");
         c.update(req.name() == null ? null : req.name().trim(), req.description() == null ? null : req.description().trim(), clock.instant());
         c.updateDetails(req.category(), req.website() == null ? null : cleanWebsite(req.website()), req.info(), req.rules(), clock.instant());
         if (req.sector() != null && !req.sector().equals(c.getSector())) {
@@ -198,7 +198,7 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
     public Instant setImage(AuthenticatedUser me, UUID circleId, String kind, String contentType, byte[] data) {
         Circle c = active(circleId);
         requireAdmin(circleId, me.userId());
-        if (images == null) throw ApiException.invalidState("Community images aren't available right now.");
+        if (images == null) throw ApiException.invalidState("Circle images aren't available right now.");
         String k = imageKind(kind);
         String ct = contentType == null ? "" : contentType.toLowerCase(java.util.Locale.ROOT).split(";")[0].trim();
         if (!IMAGE_TYPES.contains(ct)) throw new ApiException(com.exiwave.common.error.ErrorCode.UNSUPPORTED_MEDIA_TYPE, "Use a JPEG, PNG or WebP image.");
@@ -423,7 +423,7 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
         requireActive(circleId, me.userId());
         rateLimiter.check("circle:item:" + me.userId(), 300, Duration.ofHours(1));
         boolean announcement = "ANNOUNCEMENT".equals(req.type());
-        if (announcement && !requireActive(circleId, me.userId()).canModerate()) throw ApiException.forbidden("Only the community's admins and moderators can post announcements.");
+        if (announcement && !requireActive(circleId, me.userId()).canModerate()) throw ApiException.forbidden("Only the circle's admins and moderators can post announcements.");
         if (req.assignedTo() != null && members.findByCircleIdAndUserId(circleId, req.assignedTo()).filter(CircleMember::isActive).isEmpty()) {
             throw ApiException.badRequest("Assignee is not a member of the circle.");
         }
@@ -453,7 +453,7 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
         boolean onlyCompletion = req.title() == null && req.body() == null && req.startsAt() == null && req.endsAt() == null && req.dueAt() == null && req.assignedTo() == null && req.pinned() == null;
         if ("ANNOUNCEMENT".equals(i.getType())) {
             // Announcements: staff only. Moderators edit their own; admins edit and pin any.
-            if (!(m.isAdmin() || (m.canModerate() && author))) throw ApiException.forbidden("Only the community's admins can change this announcement.");
+            if (!(m.isAdmin() || (m.canModerate() && author))) throw ApiException.forbidden("Only the circle's admins can change this announcement.");
             if (req.pinned() != null) {
                 if (!m.canModerate()) throw ApiException.forbidden("You can't pin announcements.");
                 if (req.pinned() && i.getPinnedAt() == null && items.countPinned(circleId) >= MAX_PINNED) throw ApiException.invalidState("Up to " + MAX_PINNED + " announcements can be pinned.");
@@ -502,7 +502,7 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
 
     private CircleMember requireAdmin(UUID circleId, UUID userId) {
         CircleMember m = requireActive(circleId, userId);
-        if (!m.isAdmin()) throw ApiException.forbidden("Only the community's owner and admins can do that.");
+        if (!m.isAdmin()) throw ApiException.forbidden("Only the circle's owner and admins can do that.");
         return m;
     }
 

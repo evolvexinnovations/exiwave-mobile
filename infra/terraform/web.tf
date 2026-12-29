@@ -152,7 +152,10 @@ resource "aws_cloudfront_function" "web_redirect" {
       var req = event.request;
       var host = req.headers.host && req.headers.host.value;
       var qs = Object.keys(req.querystring).map(function (k) { return k + '=' + req.querystring[k].value; }).join('&');
-      if (${var.web_redirect_apex ? "true" : "false"} && host === '${var.domain_name}') {
+      // 29 Dec (tester row 41: "Couldn't use a passkey"): passkeys use exiwave.org as their domain, and Android checks
+      // https://exiwave.org/.well-known/assetlinks.json to trust the app for it - WITHOUT following redirects. So the
+      // /.well-known/ files are served on the bare domain too; everything else still moves to www.
+      if (${var.web_redirect_apex ? "true" : "false"} && host === '${var.domain_name}' && req.uri.indexOf('/.well-known/') !== 0) {
         return { statusCode: 301, statusDescription: 'Moved Permanently',
                  headers: { location: { value: 'https://${var.web_domain}' + req.uri + (qs ? '?' + qs : '') } } };
       }

@@ -1,0 +1,5 @@
+3558a05ab2a9138732d6c7e2815fdb30  src/main/java/com/exiwave/channels/ChannelController.java
+1d45f55e343273ddd8f1ef61069ce6e5  src/main/java/com/exiwave/common/error/ApiException.java
+45d48b0e1951aef03471d54586505a89  src/main/java/com/exiwave/groups/GroupController.java
+533c55df7a3c7854445a20ffcecadfc8  src/main/java/com/exiwave/identity/UserController.java
+97cdf2fb89036952ed97cf12354a51cb  src/test/java/com/exiwave/it/OptionalPhoto1227IT.java

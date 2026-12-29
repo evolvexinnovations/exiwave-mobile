@@ -16,8 +16,9 @@ import java.util.UUID;
 @Tag(name = "Help & reports")
 public class SupportController {
     private final SupportService support;
+    private final AllReportsService allReports;
 
-    public SupportController(SupportService support) { this.support = support; }
+    public SupportController(SupportService support, AllReportsService allReports) { this.support = support; this.allReports = allReports; }
 
     public record Reply(String text, boolean close) {}
     public record State(String state) {}
@@ -46,6 +47,24 @@ public class SupportController {
     @Operation(summary = "Staff: answer — sent to the person as a chat message from ExiWave")
     public ApiResponse<SupportService.AdminRequest> reply(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id, @RequestBody Reply req) {
         return ApiResponse.ok(support.reply(me, id, req.text(), req.close()));
+    }
+
+    /** 29 Dec (tester row 45): every report from every module in one list (AllReportsService). */
+    @GetMapping("/api/v1/admin/reports/all")
+    @Operation(summary = "Staff: all reports from every module (chats, groups, circles, channels, statuses, businesses, Help & support)")
+    public ApiResponse<PageResponse<AllReportsService.ReportRow>> allReports(@AuthenticationPrincipal AuthenticatedUser me, @RequestParam(required = false) String status,
+                                                                              @RequestParam(required = false) String module, @RequestParam(defaultValue = "0") int page,
+                                                                              @RequestParam(defaultValue = "25") int size) {
+        return ApiResponse.ok(allReports.list(me, status, module, page, size));
+    }
+
+    public record ReportStatus(String status) {}
+
+    @PostMapping("/api/v1/admin/reports/all/{source}/{id}/status")
+    @Operation(summary = "Staff: mark a report reviewed, dismiss it, or reopen it")
+    public ApiResponse<Void> reportStatus(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable String source, @PathVariable UUID id, @RequestBody ReportStatus req) {
+        allReports.setStatus(me, source, id, req.status());
+        return ApiResponse.ok();
     }
 
     @PostMapping("/api/v1/admin/support/requests/{id}/state")

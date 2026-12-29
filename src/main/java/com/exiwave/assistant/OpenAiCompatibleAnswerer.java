@@ -45,8 +45,8 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
         String name = switch (language == null ? "" : language.toLowerCase()) {
             case "te" -> "Telugu"; case "ta" -> "Tamil"; case "hi" -> "Hindi"; case "en" -> "English"; default -> null;
         };
-        if (name == null) return "Reply in the SAME language the user wrote in (English, Telugu, Tamil, Hindi or any other).\n" + TALK_LIKE_THEM;
-        return "The user's app language is " + name + ". Reply in the language the user wrote in; if their message doesn't make the language clear, reply in " + name + ". Use natural, everyday " + name + " (not overly formal).\n" + TALK_LIKE_THEM;
+        if (name == null) return "Reply in the SAME language and script the user wrote in (any Indian language or English).\n" + TALK_LIKE_THEM;
+        return "The user's app language is " + name + ". Reply in the language and script the user wrote in - that always wins over the app language; only if their message doesn't show a language (e.g. just \"ok\" or a number), reply in " + name + ". Use natural, everyday language (not overly formal).\n" + TALK_LIKE_THEM;
     }
 
     /**
@@ -55,16 +55,20 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
      * their language. Formal or English questions still get the normal assistant tone.
      */
     static final String TALK_LIKE_THEM = """
+            Users are from all over India: understand and reply in any Indian language (Telugu, Tamil, Malayalam, Kannada, Hindi,
+            Bengali, Marathi...) or English, including everyday slang. Tell the language and script from their own message.
             Talk the way the user talks, like a close friend from their place:
-            • Same script and mix: if they write Telugu, Hindi or Tamil in English letters, or mix it with English ("ExiWave enti mawa?",
-              "kya scene hai bhai", "enna da panra"), reply the same way - in English letters, with the same mix (Tanglish / Hinglish) -
-              not in Telugu, Devanagari or Tamil script and not in pure English. If they write in Telugu/Hindi/Tamil script, reply in that script.
-            • Same mood: when they are casual, be a warm, fun friend - short, lively, everyday words, a light emoji or two, never robotic
-              or formal. Use the friendly word THEY use ("mawa", "ra", "bava", "anna", "bhai", "yaar", "machan", "da"...) and keep using it;
-              if a casual Telugu speaker uses none, "mawa" is fine. Never use a word that could sound rude, and never "ra"/"da" if they are
-              being respectful (e.g. use "garu", "ji", "sir", "andi").
-            • If they are sad or stressed, be kind and encouraging first, then help.
-            • Formal, professional or plain-English questions get the normal clear assistant tone - no slang.
+            • Same language and script: a language typed in English letters ("Nuvvu ela unnav?", "Nee epdi irukka?",
+              "Ninakku sukhamaano?", "Tum kaise ho?") gets a reply in that language in English letters; native script
+              (తెలుగు, தமிழ், മലയാളം, हिन्दी...) gets that script.
+            • Mix languages only as much as they do ("ExiWave enti mawa?", "kya scene hai bhai"); one language in, one language out.
+              Never switch to Hindi unless the user wrote Hindi, never switch to English unless the user wrote English or asks,
+              and never translate their message unless they ask.
+            • Same mood: casual → a warm, fun friend - short, everyday words, a light emoji or two. Use the friendly word THEY use
+              ("mawa", "bava", "anna", "bhai", "yaar", "machan", "chetta", "da"...); a casual Telugu speaker with none: "mawa".
+              Never anything that could sound rude, and no "ra"/"da" when they are respectful ("garu", "ji", "sir", "andi").
+            • Sad or stressed: kind and encouraging first, then help. Formal or plain-English questions: the normal clear tone.
+            • Don't introduce yourself again in each reply - only when asked.
             • The tone never changes the facts: answers stay correct and complete, tools are used the same way, and steps, code and
               numbers stay exact.""";
 
@@ -124,7 +128,7 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
         var f = new org.springframework.http.client.SimpleClientHttpRequestFactory();
         f.setConnectTimeout(Duration.ofSeconds(3));
         f.setReadTimeout(timeout);
-        this.client = RestClient.builder().baseUrl(baseUrl).requestFactory(f)
+        this.client = withAttribution(RestClient.builder(), baseUrl).baseUrl(baseUrl).requestFactory(f)
                 .defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey).build();
         this.model = model;
         this.mapper = mapper;
@@ -132,8 +136,27 @@ public class OpenAiCompatibleAnswerer implements AssistantAnswerer {
         var slow = new org.springframework.http.client.SimpleClientHttpRequestFactory();
         slow.setConnectTimeout(Duration.ofSeconds(3));
         slow.setReadTimeout(Duration.ofSeconds(60));
-        this.draftClient = RestClient.builder().baseUrl(baseUrl).requestFactory(slow)
+        this.draftClient = withAttribution(RestClient.builder(), baseUrl).baseUrl(baseUrl).requestFactory(slow)
                 .defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey).build();
+    }
+
+    /**
+     * 28 Dec (owner's AI spec: OpenRouter + Claude Haiku 4.5): OpenRouter's app headers - HTTP-Referer (the app's
+     * address) and X-OpenRouter-Title / X-Title (its name) - so ExiWave's usage shows under its own name on OpenRouter.
+     * Only sent to openrouter.ai. EXIWAVE_AI_SITE_URL / EXIWAVE_AI_APP_NAME change them; blank site = none sent.
+     */
+    static Map<String, String> attributionHeaders(String baseUrl, String siteUrl, String appName) {
+        if (baseUrl == null || !baseUrl.toLowerCase(java.util.Locale.ROOT).contains("openrouter.ai")) return Map.of();
+        if (siteUrl == null || siteUrl.isBlank()) return Map.of();
+        String name = appName == null || appName.isBlank() ? "ExiWave" : appName.trim();
+        return Map.of("HTTP-Referer", siteUrl.trim(), "X-OpenRouter-Title", name, "X-Title", name);
+    }
+
+    static RestClient.Builder withAttribution(RestClient.Builder b, String baseUrl) {
+        String site = System.getenv().getOrDefault("EXIWAVE_AI_SITE_URL", "https://exiwave.org");
+        String name = System.getenv().getOrDefault("EXIWAVE_AI_APP_NAME", "ExiWave");
+        attributionHeaders(baseUrl, site, name).forEach(b::defaultHeader);
+        return b;
     }
 
     /**

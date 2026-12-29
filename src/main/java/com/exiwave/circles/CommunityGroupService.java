@@ -75,16 +75,16 @@ public class CommunityGroupService {
     /** Attach a group the caller administers to the circle (callers check who may: admins for link, the policy for create). */
     private CommunityGroupView attach(AuthenticatedUser me, Circle c, UUID groupId) {
         UUID circleId = c.getId();
-        if (groupId.equals(c.getAnnouncementGroupId())) throw ApiException.badRequest("That is the community's announcement group.");
+        if (groupId.equals(c.getAnnouncementGroupId())) throw ApiException.badRequest("That is the circle's announcement group.");
         var info = groups.communityGroupInfo(groupId, me.userId()).orElseThrow(() -> ApiException.notFound("Group"));
-        if (!groups.isGroupAdmin(groupId, me.userId())) throw ApiException.forbidden("Only the group's admins can add it to a community.");
+        if (!groups.isGroupAdmin(groupId, me.userId())) throw ApiException.forbidden("Only the group's admins can add it to a circle.");
         // A group whose community was deleted is free again.
         jdbc.update("DELETE FROM community_group cg USING circle c WHERE cg.group_id = ? AND c.id = cg.community_id AND c.deleted_at IS NOT NULL", groupId);
         UUID other = jdbc.query("SELECT community_id FROM community_group WHERE group_id = ?", (rs, i) -> rs.getObject(1, UUID.class), groupId).stream().findFirst().orElse(null);
-        if (other != null && !other.equals(circleId)) throw ApiException.invalidState("This group is already part of another community.");
+        if (other != null && !other.equals(circleId)) throw ApiException.invalidState("This group is already part of another circle.");
         if (other == null) {
             Integer n = jdbc.queryForObject("SELECT count(*) FROM community_group WHERE community_id = ?", Integer.class, circleId);
-            if (n != null && n >= MAX_GROUPS) throw ApiException.invalidState("A community can have up to " + MAX_GROUPS + " groups.");
+            if (n != null && n >= MAX_GROUPS) throw ApiException.invalidState("A circle can have up to " + MAX_GROUPS + " groups.");
             jdbc.update("INSERT INTO community_group (community_id, group_id, added_by, added_at) VALUES (?, ?, ?, ?)",
                     circleId, groupId, me.userId(), Timestamp.from(clock.instant()));
         }
@@ -153,6 +153,6 @@ public class CommunityGroupService {
     }
 
     private void requireAdmin(UUID circleId, UUID userId) {
-        if (!requireMember(circleId, userId).isAdmin()) throw ApiException.forbidden("Only the community's owner and admins can do that.");
+        if (!requireMember(circleId, userId).isAdmin()) throw ApiException.forbidden("Only the circle's owner and admins can do that.");
     }
 }

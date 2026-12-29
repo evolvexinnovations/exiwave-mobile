@@ -57,9 +57,9 @@ public final class VerificationPolicy {
     /** Problems with a request before it can be submitted (empty = OK). Messages are safe to show. */
     public static java.util.List<String> submissionProblems(Sector sector, Level level, int evidenceCount, String contactEmail, String contactPhone) {
         java.util.List<String> out = new java.util.ArrayList<>();
-        if (sector == null) out.add("Choose the community's sector first.");
+        if (sector == null) out.add("Choose the circle's sector first.");
         if (level == Level.OFFICIAL_AUTHORIZATION && sector != null && !sector.allowsOfficial())
-            out.add("Official authorization is only available for government and education communities.");
+            out.add("Official authorization is only available for government and education circles.");
         if (evidenceCount < minEvidence(level)) out.add("Add at least " + minEvidence(level) + " supporting document(s) for this level.");
         if (level != Level.COMMUNITY_IDENTITY && isBlank(contactEmail) && isBlank(contactPhone))
             out.add("Add an official contact email or phone number for the organization.");
@@ -88,13 +88,13 @@ public final class VerificationPolicy {
 
     /** One plain sentence on what was verified — and what was NOT implied. */
     public static String explanation(Sector sector, Level level) {
-        if (level == null) return "This community has not been verified by ExiWave.";
+        if (level == null) return "This circle has not been verified by ExiWave.";
         return switch (level) {
-            case COMMUNITY_IDENTITY -> "ExiWave confirmed who runs this community. It is not an official or organizational account.";
-            case ORGANIZATION_IDENTITY -> "ExiWave confirmed this community is run by the named organization. This is not a government endorsement, accreditation or licence.";
+            case COMMUNITY_IDENTITY -> "ExiWave confirmed who runs this circle. It is not an official or organizational account.";
+            case ORGANIZATION_IDENTITY -> "ExiWave confirmed this circle is run by the named organization. This is not a government endorsement, accreditation or licence.";
             case OFFICIAL_AUTHORIZATION -> sector == Sector.GOVERNMENT
-                    ? "ExiWave confirmed this community is officially operated or authorized by the named government body."
-                    : "ExiWave confirmed this community is officially operated or authorized by the named institution.";
+                    ? "ExiWave confirmed this circle is officially operated or authorized by the named government body."
+                    : "ExiWave confirmed this circle is officially operated or authorized by the named institution.";
         };
     }
 

@@ -37,7 +37,8 @@ public class OpenAiCompatibleIntentParser implements IntentParser {
         var f = new org.springframework.http.client.SimpleClientHttpRequestFactory();
         f.setConnectTimeout(java.time.Duration.ofSeconds(3));
         f.setReadTimeout(props.assistant().timeout());
-        this.client = RestClient.builder().baseUrl(props.assistant().openai().baseUrl()).requestFactory(f)
+        this.client = OpenAiCompatibleAnswerer.withAttribution(RestClient.builder(), props.assistant().openai().baseUrl())
+                .baseUrl(props.assistant().openai().baseUrl()).requestFactory(f)
                 .defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + props.assistant().openai().apiKey()).build();
         this.model = props.assistant().openai().model();
         this.mapper = mapper;

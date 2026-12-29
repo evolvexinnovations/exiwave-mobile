@@ -148,7 +148,7 @@ public class CommunityVerificationService {
     }
 
     private String cannotRequestReason(Circle c, Instant now) {
-        if (c.getSector() == null) return "Choose the community's sector first.";
+        if (c.getSector() == null) return "Choose the circle's sector first.";
         if (requests.findFirstByCircleIdAndStatusIn(c.getId(), OPEN).isPresent()) return "A verification request is already open.";
         if ("SUSPENDED".equals(c.getVerificationStatus())) return "Verification is suspended. Contact ExiWave support.";
         if (requests.countByCircleIdAndCreatedAtAfter(c.getId(), now.minus(Duration.ofDays(30))) >= MAX_REQUESTS_PER_30_DAYS) return "Too many requests this month. Try again later.";
@@ -169,7 +169,7 @@ public class CommunityVerificationService {
         Level level = Level.valueOf(req.requestedLevel());
         Sector sector = Sector.valueOf(c.getSector());
         if (level == Level.OFFICIAL_AUTHORIZATION && !sector.allowsOfficial())
-            throw ApiException.badRequest("Official authorization is only available for government and education communities.");
+            throw ApiException.badRequest("Official authorization is only available for government and education circles.");
         VerificationRequest r = new VerificationRequest(circleId, me.userId(), sector.name(), level.name(), req.orgName().trim(), req.orgType().trim(),
                 req.relationship().trim(), blankToNull(req.contactEmail()), blankToNull(req.contactPhone()), blankToNull(req.website()),
                 blankToNull(req.note()), now);
@@ -214,7 +214,7 @@ public class CommunityVerificationService {
         Circle c = activeCircle(r.getCircleId());
         requireManager(r.getCircleId(), me);
         if (!"DRAFT".equals(r.getStatus())) throw ApiException.invalidState("This request was already submitted.");
-        if (!r.getSector().equals(c.getSector())) throw ApiException.invalidState("The community's sector changed. Start a new request.");
+        if (!r.getSector().equals(c.getSector())) throw ApiException.invalidState("The circle's sector changed. Start a new request.");
         List<String> problems = VerificationPolicy.submissionProblems(Sector.valueOf(r.getSector()), Level.valueOf(r.getRequestedLevel()),
                 (int) evidence.countByRequestId(requestId), r.getContactEmail(), r.getContactPhone());
         if (!problems.isEmpty()) throw ApiException.badRequest(String.join(" ", problems));
@@ -333,13 +333,13 @@ public class CommunityVerificationService {
         requireNotOwnCommunity(me, r);
         if (!"PENDING".equals(r.getStatus())) throw ApiException.invalidState("Only pending requests can be approved.");
         Circle c = activeCircle(r.getCircleId());
-        if (!r.getSector().equals(c.getSector())) throw ApiException.invalidState("The community's sector changed since this request. Ask for more information or reject it.");
-        if ("SUSPENDED".equals(c.getVerificationStatus())) throw ApiException.invalidState("This community's verification is suspended. Reinstate or revoke it first.");
+        if (!r.getSector().equals(c.getSector())) throw ApiException.invalidState("The circle's sector changed since this request. Ask for more information or reject it.");
+        if ("SUSPENDED".equals(c.getVerificationStatus())) throw ApiException.invalidState("This circle's verification is suspended. Reinstate or revoke it first.");
         Level granted = Level.valueOf(req.level());
         if (!VerificationPolicy.canApprove(rs, Sector.valueOf(r.getSector()), Level.valueOf(r.getRequestedLevel()), granted)) {
             audit.denied(me.userId(), me.deviceId(), "VERIFICATION_APPROVE", "verification_request", requestId.toString(), "LEVEL_NOT_ALLOWED");
             throw ApiException.forbidden(granted == Level.OFFICIAL_AUTHORIZATION
-                    ? "Official authorization needs a verification administrator and a government or education community."
+                    ? "Official authorization needs a verification administrator and a government or education circle."
                     : "You can't approve a higher level than was requested.");
         }
         if (granted.ordinal() >= Level.ORGANIZATION_IDENTITY.ordinal() && evidence.countByRequestId(requestId) < VerificationPolicy.minEvidence(granted))
@@ -405,7 +405,7 @@ public class CommunityVerificationService {
         String eventAction;
         switch (action) {
             case "suspend" -> {
-                if (!"VERIFIED".equals(before)) throw ApiException.invalidState("Only verified communities can be suspended.");
+                if (!"VERIFIED".equals(before)) throw ApiException.invalidState("Only verified circles can be suspended.");
                 c.setVerificationStatus("SUSPENDED", now); eventAction = "SUSPENDED";
             }
             case "reinstate" -> {
@@ -500,7 +500,7 @@ public class CommunityVerificationService {
         CircleMember m = members.findByCircleIdAndUserId(circleId, me.userId()).filter(CircleMember::isActive).orElseThrow(() -> ApiException.notFound("Circle"));
         if (!m.isAdmin()) {
             audit.denied(me.userId(), me.deviceId(), "VERIFICATION_MANAGE", "circle", circleId.toString(), "NOT_A_MANAGER");
-            throw ApiException.forbidden("Only the community's owner or admins can manage verification.");
+            throw ApiException.forbidden("Only the circle's owner or admins can manage verification.");
         }
         return m;
     }
@@ -510,7 +510,7 @@ public class CommunityVerificationService {
         boolean member = members.findByCircleIdAndUserId(r.getCircleId(), me.userId()).filter(m -> m.isActive() || "INVITED".equals(m.getState())).isPresent();
         if (member || r.getApplicantId().equals(me.userId())) {
             audit.denied(me.userId(), me.deviceId(), "VERIFICATION_REVIEW", "verification_request", r.getId().toString(), "CONFLICT_OF_INTEREST");
-            throw ApiException.forbidden("You can't review a community you belong to.");
+            throw ApiException.forbidden("You can't review a circle you belong to.");
         }
     }
 

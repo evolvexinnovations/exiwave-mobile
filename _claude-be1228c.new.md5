@@ -1,0 +1,8 @@
+f91a66872548d4e2186ed1ec563268d5  src/main/java/com/exiwave/circles/CircleService.java
+b026e2e9f102a92ebbcfd7e7fea70976  src/main/java/com/exiwave/circles/CommunityGroupService.java
+444d6cde90151d96ab0a2ba4bfd289ad  src/main/java/com/exiwave/circles/verification/CommunityVerificationService.java
+84e08d921b23943f6077f00bacdfb0e4  src/main/java/com/exiwave/circles/verification/VerificationPolicy.java
+43008d68227ab62b52944c5feb0dc536  src/main/java/com/exiwave/circles/verification/WorkEmailPolicy.java
+7dc0c6df29c1eaebafa19ed838a06ec3  src/main/java/com/exiwave/circles/verification/WorkEmailVerificationService.java
+0b429f56d5c40185c98a0644a2532fec  src/main/java/com/exiwave/groups/GroupService.java
+c9f6b2cf6dc251cd021489daddb112d9  src/main/java/com/exiwave/notifications/push/ExpoPushProvider.java

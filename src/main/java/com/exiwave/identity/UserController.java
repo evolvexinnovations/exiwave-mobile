@@ -94,7 +94,18 @@ public class UserController {
 
     @PatchMapping("/me")
     public ApiResponse<MeView> update(@AuthenticationPrincipal AuthenticatedUser me, @Valid @RequestBody UpdateProfile req) {
-        return ApiResponse.ok(users.updateProfile(me, req));
+        MeView out = users.updateProfile(me, req);
+        // 28 Dec (tester row 29: "Phone number → Nobody takes too long to apply for others"): the change was only seen
+        // when the other phones' cached profile expired (up to 10 minutes). Saved now: tell the people who saved me,
+        // so they re-read my profile at once — number, About and name follow the new setting right away.
+        if (seenByOthers(req)) profileFanout.profileChanged(me.userId(), out.avatarUpdatedAt());
+        return ApiResponse.ok(out);
+    }
+
+    /** Does this change alter what other people see of me? (Group-add privacy alone doesn't.) */
+    static boolean seenByOthers(UpdateProfile req) {
+        return req.displayName() != null || req.about() != null || req.photoVisibility() != null
+                || req.aboutVisibility() != null || req.phoneVisibility() != null || req.languages() != null;
     }
 
     @PutMapping("/me/username")

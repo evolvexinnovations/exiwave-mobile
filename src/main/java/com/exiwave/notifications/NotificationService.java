@@ -311,6 +311,71 @@ public class NotificationService implements AccountDataEraser {
         return due.size();
     }
 
+    // ------------------------------------------------------------------ receipts (28 Dec)
+
+    /** A receipt is fetched this long after sending (usually ready within seconds; Expo keeps them for 24 h). */
+    static final Duration RECEIPT_AFTER = Duration.ofMinutes(1);
+    /** No receipt this long after sending: recorded as "none" (Expo/FCM never reported back). */
+    static final Duration RECEIPT_GIVE_UP = Duration.ofMinutes(30);
+
+    @Scheduled(fixedDelayString = "PT60S", initialDelayString = "PT45S")
+    public void checkReceipts() {
+        try {
+            checkReceiptsBatch();
+        } catch (RuntimeException e) {
+            log.error("push receipt check failed", e);
+        }
+    }
+
+    /**
+     * 28 Dec (owner: push notifications not working properly on the phone). Expo's "ok" ticket only means Expo took
+     * the push; whether FCM/APNs accepted it is in the receipt, which nothing asked for. Errors are now recorded per
+     * push (and logged), and DeviceNotRegistered stops pushes to that token until the app registers a new one.
+     */
+    @Transactional
+    public int checkReceiptsBatch() {
+        Instant now = clock.instant();
+        List<PushOutbox> due = outbox.claimReceiptDue(now.minus(RECEIPT_AFTER), 500);
+        if (due.isEmpty()) return 0;
+        Map<String, PushProvider.Receipt> got = provider.receipts(due.stream().map(PushOutbox::getProviderTicket).toList());
+        Set<UUID> unregistered = new HashSet<>();
+        for (PushOutbox o : due) {
+            PushProvider.Receipt r = got.get(o.getProviderTicket());
+            if (r == null) {
+                // Not ready yet; after RECEIPT_GIVE_UP it never will be.
+                if (o.getSentAt() != null && o.getSentAt().isBefore(now.minus(RECEIPT_GIVE_UP))) {
+                    o.receipt("none", null, now);
+                    metrics.counter("exiwave.push.receipt", "status", "none").increment();
+                    outbox.save(o);
+                }
+                continue;
+            }
+            o.receipt(r.status(), r.error(), now);
+            metrics.counter("exiwave.push.receipt", "status", r.status(), "error", r.error() == null ? "" : r.error()).increment();
+            if ("error".equals(r.status())) {
+                log.warn("push not delivered by provider: type={} device={} error={}", o.getType(), o.getDeviceId(), r.error());
+                if ("DeviceNotRegistered".equals(r.error())) unregistered.add(o.getDeviceId());
+            }
+            outbox.save(o);
+        }
+        for (Device d : devices.findAllById(unregistered)) { d.markPushTokenInvalid(now); devices.save(d); }
+        return due.size();
+    }
+
+    // ------------------------------------------------------------------ push log (28 Dec)
+
+    /** One of my recent pushes: what was sent, to which of my devices, and what became of it. Never the payload. */
+    public record PushLogEntry(String type, UUID deviceId, String state, String error, int attempts, Instant createdAt, Instant sentAt,
+                               String receipt, String receiptError) {}
+
+    @Transactional(readOnly = true)
+    public List<PushLogEntry> pushLog(AuthenticatedUser me) {
+        return outbox.findTop100ByUserIdOrderByCreatedAtDesc(me.userId()).stream()
+                .map(o -> new PushLogEntry(o.getType(), o.getDeviceId(), o.getState(), o.getLastError(), o.getAttempts(), o.getCreatedAt(), o.getSentAt(),
+                        o.getReceiptStatus(), o.getReceiptError()))
+                .toList();
+    }
+
     static Duration backoff(int attempt) {
         long seconds = Math.min(600, (long) Math.pow(2, attempt) * 5);
         return Duration.ofSeconds(seconds);

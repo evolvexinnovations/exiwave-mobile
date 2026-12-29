@@ -258,6 +258,9 @@ exiwave:
     # Blank = off (every question uses EXIWAVE_AI_MODEL). If it fails, the usual model answers.
     big-model: ${EXIWAVE_AI_BIG_MODEL:}
     big-max-answer-tokens: ${EXIWAVE_AI_BIG_MAX_ANSWER_TOKENS:4000}
+    # 29 Dec: hard questions use the big model at most this many times per account per day; after that the usual
+    # model answers them. 0 = no cap. (Owner: "least billing but effective".)
+    big-daily-per-user: ${EXIWAVE_AI_BIG_DAILY_PER_USER:5}
     # Image creation ("draw a cat on the moon"). Off unless provider = openai-compatible and a model is set.
     # A low-cost model is enough for chat pictures. Together AI example (checked 2 Dec 2026):
     #   EXIWAVE_IMAGE_BASE_URL=https://api.together.xyz/v1  EXIWAVE_IMAGE_MODEL=black-forest-labs/FLUX.1-schnell

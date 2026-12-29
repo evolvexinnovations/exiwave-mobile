@@ -14,15 +14,21 @@ import java.util.regex.Pattern;
 final class QuestionRouter {
     private QuestionRouter() {}
 
-    /** Asking for depth: explain / write / code / solve / plan / compare ... (English, plus common Telugu and Hindi). */
+    /**
+     * Asking for depth: explain / write a long piece / code / solve / itinerary / compare / in detail (English, plus
+     * Telugu, Tamil and Hindi "explain"). 29 Dec (owner: "least billing but effective"): everyday words that were here
+     * sent casual chat to the dear model - "ela" / "kaise" / "kyun" / "enduku" ("Nuvvu ela unnav mawa", "Tum kaise ho
+     * bhai"), "how to" / "why" ("how to make tea"), "vs" (match scores), "calculate", "plan" ("data plan"), "business",
+     * "email", "error", "function" - so they're gone: the small model answers those well.
+     */
     private static final Pattern HARD = Pattern.compile(
-            "\\b(explain|why|how does|how do|how to|difference between|compare|comparison|vs\\.?|versus|pros and cons|analy[sz]e|analysis|"
-            + "essay|article|letter|email|story|poem|speech|resume|cv|cover letter|proposal|report|summary|summari[sz]e|"
-            + "code|program|function|debug|error|sql|python|java|javascript|algorithm|"
-            + "solve|calculate|equation|derive|prove|formula|maths?|"
-            + "plan|strategy|itinerary|business|step by step|in detail|detailed|elaborate|"
-            + "translate this|rewrite|improve this|"
-            + "vivarinchu|enduku|ela|samajhao|kyun|kaise|vistar)\\b");
+            "\\b(explain|explanation|difference between|compare|comparison|versus|pros and cons|analy[sz]e|analysis|"
+            + "essay|article|letter|story|poem|speech|resume|cv|cover letter|proposal|report|summari[sz]e|"
+            + "code|program|debug|sql|python|java|javascript|typescript|algorithm|"
+            + "solve|equation|derive|prove|formula|maths?|"
+            + "strategy|itinerary|business plan|step by step|in detail|detailed|elaborate|"
+            + "rewrite|improve this|"
+            + "vivarinchu|vivaramga|vistar se|vistaar|samjhao|vilakku|vilakkam)\\b");
 
     static boolean isHard(String question) {
         if (question == null) return false;

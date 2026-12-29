@@ -16,6 +16,15 @@ public class AssistantConfig {
      * 6 Dec: an optional backup provider (EXIWAVE_AI_FALLBACK_*; e.g. OpenAI) answers whenever the main one fails
      * (no credit, bad key, quota, outage). With only the backup set, the backup alone is used.
      */
+    /** 29 Dec: hard questions on the bigger model at most N times per person per day (0 = no cap). */
+    @Bean
+    public BigModelBudget bigModelBudget(com.exiwave.assistant.images.QuotaStore quota, java.time.Clock clock,
+                                         @org.springframework.beans.factory.annotation.Value("${exiwave.assistant.big-model:}") String bigModel,
+                                         @org.springframework.beans.factory.annotation.Value("${exiwave.assistant.big-daily-per-user:5}") int perUserDaily,
+                                         @org.springframework.beans.factory.annotation.Value("${exiwave.assistant.quota-zone:Asia/Kolkata}") String zone) {
+        return new BigModelBudget(quota, clock, java.time.ZoneId.of(zone), perUserDaily, notBlank(bigModel));
+    }
+
     @Bean
     public AssistantAnswerer assistantAnswerer(ExiWaveProperties props, ObjectMapper mapper,
                                                @org.springframework.beans.factory.annotation.Value("${exiwave.assistant.big-model:}") String bigModel,

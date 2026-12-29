@@ -150,10 +150,49 @@ public class AssistantService implements AccountDataEraser {
 
     public List<CapabilityRegistry.Capability> capabilities(AuthenticatedUser me) { return capabilities.list(me.userId()); }
 
+    /** Longest a question is held as "being answered" (the lock is released as soon as it is answered). */
+    static final Duration SAME_QUESTION_WINDOW = Duration.ofSeconds(90);
+
+    /** Case and spacing don't make a different question. A hash keeps the text itself out of Redis. */
+    public static String sameKey(String text) {
+        String norm = text == null ? "" : text.trim().replaceAll("\\s+", " ").toLowerCase(java.util.Locale.ROOT);
+        try {
+            byte[] h = java.security.MessageDigest.getInstance("SHA-256").digest(norm.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(h, 0, 12);
+        } catch (java.security.NoSuchAlgorithmException e) { return Integer.toHexString(norm.hashCode()); }
+    }
+
+    static String duplicateMessage(String language) {
+        String c = language == null ? "en" : language.toLowerCase(java.util.Locale.ROOT);
+        if (c.startsWith("te")) return "ఈ ప్రశ్నకు ఇప్పటికే సమాధానం ఇస్తున్నాను - ఒక్క క్షణం.";
+        if (c.startsWith("ta")) return "இந்தக் கேள்விக்கு ஏற்கனவே பதில் தயார் செய்கிறேன் - ஒரு நொடி.";
+        if (c.startsWith("hi")) return "इस सवाल का जवाब पहले से तैयार कर रहा हूँ - एक पल रुकिए।";
+        return "I'm already answering that one - just a moment.";
+    }
+
     @Transactional
     public Result handle(AuthenticatedUser me, Request req) {
         rateLimiter.check("exi:" + me.userId(), 60, Duration.ofMinutes(1));
         rateLimiter.check("exi:day:" + me.userId(), props.assistant().dailyQuotaPerUser(), Duration.ofDays(1));
+        // 28 Dec (owner's AI spec: "avoid duplicate API requests / prevent accidental repeated submissions"): while a
+        // question is still being answered, the same question again (a double tap, a re-sent request, a script hitting
+        // the API) isn't asked a second time - no second paid call and no second question off the daily 20. Once the
+        // first is answered, asking again works as normal (e.g. "call Mom" again after adding Mom).
+        String sameLock = "exi:same:" + me.userId() + ":" + sameKey(req.text());
+        if (rateLimiter != null && !rateLimiter.tryAcquire(sameLock, 1, SAME_QUESTION_WINDOW)) {
+            metrics.counter("exiwave.assistant.duplicate").increment();
+            return Result.of(Status.UNSUPPORTED, "exi.duplicate", duplicateMessage(req.language()), Map.of("reason", "duplicate"));
+        }
+        try {
+            if (bigBudget != null) bigBudget.open(me.userId(), req.text());
+            return answerOnce(me, req);
+        } finally {
+            if (bigBudget != null) bigBudget.close();
+            if (rateLimiter != null) rateLimiter.release(sameLock);
+        }
+    }
+
+    private Result answerOnce(AuthenticatedUser me, Request req) {
         ZoneId zone = zone(req.timezone());
         // 6 Dec: who may use Exi and their own daily limit (beta places, owner grants) — see ExiAccess.
         boolean counted = false;
@@ -190,6 +229,11 @@ public class AssistantService implements AccountDataEraser {
     /** Image creation (optional bean; setter so existing constructors and tests stay as they are). */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setImages(com.exiwave.assistant.images.ExiImages images) { this.images = images; }
+
+    private BigModelBudget bigBudget;
+    /** 29 Dec: per-person daily cap on the bigger model (optional bean, setter injection like images). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setBigBudget(BigModelBudget bigBudget) { this.bigBudget = bigBudget; }
 
     private com.exiwave.assistant.images.ExiQuestions questions;
     /** Daily question allowance (optional bean, setter injection like images). */

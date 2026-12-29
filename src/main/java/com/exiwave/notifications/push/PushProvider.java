@@ -15,5 +15,14 @@ public interface PushProvider {
     record PushResult(String outboxId, Outcome outcome, String ticket, String error) {}
 
     List<PushResult> send(List<PushMessage> batch);
+
+    /** A delivery receipt: status "ok" or "error" (with the provider's error, e.g. DeviceNotRegistered). */
+    record Receipt(String status, String error) {}
+
+    /**
+     * 28 Dec: receipts for earlier tickets, by ticket id. A ticket missing from the map has no receipt yet.
+     * Providers without receipts return an empty map.
+     */
+    default Map<String, Receipt> receipts(List<String> ticketIds) { return Map.of(); }
     String name();
 }

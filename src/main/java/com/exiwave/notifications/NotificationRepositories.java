@@ -18,6 +18,13 @@ public final class NotificationRepositories {
         @Query(value = "select * from push_outbox where state = 'PENDING' and next_attempt_at <= :now order by next_attempt_at limit :limit for update skip locked", nativeQuery = true)
         List<PushOutbox> claimDue(Instant now, int limit);
 
+        /** Sent pushes whose provider receipt hasn't been fetched yet (oldest first). */
+        @Query(value = "select * from push_outbox where state = 'SENT' and receipt_checked_at is null and provider_ticket is not null and sent_at <= :sentBefore order by sent_at limit :limit for update skip locked", nativeQuery = true)
+        List<PushOutbox> claimReceiptDue(Instant sentBefore, int limit);
+
+        /** The person's own recent pushes, newest first (GET /notifications/push-log). */
+        List<PushOutbox> findTop100ByUserIdOrderByCreatedAtDesc(UUID userId);
+
         @Modifying @Query("delete from PushOutbox o where o.createdAt < :before")
         int deleteOlderThan(Instant before);
 

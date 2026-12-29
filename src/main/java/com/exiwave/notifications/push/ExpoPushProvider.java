@@ -22,6 +22,7 @@ import java.util.Map;
 public class ExpoPushProvider implements PushProvider {
     private static final Logger log = LoggerFactory.getLogger(ExpoPushProvider.class);
     private final RestClient client;
+    private final String receiptsUrl;
 
     public ExpoPushProvider(ExiWaveProperties props) {
         var f = new org.springframework.http.client.SimpleClientHttpRequestFactory();
@@ -33,6 +34,43 @@ public class ExpoPushProvider implements PushProvider {
             b.defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + props.push().expo().accessToken());
         }
         this.client = b.build();
+        this.receiptsUrl = receiptsUrl(props.push().expo().url());
+    }
+
+    /** https://exp.host/--/api/v2/push/send → …/push/getReceipts */
+    static String receiptsUrl(String sendUrl) {
+        return sendUrl.endsWith("/send") ? sendUrl.substring(0, sendUrl.length() - "/send".length()) + "/getReceipts" : sendUrl + "/../getReceipts";
+    }
+
+    /** Expo returns at most 1000 receipts per request. */
+    static final int EXPO_MAX_RECEIPTS = 1000;
+
+    @Override
+    public Map<String, Receipt> receipts(List<String> ticketIds) {
+        Map<String, Receipt> out = new LinkedHashMap<>();
+        for (int from = 0; from < ticketIds.size(); from += EXPO_MAX_RECEIPTS) {
+            List<String> ids = ticketIds.subList(from, Math.min(ticketIds.size(), from + EXPO_MAX_RECEIPTS));
+            try {
+                JsonNode res = client.post().uri(receiptsUrl).contentType(MediaType.APPLICATION_JSON).body(Map.of("ids", ids)).retrieve().body(JsonNode.class);
+                out.putAll(parseReceipts(res));
+            } catch (RestClientException e) {
+                log.warn("expo receipts request failed: {}", e.getClass().getSimpleName());
+            }
+        }
+        return out;
+    }
+
+    static Map<String, Receipt> parseReceipts(JsonNode res) {
+        Map<String, Receipt> out = new LinkedHashMap<>();
+        JsonNode data = res == null ? null : res.get("data");
+        if (data == null || !data.isObject()) return out;
+        data.fields().forEachRemaining(e -> {
+            String status = e.getValue().path("status").asText("");
+            String error = e.getValue().path("details").path("error").asText("");
+            if (error.isEmpty()) error = e.getValue().path("message").asText("");
+            out.put(e.getKey(), "ok".equals(status) ? new Receipt("ok", null) : new Receipt("error", error.isEmpty() ? status : error));
+        });
+        return out;
     }
 
     static final int EXPO_MAX_PER_REQUEST = 100;
@@ -62,7 +100,11 @@ public class ExpoPushProvider implements PushProvider {
             // (with the new count) instead of stacking up - and the app's own notification for that chat uses the same id.
             String tag = chat ? chatTag(m.data()) : null;
             if (tag != null) msg.put("tag", tag);
-            msg.put("priority", m.highPriority() ? "high" : "default");
+            // 28 Dec (owner: activity notifications late or missing on the phone): every VISIBLE push goes high
+            // priority. "default" is FCM normal priority on Android, which a dozing phone (and vivo's battery manager)
+            // holds back until its next maintenance window - group invites, likes, channel posts arrived much later
+            // or not at all. Each of these shows a notification, which is what FCM's high priority is for.
+            msg.put("priority", "high");
             // Android: the channel decides the sound/vibration/lock-screen behaviour (set up by the app);
             // iOS: play the per-category sound bundled with the app (falls back to the system sound).
             msg.put("channelId", channelFor(m.type(), m.data()));
@@ -169,7 +211,7 @@ public class ExpoPushProvider implements PushProvider {
             case "status.live" -> "Status posted";
             case "channel.post", "channel.status" -> data.getOrDefault("channelName", "").isBlank() ? "Channel update" : data.get("channelName");
             case "circle.event" -> "Circle update";
-            case "circle.verification" -> "Community verification";
+            case "circle.verification" -> "Circle verification";
             case "verification.queue" -> "Verification review";
             case "business.trust" -> "Business account";
             case "business.handoff" -> ("true".equals(data.get("reminder")) ? "Still waiting — " : "Customer waiting — ") + data.getOrDefault("businessName", "your business");
@@ -196,8 +238,8 @@ public class ExpoPushProvider implements PushProvider {
             case "game.challenge" -> "A friend challenged you to a game. Tap to play.";
             case "game.accepted" -> "Your challenge was accepted. It's game on!";
             case "game.finished" -> "Your match has finished. See how you did.";
-            case "circle.verification" -> "There's an update on your community's verification.";
-            case "verification.queue" -> "A community verification request needs review.";
+            case "circle.verification" -> "There's an update on your circle's verification.";
+            case "verification.queue" -> "A circle verification request needs review.";
             case "business.trust" -> "There's an update on your business account's verification, subscription or workflows.";
             case "business.handoff" -> "A customer asked for a person. Tap to reply.";
             case "connect.notify" -> "You have a new update.";

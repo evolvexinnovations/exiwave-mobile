@@ -55,8 +55,8 @@ public final class WorkEmailPolicy {
         return switch (p) {
             case INVALID -> "Enter a valid email address.";
             case PERSONAL_MAILBOX -> "Use your official work email. Personal addresses like Gmail, Yahoo or Outlook can't verify an organization.";
-            case NOT_GOVERNMENT -> "Government communities need an official government email (for example name@department.gov.in or name@nic.in).";
-            case NOT_EDUCATION -> "Education communities need an official institution email (for example name@college.ac.in or name@university.edu).";
+            case NOT_GOVERNMENT -> "Government circles need an official government email (for example name@department.gov.in or name@nic.in).";
+            case NOT_EDUCATION -> "Education circles need an official institution email (for example name@college.ac.in or name@university.edu).";
         };
     }
 

@@ -96,6 +96,8 @@ class AssistantOrchestrationTest {
         when(memory.recall(eq(uid), anyInt())).thenReturn(List.of("Prefers morning meetings"));
         when(conversations.recent(eq(uid), anyInt())).thenReturn(List.of());
         when(conversations.record(any(), any(), any(), any())).thenReturn(true);
+        // 28 Dec: like the real limiter, the first copy of a question gets through (the repeat guard uses tryAcquire).
+        lenient().when(rateLimiter.tryAcquire(anyString(), anyInt(), any())).thenReturn(true);
         when(reminders.createInternal(eq(uid), any())).thenAnswer(inv -> {
             ListDtos.CreateReminder r = inv.getArgument(1);
             return new Reminder(uid, null, r.label(), r.dueAt(), r.timezone(), r.kind(), r.recurrence(), r.importantDateId(), t0);

@@ -36,6 +36,13 @@ public class PushOutbox {
     private Instant createdAt;
     @Column(name = "sent_at")
     private Instant sentAt;
+    /** 28 Dec: the provider's delivery receipt - "ok" / "error" / "none" (no receipt within 30 min); null = not checked yet. */
+    @Column(name = "receipt_status", length = 16)
+    private String receiptStatus;
+    @Column(name = "receipt_error", length = 255)
+    private String receiptError;
+    @Column(name = "receipt_checked_at")
+    private Instant receiptCheckedAt;
 
     protected PushOutbox() {}
 
@@ -63,6 +70,12 @@ public class PushOutbox {
     public Instant getNextAttemptAt() { return nextAttemptAt; }
     public String getLastError() { return lastError; }
     public Instant getCreatedAt() { return createdAt; }
+    public Instant getSentAt() { return sentAt; }
+    public String getProviderTicket() { return providerTicket; }
+    public String getReceiptStatus() { return receiptStatus; }
+    public String getReceiptError() { return receiptError; }
+
+    public void receipt(String status, String error, Instant now) { receiptStatus = status; receiptError = trunc(error); receiptCheckedAt = now; }
 
     public void sent(String ticket, Instant now) { state = "SENT"; providerTicket = ticket; sentAt = now; attempts++; }
     public void failed(String error) { state = "FAILED"; lastError = trunc(error); attempts++; }

@@ -38,7 +38,7 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
     private static final int MAX_MEMBERS = 1024;
     private static final int MAX_GROUPS_PER_USER = 500;
     private static final Duration INVITE_TTL = Duration.ofDays(7);
-    static final String MANAGED = "This is the community's announcement group. Manage members in the community.";
+    static final String MANAGED = "This is the circle's announcement group. Manage members in the circle.";
 
     private final GroupRepositories.Groups groups;
     private final GroupRepositories.Members members;
@@ -301,7 +301,7 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
     public void leave(AuthenticatedUser me, UUID groupId) {
         GroupChat g = active(groupId);
         GroupMember m = requireMember(groupId, me.userId());
-        if (g.isCommunityManaged()) throw ApiException.invalidState("Leave the community to stop getting its announcements. You can mute them instead.");
+        if (g.isCommunityManaged()) throw ApiException.invalidState("Leave the circle to stop getting its announcements. You can mute them instead.");
         List<GroupMember> all = members.findByGroupId(groupId);
         UUID newOwner = null;
         if (m.getRole() == GroupMember.Role.OWNER) {
