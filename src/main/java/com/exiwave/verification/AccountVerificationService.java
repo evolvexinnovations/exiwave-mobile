@@ -47,10 +47,18 @@ public class AccountVerificationService {
         Snapshot s = cache;
         Instant now = clock.instant();
         if (s != null && s.loadedAt().plus(CACHE_TTL).isAfter(now)) return s;
+        // 29 Dec (owner: "no blue tick for business account"): a business ExiWave verified (business_account.verified)
+        // gets the same blue badge everywhere — chat list, chat header, contact info — on the phone and the web.
         List<UUID> ids = jdbc.queryForList("""
                 select v.user_id from account_verification v join app_user u on u.id = v.user_id
-                 where v.verification_status = 'VERIFIED' and u.state <> 'DELETED' order by v.user_id""", UUID.class);
-        Timestamp max = jdbc.queryForObject("select max(updated_at) from account_verification", Timestamp.class);
+                 where v.verification_status = 'VERIFIED' and u.state <> 'DELETED'
+                union
+                select b.user_id from business_account b join app_user u on u.id = b.user_id
+                 where b.verified and b.status <> 'SUSPENDED' and u.state <> 'DELETED'
+                order by 1""", UUID.class);
+        Timestamp max = jdbc.queryForObject("""
+                select greatest((select max(updated_at) from account_verification),
+                                (select max(coalesce(verified_at, updated_at)) from business_account))""", Timestamp.class);
         s = new Snapshot(List.copyOf(ids), max == null ? Instant.EPOCH : max.toInstant(), now);
         cache = s;
         return s;

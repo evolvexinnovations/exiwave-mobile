@@ -303,7 +303,7 @@ public class ExpoPushProvider implements PushProvider {
         wake.put("priority", "high");
         wake.put("_contentAvailable", true);
         Map<String, String> data = new LinkedHashMap<>();
-        for (String k : new String[]{"envelopeId", "conversationType", "groupId", "senderId", "deliveryId", "ackToken"}) {
+        for (String k : new String[]{"envelopeId", "conversationType", "groupId", "senderId", "deliveryId", "ackToken", "fallback"}) {
             String v = m.data().get(k);
             if (v != null) data.put(k, v);
         }

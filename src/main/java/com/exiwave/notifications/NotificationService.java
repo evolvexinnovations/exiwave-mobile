@@ -131,10 +131,18 @@ public class NotificationService implements AccountDataEraser {
             }
             if (!type.equals(p.type())) metrics.counter("exiwave.push.downgraded", "reason", "online").increment();
             // 11 Dec (owner): one notification per chat with a count, and the chat's name when the person allows it.
-            Map<String, String> data = "message.new".equals(type) ? chatPushData(p.data(), d.getId(), pref)
+            Map<String, String> data0 = "message.new".equals(type) ? chatPushData(p.data(), d.getId(), pref)
                     : CALLER_NAMED.contains(type) ? callPushData(p.data(), pref)
                     // 23 Dec (Channels settings): Notification Preview off = no post text in the push.
                     : "channel.post".equals(type) && !pref.isChannelPreview() && p.data() != null ? withoutPreview(p.data()) : p.data();
+            // 29 Dec (two-phone test): a phone counted as online (its socket hadn't timed out yet) right after the app
+            // went to the background got only the silent wake-up, and nothing showed until ExiWave was opened again.
+            // Mark that case, so the phone can show the banner itself when ExiWave isn't on screen (a muted chat's
+            // wake-up is NOT marked and stays silent).
+            Map<String, String> data = data0;
+            if (!type.equals(p.type()) && ExpoPushProvider.SILENT_SYNC_TYPE.equals(type) && data0 != null) {
+                data = new java.util.HashMap<>(data0); data.put("fallback", "1");
+            }
             // 23 Dec: the space's own tone + vibration (an Android channel the app made).
             String ch = spaceChannel(type, groupMsg, circleChat, pref);
             if (ch != null && data != null) { data = new java.util.HashMap<>(data); data.put("androidChannel", ch); }
