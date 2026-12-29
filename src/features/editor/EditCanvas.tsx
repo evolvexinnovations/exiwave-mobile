@@ -4,8 +4,7 @@ import Svg, { Path, Filter, FeColorMatrix, Image as SvgImage } from 'react-nativ
 import { VideoView, type VideoPlayer } from 'expo-video'
 import {
   previewLayout, strokePath, colorMatrix20, addPoint, moveOverlay, scaleOverlay, rotateOverlay, pinchStep, overlayId,
-  type EditState, type Overlay, type FilterId, type StrokeOverlay
-} from './editModel'
+  type EditState, type Overlay, type FilterId, type StrokeOverlay, flipCropH } from './editModel'
 
 export type EditorMedia = { kind: 'image' | 'video'; uri: string; width: number; height: number; durationMs?: number; size?: number; mimeType?: string | null; fileName?: string | null }
 
@@ -48,11 +47,13 @@ export function MediaFrame({ media, edit, boxW, boxH, player, still, children, r
   rounded?: boolean
   children?: (frame: { w: number; h: number }) => React.ReactNode
 }) {
-  const L = previewLayout(media.width, media.height, edit, boxW, boxH)
+  // 28 Dec (tester row 14): a flipped picture — lay out the same part of the un-mirrored photo, then mirror the frame.
+  const L = previewLayout(media.width, media.height, edit.flipH ? { ...edit, crop: flipCropH(edit.crop) } : edit, boxW, boxH)
   const tint = media.kind === 'video' ? filterTint(edit.filter) : null
   const mediaStyle = { position: 'absolute' as const, left: L.mediaLeft, top: L.mediaTop, width: L.mediaW, height: L.mediaH, transform: [{ rotate: `${edit.rotation}deg` }] }
   return (
     <View style={{ position: 'absolute', left: L.frameLeft, top: L.frameTop, width: L.frameW, height: L.frameH, overflow: 'hidden', backgroundColor: '#000', ...(rounded ? { borderRadius: 22 } : null) }}>
+      <View pointerEvents="none" style={{ position: 'absolute', left: 0, top: 0, width: L.frameW, height: L.frameH, transform: [{ scaleX: edit.flipH ? -1 : 1 }] }}>
       <View style={{ position: 'absolute', left: L.turnedLeft, top: L.turnedTop, width: L.turnedW, height: L.turnedH }}>
         {media.kind === 'image' ? (
           <View style={mediaStyle}><FilteredImage uri={media.uri} filter={edit.filter} width={L.mediaW} height={L.mediaH} /></View>
@@ -64,6 +65,7 @@ export function MediaFrame({ media, edit, boxW, boxH, player, still, children, r
             ) : tint ? <View pointerEvents="none" style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, backgroundColor: tint.color, opacity: tint.opacity }} /> : null}
           </View>
         )}
+      </View>
       </View>
       {children?.({ w: L.frameW, h: L.frameH })}
       {/* the edge is drawn on top (not as a border) so it doesn't shift the picture or the drawing coordinates */}

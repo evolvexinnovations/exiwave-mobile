@@ -1,3 +1,5 @@
+import { openChannelImage } from '../features/channels/openChannelImage'
+import { useT28 } from '../core/i18n/extra/tester1228'
 import { useState } from 'react'
 import { ScrollView, View, Pressable, Image, Alert, Modal, Platform, ToastAndroid } from 'react-native'
 import { useLocalSearchParams, useRouter } from 'expo-router'
@@ -30,6 +32,7 @@ import { ChannelBadge } from './channels'
 export default function ChannelInfo() {
   const t = useTheme()
   const t7 = useT7()
+  const t28 = useT28()
   const sp = useSpT()
   const tr = useT()
   const router = useRouter()
@@ -43,6 +46,8 @@ export default function ChannelInfo() {
   const [sheet, setSheet] = useState<ChannelStatus | null>(null)
   const [crop, setCrop] = useState<{ kind: 'banner' | 'photo'; uri: string; width: number; height: number } | null>(null)
   const c = q.data?.channel
+  // The same cached image the badge shows (one request).
+  const photo = useAuthedImage(c?.avatarUpdatedAt ? `ch:${id}` : null, c?.avatarUpdatedAt, () => channelsApi.avatarImage(id!))
   const banner = useAuthedImage(c?.bannerUpdatedAt ? `chb:${id}` : null, c?.bannerUpdatedAt, () => channelsApi.bannerImage(id!))
   if (q.isLoading) return <Screen><Loader /></Screen>
   if (!q.data || !c) return <Screen><Empty icon="radio-outline" title={t7('t7.ci.info')} message={errorMessage(q.error, '')} /></Screen>
@@ -100,18 +105,25 @@ export default function ChannelInfo() {
       </Row>
       <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
         {/* banner + photo */}
-        <Pressable onPress={isAdmin ? () => void pick('banner') : undefined} disabled={!isAdmin} accessibilityRole={isAdmin ? 'button' : undefined} accessibilityLabel={isAdmin ? t7('t7.ci.changeBanner') : undefined}
+        {/* 28 Dec (tester rows 22–23): tapping the cover / photo opens it full screen; admins change them with the small
+            image button (long-press works too). */}
+        <Pressable onPress={() => { if (!openChannelImage(banner, t28('t28.ch.cover'), `${c.name}-cover`) && isAdmin) void pick('banner') }} onLongPress={isAdmin ? () => void pick('banner') : undefined}
+          disabled={!banner && !isAdmin} accessibilityRole="imagebutton" accessibilityLabel={banner ? t28('t28.ch.cover') : isAdmin ? t7('t7.ci.changeBanner') : undefined}
           style={{ marginHorizontal: t.spacing.lg, height: 92, borderRadius: 14, overflow: 'hidden' }}>
           {banner
             ? <Image source={{ uri: banner }} style={{ width: '100%', height: '100%' }} />
             : <LinearGradient colors={['#2E0A6B', '#7C3AED', '#C026D3', '#2E0A6B']} start={{ x: 0, y: 0.2 }} end={{ x: 1, y: 0.8 }} style={{ flex: 1 }} />}
-          {isAdmin && <View style={{ position: 'absolute', right: 8, top: 8, width: 30, height: 30, borderRadius: 15, backgroundColor: 'rgba(0,0,0,0.45)', alignItems: 'center', justifyContent: 'center' }}><Ionicons name="camera" size={16} color="#fff" /></View>}
+          {isAdmin && <Pressable onPress={() => void pick('banner')} hitSlop={8} accessibilityRole="button" accessibilityLabel={t7('t7.ci.changeBanner')} style={{ position: 'absolute', right: 8, bottom: 8, width: 32, height: 32, borderRadius: 16, backgroundColor: 'rgba(0,0,0,0.55)', alignItems: 'center', justifyContent: 'center' }}><Ionicons name="image-outline" size={17} color="#fff" /></Pressable>}
         </Pressable>
         <View style={{ alignItems: 'center', marginTop: -44, gap: 4 }}>
-          <Pressable onPress={isAdmin ? () => void pick('photo') : undefined} disabled={!isAdmin} accessibilityRole={isAdmin ? 'button' : undefined} accessibilityLabel={isAdmin ? t7('t7.ci.changePhoto') : undefined}
-            style={{ borderRadius: 48, borderWidth: 3, borderColor: t.colors.bg }}>
-            <ChannelBadge size={84} name={c.name} id={c.id} avatarUpdatedAt={c.avatarUpdatedAt} />
-          </Pressable>
+          <View collapsable={false}>
+            <Pressable onPress={() => { if (!openChannelImage(photo, t28('t28.ch.photo'), `${c.name}-photo`) && isAdmin) void pick('photo') }} onLongPress={isAdmin ? () => void pick('photo') : undefined}
+              disabled={!photo && !isAdmin} accessibilityRole="imagebutton" accessibilityLabel={photo ? t28('t28.ch.photo') : isAdmin ? t7('t7.ci.changePhoto') : undefined}
+              style={{ borderRadius: 48, borderWidth: 3, borderColor: t.colors.bg }}>
+              <ChannelBadge size={84} name={c.name} id={c.id} avatarUpdatedAt={c.avatarUpdatedAt} />
+            </Pressable>
+            {isAdmin && <Pressable onPress={() => void pick('photo')} hitSlop={8} accessibilityRole="button" accessibilityLabel={t7('t7.ci.changePhoto')} style={{ position: 'absolute', right: -2, bottom: 2, width: 30, height: 30, borderRadius: 15, backgroundColor: 'rgba(0,0,0,0.6)', alignItems: 'center', justifyContent: 'center' }}><Ionicons name="image-outline" size={16} color="#fff" /></Pressable>}
+          </View>
           <Row gap={6}>
             <Txt size="xl" weight="800">{c.name}</Txt>
             {c.verified && <Ionicons name="checkmark-circle" size={20} color="#3B82F6" />}
@@ -153,7 +165,7 @@ export default function ChannelInfo() {
             </View>
             <View style={[card, { borderColor: BRAND.violet }]}>
               {row('checkmark-circle', t7('t7.ci.verification'), t7(c.verified ? 't7.ci.isVerified' : 't7.ci.notVerified'),
-                isAdmin ? () => router.push(`/channel-admin/verification?id=${c.id}` as never) : undefined, true)}
+                isAdmin ? () => router.push(`/channel-admin/get-verified?id=${c.id}` as never) : undefined, true)}
             </View>
           </View>
         ) : (

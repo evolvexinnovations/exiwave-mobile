@@ -155,14 +155,7 @@ export function EventComposer({ editing, onClose, onSubmit }: { editing?: EventB
           <Pressable onPress={() => setEnd(new Date(start.getTime() + 3_600_000))} accessibilityRole="button"><Txt size="sm" weight="700" color={t.colors.primary}>+ {r8('r8.ev.addEnd')}</Txt></Pressable>
         )}
         <TextInput value={location} onChangeText={setLocation} placeholder={r8('r8.ev.location')} placeholderTextColor={t.colors.textFaint} maxLength={200} style={input} accessibilityLabel={r8('r8.ev.location')} />
-        <Row gap={12}>
-          <Ionicons name="videocam-outline" size={20} color={t.colors.textMuted} />
-          <View style={{ flex: 1 }}>
-            <Txt weight="600">{r8('r8.ev.addCallLink')}</Txt>
-            <Txt size="xs" muted>{r8('r8.ev.callLinkHint')}</Txt>
-          </View>
-          <Switch value={withCall} onValueChange={setWithCall} trackColor={{ true: t.colors.primary }} accessibilityLabel={r8('r8.ev.addCallLink')} />
-        </Row>
+        {/* 24 Dec (owner): no "Add call link" on events any more (call links are removed). An event that already has one keeps it. */}
         <Txt size="xs" faint>{r8('r8.ev.reminderHint')}</Txt>
         {!!err && <Txt size="sm" color={t.colors.danger}>{err}</Txt>}
       </ScrollView>

@@ -45,6 +45,9 @@ interface PrefsState {
   saveToGallery: boolean
   /** Screenshot restriction: block screenshots/screen recording on profile & chat screens. */
   blockScreenshots: boolean
+  /** 28 Dec: "Your security code with X changed" in chats (WhatsApp: off by default). */
+  showSecurityNotices: boolean
+  setShowSecurityNotices: (v: boolean) => void
   /** Appearance: follow the phone, or force light/dark. */
   themeMode: 'system' | 'light' | 'dark'
   /** Colour style: 'neon' (default: black + purple/pink) or 'classic' (the earlier navy/indigo). */
@@ -105,6 +108,7 @@ export const useAppPrefs = create<PrefsState>()(
       hiddenGreetingSlots: [],
       saveToGallery: true,
       blockScreenshots: true,
+      showSecurityNotices: false,
       themeMode: 'dark',
       colorStyle: 'neon',
       chatTones: true,
@@ -128,6 +132,7 @@ export const useAppPrefs = create<PrefsState>()(
       toggleGreetingSlot: (slot) => set((st) => ({ hiddenGreetingSlots: st.hiddenGreetingSlots.includes(slot) ? st.hiddenGreetingSlots.filter((x) => x !== slot) : [...st.hiddenGreetingSlots, slot] })),
       setSaveToGallery: (v) => set({ saveToGallery: v }),
       setBlockScreenshots: (v) => set({ blockScreenshots: v }),
+      setShowSecurityNotices: (v) => set({ showSecurityNotices: v }),
       setThemeMode: (m) => set({ themeMode: m }),
       setColorStyle: (c) => set({ colorStyle: c }),
       setChatTones: (v) => set({ chatTones: v }),
@@ -141,7 +146,7 @@ export const useAppPrefs = create<PrefsState>()(
       // v1 (22 Dec): greetings became off by default, so phones that never chose switch off once too.
       version: 1,
       migrate: (persisted, from) => migratePrefs(persisted, from) as never,
-      partialize: (s) => ({ gamesEnabled: s.gamesEnabled, professionalMode: s.professionalMode, language: s.language, notificationPreview: s.notificationPreview, notificationContent: s.notificationContent, showHomeGreeting: s.showHomeGreeting, hiddenGreetingSlots: s.hiddenGreetingSlots, showBirthdayWishes: s.showBirthdayWishes, saveToGallery: s.saveToGallery, blockScreenshots: s.blockScreenshots, themeMode: s.themeMode, colorStyle: s.colorStyle, chatTones: s.chatTones, exiChatAccess: s.exiChatAccess, exiSpeak: s.exiSpeak, heyExi: s.heyExi, exiOnboarded: s.exiOnboarded, exiDates: s.exiDates, exiVoices: s.exiVoices, callRingtone: s.callRingtone, callVibrate: s.callVibrate, notifStyle: s.notifStyle }),
+      partialize: (s) => ({ gamesEnabled: s.gamesEnabled, professionalMode: s.professionalMode, language: s.language, notificationPreview: s.notificationPreview, notificationContent: s.notificationContent, showHomeGreeting: s.showHomeGreeting, hiddenGreetingSlots: s.hiddenGreetingSlots, showBirthdayWishes: s.showBirthdayWishes, saveToGallery: s.saveToGallery, blockScreenshots: s.blockScreenshots, showSecurityNotices: s.showSecurityNotices, themeMode: s.themeMode, colorStyle: s.colorStyle, chatTones: s.chatTones, exiChatAccess: s.exiChatAccess, exiSpeak: s.exiSpeak, heyExi: s.heyExi, exiOnboarded: s.exiOnboarded, exiDates: s.exiDates, exiVoices: s.exiVoices, callRingtone: s.callRingtone, callVibrate: s.callVibrate, notifStyle: s.notifStyle }),
       onRehydrateStorage: () => () => useAppPrefs.setState({ hydrated: true })
     }
   )

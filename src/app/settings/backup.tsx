@@ -5,7 +5,7 @@ import { useRouter } from 'expo-router'
 import { useQuery } from '@tanstack/react-query'
 import { newestBackupAt } from '../../features/backup/restoreOffer'
 import { Ionicons } from '@expo/vector-icons'
-import { Screen, Txt, Row, Card, Header, Divider, Field, Button, IconButton } from '../../ui/components'
+import { Screen, Txt, Row, Card, Header, Divider, Field, Button, IconButton, SettingTile } from '../../ui/components'
 import { useTheme, FEATURE } from '../../ui/theme'
 import { useAuthStore } from '../../core/auth/authStore'
 import { useBackupStore, FREQUENCIES, type BackupFrequency } from '../../features/backup/backupStore'
@@ -134,9 +134,7 @@ export default function ChatBackup() {
         {/* Status + back up now */}
         <Card style={{ gap: 10 }}>
           <Row gap={12}>
-            <View style={{ width: 44, height: 44, borderRadius: 12, backgroundColor: FEATURE.calls, alignItems: 'center', justifyContent: 'center' }}>
-              <Ionicons name="cloud-upload" size={22} color="#fff" />
-            </View>
+            <SettingTile icon="cloud-upload" size={44} iconSize={22} />
             <View style={{ flex: 1 }}>
               <Txt weight="700">{lastBackup ? `${tr('backup.last')} ${shortDate(lastBackup)}` : tr('backup.none')}</Txt>
               <Txt size="sm" muted>
@@ -258,10 +256,11 @@ export default function ChatBackup() {
         <Card style={{ padding: 0, overflow: 'hidden' }}>
           {driveLinked && <>
           <Pressable onPress={() => router.push({ pathname: '/restore', params: { source: 'drive' } })} style={({ pressed }) => [{ padding: t.spacing.md }, pressed && { backgroundColor: t.colors.surfaceAlt }]}>
-            <Row>
-              <Ionicons name="cloud-download-outline" size={20} color={FEATURE.chats} />
+            <Row style={{ alignItems: 'flex-start' }}>
+              <Ionicons name="cloud-download-outline" size={20} color={FEATURE.chats} style={{ marginTop: 1 }} />
               <View style={{ flex: 1, marginLeft: 12 }}>
-                <Txt weight="600" color={FEATURE.chats}>{tr('backup.restoreFrom')} {destLabel}</Txt>
+                <Txt weight="600" color={FEATURE.chats} numberOfLines={1}>{tr('backup.restoreFrom')} Google Drive</Txt>
+                {!!driveEmail && <Txt size="sm" muted numberOfLines={1}>{driveEmail}</Txt>}
                 <Txt size="sm" muted>{info.data?.exists ? `${tr('backup.from')} ${shortDate(info.data.updatedAt)} · ${humanSize(info.data.sizeBytes + info.data.mediaBytes)}` : tr('backup.noneThere')}</Txt>
               </View>
             </Row>
@@ -276,7 +275,15 @@ export default function ChatBackup() {
           {driveLinked && info.data?.exists && <>
             <Divider />
             <Pressable onPress={confirmDelete} style={({ pressed }) => [{ padding: t.spacing.md }, pressed && { backgroundColor: t.colors.surfaceAlt }]}>
-              <Row><Ionicons name="trash-outline" size={20} color={t.colors.danger} /><Txt weight="600" color={t.colors.danger} style={{ marginLeft: 12 }}>{tr('backup.deleteIn')} {destLabel}</Txt></Row>
+              {/* 29 Dec (tester row 43): the e-mail wrapped under the icon and broke the row - title on one line, the
+                  Drive account on its own line below it, both in a text column beside the icon. */}
+              <Row style={{ alignItems: 'flex-start' }}>
+                <Ionicons name="trash-outline" size={20} color={t.colors.danger} style={{ marginTop: 1 }} />
+                <View style={{ flex: 1, marginLeft: 12 }}>
+                  <Txt weight="600" color={t.colors.danger} numberOfLines={1}>{tr('backup.deleteIn')} Google Drive</Txt>
+                  {!!driveEmail && <Txt size="sm" muted numberOfLines={1}>{driveEmail}</Txt>}
+                </View>
+              </Row>
             </Pressable>
           </>}
         </Card>

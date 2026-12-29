@@ -15,7 +15,7 @@ export type Platform = 'ANDROID' | 'IOS' | 'WEB' | 'OTHER'
 
 // users
 export type PhotoVisibility = 'EVERYONE' | 'CONTACTS' | 'NOBODY'
-export interface Me { id: string; displayName: string; about: string; phoneRegion: string | null; phoneNumber: string | null; state: string; avatarUpdatedAt: string | null; photoVisibility?: PhotoVisibility; createdAt: string; deletionRequestedAt: string | null; groupAddVisibility?: Visibility; aboutVisibility?: Visibility; twoStepEnabled?: boolean; username?: string | null; languages?: string[]; /** 4 Dec: who sees my number (older servers: absent = EVERYONE). */ phoneVisibility?: Visibility }
+export interface Me { id: string; displayName: string; about: string; phoneRegion: string | null; phoneNumber: string | null; state: string; avatarUpdatedAt: string | null; photoVisibility?: PhotoVisibility; createdAt: string; deletionRequestedAt: string | null; groupAddVisibility?: Visibility; aboutVisibility?: Visibility; twoStepEnabled?: boolean; username?: string | null; languages?: string[]; /** 4 Dec: who sees my number (older servers: absent = EVERYONE). */ phoneVisibility?: Visibility; /** 23 Dec: my photo is an animated GIF. */ avatarAnimated?: boolean }
 /** WhatsApp-style personal privacy choice. */
 export type Visibility = 'EVERYONE' | 'CONTACTS' | 'NOBODY'
 export interface PublicProfile { id: string; displayName: string; about: string; phoneNumber: string | null; avatarUpdatedAt: string | null; languages?: string[] }
@@ -62,14 +62,20 @@ export interface CheckResult { userId: string; channel: Channel; allowed: boolea
 
 // messaging
 export type DeliveryState = 'QUEUED' | 'DELIVERED' | 'PERSISTED' | 'READ' | 'EXPIRED' | 'DROPPED'
-export interface SendResult { envelopeId: string; clientMessageId: string; sequence: number; acceptedAt: string; expiresAt: string; queuedDevices: number; skippedDevices: number; duplicate: boolean; disappearAt?: string | null }
+export interface SendResult { envelopeId: string; clientMessageId: string; sequence: number; acceptedAt: string; expiresAt: string; queuedDevices: number; skippedDevices: number; duplicate: boolean; disappearAt?: string | null; conversationKey?: string | null; convSeq?: number | null }
 export interface InboundEnvelope {
   deliveryId: string; envelopeId: string; senderId: string; senderDeviceId: string; clientMessageId: string
   conversationType: 'DIRECT' | 'GROUP'; groupId: string | null; contentType: string; header: string | null
   ciphertext: string | null; sequence: number; sentAt: string; expiresAt: string; state: DeliveryState
   /** TC-258: when the server will stop returning this message (null = never). */
   disappearAt?: string | null
+  /** 23 Dec: the chat it belongs to ("d:a:b" / "g:id") and its number in that chat (1, 2, 3 …); null for server metadata. */
+  conversationKey?: string | null
+  convSeq?: number | null
 }
+
+/** 23 Dec: GET /messages/resync — this device's messages in one chat after a number (gap repair). */
+export interface ResyncResponse { envelopes: InboundEnvelope[]; ownSeqs: number[]; latestSeq: number; hasMore: boolean }
 export interface SyncResponse { envelopes: InboundEnvelope[]; hasMore: boolean }
 
 // groups

@@ -75,7 +75,7 @@ function PolicyCard({ p, editable }: { p: PolicyView; editable: boolean }) {
         const ed = settingEditor(p.key, k, p.defaults[k] ?? p.settings[k])
         const v = value(k)
         return (
-          <View key={k} style={{ gap: 4, opacity: enabled ? 1 : 0.5 }}>
+          <View collapsable={false} key={k} style={{ gap: 4, opacity: enabled ? 1 : 0.5 }}>
             <Txt size="sm" weight="600">{settingLabel(k)}</Txt>
             {ed.type === 'bool' ? (
               <Switch value={!!v} disabled={!editable} onValueChange={(on) => setEdits((s) => ({ ...s, [k]: on }))} accessibilityLabel={settingLabel(k)} />

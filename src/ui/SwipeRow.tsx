@@ -32,7 +32,7 @@ export function SwipeRow({ children, onRight, onLeft, rightIcon, leftIcon, right
   const rightOpacity = x.interpolate({ inputRange: [0, ROW_SWIPE_AT], outputRange: [0, 1], extrapolate: 'clamp' })
   const leftOpacity = x.interpolate({ inputRange: [-ROW_SWIPE_AT, 0], outputRange: [1, 0], extrapolate: 'clamp' })
   return (
-    <View>
+    <View collapsable={false}>
       {onRight && rightIcon && (
         <Animated.View pointerEvents="none" style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: 140, backgroundColor: rightColor, opacity: rightOpacity, justifyContent: 'center', paddingLeft: 24 }}>
           <Ionicons name={rightIcon} size={24} color="#fff" />

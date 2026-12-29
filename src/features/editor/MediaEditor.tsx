@@ -22,8 +22,7 @@ import {
   FILTERS, DRAW_COLORS, BRUSH_SIZES, rotateEdit, recropEdit, rotateCropCW, overlayId, scaleOverlay, defaultTrim, formatMs, formatBytes,
   estimateBytes, selectionBytes, chatVideoPlan, statusVideoPlan, effectiveTrim, docEdited,
   type EditorDoc, type EditState, type CropRect, type FilterId, type Overlay, type Trim,
-  PHOTO_SONG_MS, nextSongStart
-} from './editModel'
+  PHOTO_SONG_MS, nextSongStart, flipCropH, FULL_CROP } from './editModel'
 
 type Tool = 'none' | 'crop' | 'draw' | 'filter'
 const FILTER_LABEL: Record<FilterId, REditorKey> = {
@@ -312,9 +311,12 @@ export function MediaEditor({ media, doc, onDoc, purpose, hd, onHd, maxVideoMs, 
       {/* canvas */}
       <View style={tool === 'crop' || simple ? { flex: 1 } : { flex: 1, marginHorizontal: 28, marginTop: 18, marginBottom: 14 }} onLayout={(e) => { const l = e.nativeEvent.layout; if (Math.abs(l.width - box.w) > 1 || Math.abs(l.height - box.h) > 1) setBox({ w: l.width, h: l.height }) }}>
         {box.w > 0 && box.h > 0 && (tool === 'crop' && cropDraft ? (
-          <CropView media={media} stillUri={cropStill} rotation={cropDraft.edit.rotation} crop={cropDraft.box} filter={cropDraft.edit.filter} boxW={box.w} boxH={Math.max(80, box.h - 104)}
+          <CropView media={media} stillUri={cropStill} rotation={cropDraft.edit.rotation} flipH={!!cropDraft.edit.flipH} crop={cropDraft.box} filter={cropDraft.edit.filter} boxW={box.w} boxH={Math.max(80, box.h - 104)}
             onChange={(c) => setCropDraft((d) => (d ? { ...d, box: c } : d))}
             onRotate={() => setCropDraft((d) => (d ? { edit: rotateEdit(d.edit, media.width, media.height), box: rotateCropCW(d.box) } : d))}
+            // 28 Dec (tester row 14): Flip (photos — the video exporter can't mirror) and a Reset that undoes turn + flip too.
+            onFlip={isVideo ? undefined : () => setCropDraft((d) => (d ? { edit: { ...d.edit, flipH: !d.edit.flipH }, box: flipCropH(d.box) } : d))}
+            onReset={() => setCropDraft((d) => (d ? { edit: { ...d.edit, rotation: 0, flipH: false }, box: FULL_CROP } : d))}
             onCancel={() => { setCropDraft(null); setTool('none') }}
             onDone={() => { if (cropDraft) setEdit(recropEdit(cropDraft.edit, cropDraft.box)); setCropDraft(null); setTool('none') }} />
         ) : (

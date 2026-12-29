@@ -108,7 +108,7 @@ export function ValueRow({ icon, title, sub, value, onPress, right }: { icon: Ic
 export function ToggleRow({ icon, title, sub, value, onChange, disabled }: { icon: Icon; title: string; sub?: string; value: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
   const t = useTheme()
   return (
-    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingVertical: 9, opacity: disabled ? 0.5 : 1 }}>
+    <View collapsable={false} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingVertical: 9, opacity: disabled ? 0.5 : 1 }}>
       <Tile icon={icon} />
       <View style={{ flex: 1 }}>
         <Txt weight="700">{title}</Txt>

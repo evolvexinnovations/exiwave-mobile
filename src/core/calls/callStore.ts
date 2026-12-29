@@ -103,6 +103,8 @@ interface CallState {
   /** Screen sharing (LiveKit calls): Android needs a foreground service while the screen is captured. */
   screenSharing: boolean
   toggleScreenShare: () => Promise<void>
+  /** 29 Dec (tester row 52): turn a voice call into a video call (my camera on; asks for the camera first). */
+  switchToVideo: () => Promise<void>
   /** From a push tap / banner: show the incoming screen for an active group call. */
   presentGroupIncoming: (callId: string, groupId: string, starterId: string, media: 'AUDIO' | 'VIDEO') => void
   /** Incoming 1:1 call learned from a push (socket was asleep): ring + show the incoming screen. */
@@ -452,6 +454,20 @@ export const useCallStore = create<CallState>((set, get) => ({
   },
 
   toggleMute() { const { session, lk, muted, onHold } = get(); if (!onHold) { session?.setMuted(!muted); lk?.setMuted(!muted) } set({ muted: !muted }) },
+  async switchToVideo() {
+    const { lk, media } = get()
+    if (!lk || media === 'VIDEO') return
+    if (Platform.OS === 'android') {
+      try {
+        const r = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.CAMERA)
+        if (r !== PermissionsAndroid.RESULTS.GRANTED) return
+      } catch { return }
+    }
+    if (get().lk !== lk) return
+    cameraRetry = false
+    set({ media: 'VIDEO', cameraOn: true, notice: null })
+    lk.setCameraEnabled(true)
+  },
   toggleCamera() { const { session, lk, cameraOn } = get(); cameraRetry = false; session?.setCameraEnabled(!cameraOn); lk?.setCameraEnabled(!cameraOn); set({ cameraOn: !cameraOn, notice: null }) },
   toggleSpeaker() {
     const { lk, speakerOn, routes } = get()
@@ -1050,3 +1066,6 @@ function ringProfileOf(userId: string | null | undefined): { ring: 'default' | '
     return ringFor(userId)
   } catch { return null }
 }
+
+// 28 Dec: keep the socket open in the background while a call is on (signalling goes over it).
+realtime.setKeepAlive('call', () => useCallStore.getState().phase !== 'idle')

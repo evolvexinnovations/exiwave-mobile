@@ -335,7 +335,7 @@ function PlayerCard({ side, seat, player, label, status, color, remaining, team,
   return (
     <View style={{ flex: 1, height: '100%', maxHeight: LUDO_LAYOUT.topStrip, minWidth: 0, borderRadius: 14, paddingHorizontal: 7, flexDirection: side === 'left' ? 'row' : 'row-reverse', alignItems: 'center', gap: 7, overflow: 'hidden',
       backgroundColor: active ? `${color}1F` : accent ? `${accent}0D` : t.colors.card, borderWidth: active ? 2 : 0.5, borderColor: active ? color : accent ? `${accent}66` : t.colors.border, opacity: out ? 0.6 : 1 }}>
-      <View>
+      <View collapsable={false}>
         <View style={{ borderRadius: avatar / 2 + 3, borderWidth: 2.5, borderColor: color, padding: 1 }}>
           {player ? <PlayerAvatar id={player.userId} name={label} size={avatar} bot={isBotPlayer(player)} /> : <View style={{ width: avatar, height: avatar, borderRadius: avatar / 2, backgroundColor: t.colors.surfaceAlt }} />}
         </View>

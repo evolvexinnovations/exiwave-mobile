@@ -119,7 +119,8 @@ assert.ok(ch.includes('categoryFilter(prefs.categories)') && ch.includes('sortCh
 const home = read('src/app/(tabs)/index.tsx')
 assert.ok(home.includes('sortGroups(') && home.includes('groupPrefs.showMembers') && home.includes('key="group-cards"') && home.includes("circlePrefs.view === 'all'") && home.includes("list={circlePrefs.display === 'list'}"))
 assert.ok(read('src/features/chat/attachments.ts').includes('spaceAllowsAutoDownload(useSpacePrefs.getState()[space].autoDl, network)'))
-assert.equal((read('src/app/chat/[id].tsx').match(/b\.fileName, msg\.conversationKey\)/g) ?? []).length, 2)
+// 28 Dec: + the album tile (tester row 31) — it follows the same per-space auto-download rule.
+assert.equal((read('src/app/chat/[id].tsx').match(/b\.fileName, msg\.conversationKey\)/g) ?? []).length, 3)
 assert.ok(read('src/features/contacts/contactNotify.ts').includes('spaceNotify(useSpacePrefs.getState()[space], space)'), 'app-shown notifications follow the space tone / vibration')
 const one = read('src/app/channel/[id].tsx')
 assert.ok(one.includes('channelsApi.follow(id!, code || undefined)') && one.includes("sp('sp.ch.block')") && one.includes("c?.followPolicy === 'INVITE' ? c?.inviteCode : null"))

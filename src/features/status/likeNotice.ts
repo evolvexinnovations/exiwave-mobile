@@ -1,3 +1,4 @@
+import { Platform } from 'react-native'
 import * as Notifications from 'expo-notifications'
 import { notificationSenderName } from '../../core/push/senderName'
 import { rStatusNow } from '../../core/i18n/extra/r1116Status'
@@ -24,7 +25,8 @@ export async function notifyStatusLike(likerId: string, statusId: string | null,
         sound: 'default',
         data: { type: 'status.like', likerId, local: '1', ...(statusId ? { statusId } : {}) }
       },
-      trigger: null
+      // 28 Dec: on the general channel (was expo's silent fallback channel; Android reads it from the trigger).
+      trigger: Platform.OS === 'android' ? { channelId: 'default' } : null
     })
   } catch { /* notifications unavailable */ }
 }

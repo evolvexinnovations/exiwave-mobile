@@ -40,6 +40,11 @@ type Native = {
   setGroupNames(json: string): boolean
   /** When the last 'call' / 'message' push reached this phone (ms since epoch, 0 = never). */
   lastPushAt(kind: 'call' | 'message'): number
+  /** 29 Dec (row 40): play a bundled tone (res/raw name, no extension) on the notification (or ringtone) volume. Optional: older native builds lack it. */
+  previewSound?(name: string, ring: boolean): boolean
+  stopPreviewSound?(): boolean
+  /** 29 Dec (row 46): 'silent' / 'vibrate' / 'normal' ('unknown' if it can't be read). Optional: older native builds lack it. */
+  ringerMode?(): 'silent' | 'vibrate' | 'normal' | 'unknown'
   /** The keyboard's top edge in window dp from the window insets (window height when hidden); -1 unknown (old Android / older native build). */
   /** TC-322: the ringtone choices the closed app rings with (JSON from nativeRingJson). */
   setRingPrefs(json: string): boolean

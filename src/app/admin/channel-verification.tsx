@@ -10,11 +10,14 @@ import { useCaT, type CaKey } from '../../core/i18n/extra/channelAdmin1203'
 import { errorMessage } from '../../shared/errors'
 import { longDate } from '../../shared/time'
 import { compactCount } from '../../features/chat/formatting'
+import { cpTranslate } from '../../features/channels/channelPlan'
+import { useAppPrefs } from '../../core/prefs/appPrefs'
 
 /** 3 Dec: ExiWave reviewers approve or reject channel verification requests. The server checks the reviewer role. */
 export default function ChannelVerificationQueue() {
   const t = useTheme()
   const ca = useCaT()
+  const lang = useAppPrefs((p) => p.language)
   const router = useRouter()
   const qc = useQueryClient()
   const roles = useQuery({ queryKey: ['verification', 'roles'], queryFn: verificationApi.roles })
@@ -55,6 +58,8 @@ export default function ChannelVerificationQueue() {
               <Pressable onPress={() => router.push(`/channel/${r.channelId}` as never)} accessibilityRole="link">
                 <Txt weight="800" numberOfLines={1}>{r.channelName}</Txt>
               </Pressable>
+              {!!r.plan && <View style={{ alignSelf: 'flex-start', backgroundColor: '#7C3AED', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3 }}>
+                <Txt size="xs" weight="700" color="#fff">{cpTranslate(lang, 'cp.paidTag', { plan: cpTranslate(lang, r.plan === 'YEARLY' ? 'cp.yearly' : 'cp.monthly') })}</Txt></View>}
               <Txt size="xs" muted>{ca('ca.review.followers', { n: compactCount(r.followers) })} · {longDate(r.createdAt)}</Txt>
               <Txt weight="600">{r.orgName} · {ca(`ca.cat.${r.category}` as CaKey)}</Txt>
               {!!r.website && <Pressable onPress={() => void Linking.openURL(r.website!)} accessibilityRole="link"><Txt size="sm" color={t.colors.primary}>{r.website}</Txt></Pressable>}

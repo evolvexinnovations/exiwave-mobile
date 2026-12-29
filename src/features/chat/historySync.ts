@@ -57,3 +57,15 @@ export async function startHistorySync(targetDeviceId: string): Promise<{ sent: 
 
 /** Unused on the phone itself; exported for the Linked devices screen to show a pending hand-over if needed. */
 export const historySyncApi = { incoming: () => apiGet<unknown[]>('/history-sync/incoming') }
+
+/**
+ * 24 Dec (tester row 2): ExiWave Web can ask for the history again ("Get chats from phone"). The server sends this
+ * frame only to the account's own phones, naming the asking device; the phone checks that device is one of its own
+ * linked devices (startHistorySync seals the key to that device's published keys only).
+ */
+export function handleHistoryRequest(frame: { type: string; data?: Record<string, unknown> }): boolean {
+  if (frame.type !== 'history-sync.request') return false
+  const id = typeof frame.data?.deviceId === 'string' ? frame.data.deviceId : null
+  if (id && /^[0-9a-f-]{36}$/i.test(id)) void startHistorySync(id)
+  return true
+}

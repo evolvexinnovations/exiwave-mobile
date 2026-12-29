@@ -6,9 +6,11 @@ import { isScheduled } from './statusSchedule'
 import { useMemo, useState } from 'react'
 import { useChatExtras } from '../chat/chatExtras'
 import { View, ScrollView, Pressable, RefreshControl, ActivityIndicator } from 'react-native'
+import { shortTime } from '../../shared/time'
 import { useFxhT } from '../../core/i18n/extra/fixesHome'
 import { useRouter } from 'expo-router'
 import { useQuery } from '@tanstack/react-query'
+import { channelsApi } from '../../modules/round5'
 import { Ionicons } from '@expo/vector-icons'
 import { Txt, Row, Card, Empty, Button } from '../../ui/components'
 import { LinearGradient } from 'expo-linear-gradient'
@@ -30,6 +32,10 @@ import { StatusMenuButton } from './StatusMenu'
 import { useStatusTime } from './statusTime'
 import { likeCount } from './r1116Model'
 import { ChannelUpdates } from './ChannelUpdates'
+import { ComposeStatus } from './ComposeStatus'
+import { ChannelBadge } from '../../app/channels'
+import { useT1229 } from '../../core/i18n/extra/tester1229'
+import { ownedChannels, type StatusFilter } from './statusFilterModel'
 import { fromFeed, fromMine, groupByAuthor, previewText, type AuthorStories } from './model'
 
 /**
@@ -61,6 +67,19 @@ export function StatusList({ header, onCompose, menu = 'inline' }: { header?: Re
   const myViews = myStories.reduce((n, s) => n + (s.viewCount ?? 0), 0)
   const myLikes = useMemo(() => (mine.data ?? []).filter((s) => myStories.some((x) => x.id === s.id)).reduce((n, s) => n + likeCount(s), 0), [mine.data, myStories])
   const groups = useMemo(() => groupByAuthor(fromFeed(feed.data ?? [])), [feed.data])
+  // 24 Dec (owner): once there's any status — from a followed channel or from my contacts — the screen is about
+  // watching them, so Photo / Video / Text / Voice and "Add status" go away (My Status card's + still adds one).
+  // Same query as ChannelUpdates, so it's one request.
+  const channelFeed = useQuery({ queryKey: ['channels', 'statusFeed'], queryFn: channelsApi.statusFeed, staleTime: 60_000 })
+  const anyStatus = groups.length > 0 || (channelFeed.data?.length ?? 0) > 0
+  // 29 Dec (tester rows 50–51): my own channels with Add status each, and Recent updates with All / Contacts / Channels.
+  const t9 = useT1229()
+  const [filter, setFilter] = useState<StatusFilter>('all')
+  const myChannelsQ = useQuery({ queryKey: ['channels', 'mine'], queryFn: channelsApi.mine, staleTime: 60_000 })
+  const owned = useMemo(() => ownedChannels(myChannelsQ.data ?? []), [myChannelsQ.data])
+  const [channelCompose, setChannelCompose] = useState<{ id: string; name: string } | null>(null)
+  const showChannels = filter !== 'contacts'
+  const showContacts = filter !== 'channels'
   const mutedIds = useChatExtras((s) => s.mutedStatus)
   const recent = groups.filter((g) => g.unseen > 0 && !mutedIds.includes(g.authorId))
   const seen = groups.filter((g) => g.unseen === 0 && !mutedIds.includes(g.authorId))
@@ -144,7 +163,8 @@ export function StatusList({ header, onCompose, menu = 'inline' }: { header?: Re
             <StatusMenuButton />
           </Row>
         )}
-        <Card onPress={() => (myStories.length > 0 ? openAuthor('me') : onCompose('text'))}>
+        {/* 28 Dec (tester row 19): with updates, My Status opens the list of them (each one, time, views). */}
+        <Card onPress={() => (myStories.length > 0 ? router.push('/status/mine' as never) : onCompose('text'))}>
           <Row gap={14}>
             <View>
               <StoryRing active={myStories.length > 0} segments={myStories.length} own size={50}>
@@ -184,9 +204,59 @@ export function StatusList({ header, onCompose, menu = 'inline' }: { header?: Re
           </Row>
         </Card>
 
+        {/* Owner's picture (29 Dec): "My Channels" — a card per channel I own or run, side by side, each with its last
+            status time and Add Status; "Manage Channels ›" opens Channels. */}
+        {owned.length > 0 && (
+          <View style={{ gap: 8 }}>
+            <Row style={{ alignItems: 'flex-end' }}>
+              <View style={{ flex: 1 }}>
+                <Txt size="lg" weight="800">{t9('st.myChannels')}</Txt>
+                <Txt size="xs" muted>{t9('st.myChannelsSub')}</Txt>
+              </View>
+              <Pressable onPress={() => router.push('/channels' as never)} accessibilityRole="link" hitSlop={8} style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+                <Txt size="sm" weight="700" color={BRAND.purple}>{t9('st.manage')}</Txt>
+                <Ionicons name="chevron-forward" size={16} color={BRAND.purple} />
+              </Pressable>
+            </Row>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10, paddingVertical: 2, paddingRight: 4 }}>
+              {owned.map((c) => {
+                const latest = channelFeed.data?.find((f) => f.channelId === c.id)?.latestAt
+                return (
+                  <View key={c.id} style={{ width: 128, alignItems: 'center', gap: 4, paddingTop: 12, paddingBottom: 10, paddingHorizontal: 8, borderRadius: 18, backgroundColor: t.colors.glassCard, borderWidth: 1, borderColor: t.colors.glassBorder }}>
+                    <Pressable onPress={() => router.push({ pathname: '/channel-status', params: { id: c.id } } as never)} accessibilityRole="button" accessibilityLabel={c.name} style={{ alignItems: 'center', gap: 4 }}>
+                      <ChannelBadge size={44} name={c.name} id={c.id} avatarUpdatedAt={c.avatarUpdatedAt} />
+                      <Txt size="sm" weight="700" numberOfLines={2} style={{ textAlign: 'center', minHeight: 36 }}>{c.name}</Txt>
+                      <Txt size="xs" muted numberOfLines={1}>{latest ? shortTime(latest) : t9('st.noStatus')}</Txt>
+                    </Pressable>
+                    <View style={{ alignSelf: 'stretch', height: 1, backgroundColor: t.colors.border, marginVertical: 4 }} />
+                    <Pressable onPress={() => setChannelCompose({ id: c.id, name: c.name })} accessibilityRole="button" accessibilityLabel={`${t9('st.addStatus')} · ${c.name}`}
+                      style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 4, height: 30, paddingHorizontal: 10, borderRadius: 15, backgroundColor: t.colors.accentSoft }, pressed && { opacity: 0.7 }]}>
+                      <Ionicons name="camera-outline" size={15} color={BRAND.purple} />
+                      <Txt size="xs" weight="700" color={BRAND.purple} numberOfLines={1}>{t9('st.addStatus')}</Txt>
+                    </Pressable>
+                  </View>
+                )
+              })}
+            </ScrollView>
+          </View>
+        )}
+
+        {/* Owner's picture: "Recent Updates" with All / Contacts / Channels on the same line. */}
+        <Row style={{ alignItems: 'center', marginTop: 4 }}>
+          <Txt size="lg" weight="800" style={{ flex: 1 }}>{t9('st.recent')}</Txt>
+          <Row gap={6}>
+            {(['all', 'contacts', 'channels'] as StatusFilter[]).map((f) => (
+              <Pressable key={f} onPress={() => setFilter(f)} accessibilityRole="tab" accessibilityState={{ selected: filter === f }}
+                style={{ minHeight: 30, paddingHorizontal: 12, borderRadius: 15, justifyContent: 'center', backgroundColor: filter === f ? t.colors.primary : t.colors.surfaceAlt, borderWidth: 1, borderColor: filter === f ? t.colors.primary : t.colors.border }}>
+                <Txt size="xs" weight="700" color={filter === f ? '#fff' : t.colors.textMuted}>{t9(f === 'all' ? 'st.fAll' : f === 'contacts' ? 'st.fContacts' : 'st.fChannels')}</Txt>
+              </Pressable>
+            ))}
+          </Row>
+        </Row>
         {/* 23 Dec (tester row 20): followed channels' new posts, automatically. */}
-        <ChannelUpdates />
-        {feed.isLoading ? (
+        {showChannels && <ChannelUpdates bare />}
+        {filter === 'channels' && (channelFeed.data?.length ?? 0) === 0 && <Txt size="sm" muted style={{ textAlign: 'center', paddingVertical: 16 }}>{t9('st.noneHere')}</Txt>}
+        {!showContacts ? null : feed.isLoading ? (
           <View style={{ paddingVertical: 40 }}><ActivityIndicator color={t.colors.primary} /></View>
         ) : feed.isError && !feed.data ? (
           <View style={{ height: 260 }}><Empty icon="cloud-offline-outline" title={fx('fxh.loadFailed')} message={fx('fxh.loadFailedHint')} actionTitle={fx('fxh.retry')} onAction={() => void feed.refetch()} /></View>
@@ -202,7 +272,7 @@ export function StatusList({ header, onCompose, menu = 'inline' }: { header?: Re
               <View style={{ flex: 1 }}><Txt weight="800" size="md">{lk('lk.st.inviteTitle')}</Txt><Txt size="sm" muted>{lk('lk.st.inviteBody')}</Txt></View>
               <LinearGradient colors={t.colors.accentGradient} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={{ height: 34, paddingHorizontal: 16, borderRadius: 17, justifyContent: 'center' }}><Txt size="sm" weight="800" color="#fff">{lk('lk.invite.btn')}</Txt></LinearGradient>
             </Pressable>
-            {quickRow}
+            {!anyStatus && quickRow}
           </>
         ) : (
           <>
@@ -214,7 +284,7 @@ export function StatusList({ header, onCompose, menu = 'inline' }: { header?: Re
                 <Txt size="sm" muted>{lk('lk.st.tapHint')}</Txt>
               </View>
             </>}
-            {quickRow}
+            {!anyStatus && quickRow}
             {seen.length > 0 && <>
               {sectionHead(lk('lk.st.viewed'), () => setAllSeen((v) => !v), allSeen)}
               {allSeen ? seen.map(renderGroup) : ringRow(seen)}
@@ -232,7 +302,7 @@ export function StatusList({ header, onCompose, menu = 'inline' }: { header?: Re
           </>
         )}
 
-        <View style={{ alignItems: 'center', marginTop: 2 }}><Button title={lk('lk.st.add')} icon="add" onPress={() => onCompose()} style={{ height: 40, paddingHorizontal: 28, minWidth: 180 }} /></View>
+        {!anyStatus && <View style={{ alignItems: 'center', marginTop: 2 }}><Button title={lk('lk.st.add')} icon="add" onPress={() => onCompose()} style={{ height: 40, paddingHorizontal: 28, minWidth: 180 }} /></View>}
         <Row gap={6} style={{ justifyContent: 'center' }}>
           <Ionicons name="lock-closed" size={12} color={t.colors.textFaint} />
           <Txt size="xs" faint>{lk('lk.st.encrypted')}</Txt>
@@ -240,6 +310,8 @@ export function StatusList({ header, onCompose, menu = 'inline' }: { header?: Re
         {/* 17 Dec (tester TC20): Channels left the Status tab — they have their own bottom tab. */}
       </View>
     </ScrollView>
+    <ComposeStatus visible={!!channelCompose} channel={channelCompose ?? undefined} initialMode="image" onClose={() => setChannelCompose(null)}
+      onPosted={() => { setChannelCompose(null); void channelFeed.refetch() }} />
     </View>
   )
 }

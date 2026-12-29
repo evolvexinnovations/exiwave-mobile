@@ -105,6 +105,23 @@ class ExiCallsModule : Module() {
             MessagePush.saveNotifStyle(c, suffix); true
         }
         Function("lastPushAt") { kind: String -> MessagePush.lastPush(context, kind).toDouble() }
+
+        // 29 Dec (tester row 40): tone previews on the notification / ringtone volume (TonePreview.kt).
+        Function("previewSound") { name: String, ring: Boolean ->
+            try { TonePreview.play(context, name, ring) } catch (e: Throwable) { false }
+        }
+        Function("stopPreviewSound") { TonePreview.stop(); true }
+        // 29 Dec (tester row 46): the phone's sound mode, so in-app tones stay quiet in Silent / Vibrate mode.
+        Function("ringerMode") {
+            try {
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+                when (am.ringerMode) {
+                    android.media.AudioManager.RINGER_MODE_SILENT -> "silent"
+                    android.media.AudioManager.RINGER_MODE_VIBRATE -> "vibrate"
+                    else -> "normal"
+                }
+            } catch (e: Throwable) { "unknown" }
+        }
         /** TC-297: the keyboard's top edge in window dp from the window insets (window height when hidden), -1 = unknown. */
         Function("imeTopDp") { ImeInsets.topDp(appContext.currentActivity) }
         /** TC-348: keyboard top in the window of the view with this React tag (a Modal is its own window). Main thread. */

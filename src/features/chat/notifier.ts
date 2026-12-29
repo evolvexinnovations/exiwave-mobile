@@ -2,7 +2,7 @@ import * as Notifications from 'expo-notifications'
 import { trayKeyOf } from './trayModel'
 import { notificationSenderName } from '../../core/push/senderName'
 import { useGroupDirectory } from '../home/groupDirectory'
-import { AppState } from 'react-native'
+import { AppState, Platform } from 'react-native'
 import { queryClient } from '../../core/query'
 import { usersApi } from '../../modules/users'
 import { groupsApi } from '../../modules/groups'
@@ -103,6 +103,14 @@ function myMessageIds(key: string): Set<string> {
 }
 
 /** Call after a sync merged new messages. `openKey` = conversation currently on screen (none while backgrounded). */
+/**
+ * An immediate notification on the given Android channel. expo-notifications takes the channel of a local
+ * notification from its trigger ({ channelId }); a channelId inside `content` is ignored on Android.
+ */
+export function immediate(channelId: string | null | undefined): { channelId: string } | null {
+  return Platform.OS === 'android' && channelId ? { channelId } : null
+}
+
 export async function notifyIncoming(additions: Record<string, ChatMessage[]>, openKey: string | null, myId: string | null): Promise<void> {
   const foreground = AppState.currentState === 'active'
   const presentedMap = await presentedByEnvelope()
@@ -125,7 +133,10 @@ export async function notifyIncoming(additions: Record<string, ChatMessage[]>, o
     // the shade, no second notification. Previews off (or a locked chat): the server's banner stays as it is.
     // 11 Dec: every new message joins the chat's single notification, which also replaces the server's banner.
     void locked0
-    const incoming = msgs.filter((m) => !m.fromMe && m.senderId !== myId && m.envelopeId && (!muted || forMe(m)))
+    // 28 Dec: one this phone can't read yet isn't shown anywhere - the server's "New message" banner for it goes too.
+    const unreadable = msgs.filter((m) => m.undecryptable && m.envelopeId).map((m) => m.envelopeId!)
+    if (unreadable.length) await dismissPushedFor(unreadable)
+    const incoming = msgs.filter((m) => !m.fromMe && !m.undecryptable && m.senderId !== myId && m.envelopeId && (!muted || forMe(m)))
     if (incoming.length === 0) continue
     const name = kind === 'group' ? await groupLabel(id) : await senderLabel(id)
     // Per-contact tone / vibration (row 50, 23 Nov): a custom combination gets its own Android channel.
@@ -149,9 +160,14 @@ export async function notifyIncoming(additions: Record<string, ChatMessage[]>, o
       const mention = kind === 'group' && !locked ? mentionOf(m.body, myId) : null
       if (mention) mentionHead = rChat23Now(mention === 'me' ? 'rc23.mention.you' : 'rc23.mention.everyone').replace('{name}', await senderLabel(m.senderId))
     }
-    linesByKey.set(key, lines.slice(-5))
+    // 29 Dec (two-phone test): the notification read "(2 messages) Hi · Hi" while the new message was "Test 1…" -
+    // lines from messages already read (on the web, from "Mark as read", or a dismissed banner) stayed in memory, and
+    // the newest line fell below what the phone shows. Keep only as many lines as are still unread (at least this batch).
+    const unread = unreadIn(key)
+    const keep = Math.min(5, Math.max(incoming.length, unread))
+    linesByKey.set(key, lines.slice(-keep))
     for (const old of shownByKey.get(key) ?? []) if (old !== chatNotificationId(key)) await Notifications.dismissNotificationAsync(old).catch(() => {})
-    const count = Math.max(unreadIn(key), lines.length, incoming.length)
+    const count = Math.max(unread, incoming.length)
     const { title, body } = chatNotification({ content, locked, name, count, lines: linesByKey.get(key) ?? [], head: mentionHead },
       { one: notif1211Now('n12.one'), count: notif1211Now('n12.count'), titleCount: notif1211Now('n12.titleCount') })
     const last = incoming[incoming.length - 1]
@@ -168,7 +184,9 @@ export async function notifyIncoming(additions: Record<string, ChatMessage[]>, o
           ...(chatCategoryReady && !locked ? { categoryIdentifier: CHAT_CATEGORY } : {}),
           ...(channelId ? { channelId } : {})
         },
-        trigger: null // now
+        // 28 Dec: on Android the channel of an immediate notification is read from the TRIGGER; in `content` it was
+        // ignored and every banner went to expo's silent "Miscellaneous" fallback channel (vivo: no sound, not shown).
+        trigger: immediate(channelId)
       })
       shownByKey.set(key, new Set([chatNotificationId(key)]))
     } catch (e) {
@@ -222,7 +240,7 @@ export async function notifyReactions(list: ReactionNotice[], openKey: string | 
           data: { type: 'message.new', reaction: '1', senderId: kind === 'direct' ? id : r.from, groupId: kind === 'group' ? id : '', conversationType: kind === 'group' ? 'GROUP' : 'DIRECT' },
           ...(channelId ? { channelId } : {})
         },
-        trigger: null
+        trigger: immediate(channelId)
       })
       ;(shownByKey.get(r.key) ?? shownByKey.set(r.key, new Set()).get(r.key)!).add(identifier)
     } catch (e) {
@@ -305,7 +323,8 @@ export async function applyPreviewSetting(content: NotifContent): Promise<void> 
       await Notifications.scheduleNotificationAsync({
         identifier: n.request.identifier,
         content: { title, body, data: c.data, sound: false, ...(c.categoryIdentifier ? { categoryIdentifier: c.categoryIdentifier } : {}) },
-        trigger: null
+        trigger: immediate(n.request.trigger && 'channelId' in n.request.trigger ? (n.request.trigger as { channelId?: string }).channelId
+          : styledChannel((c.data as { conversationType?: string } | undefined)?.conversationType === 'GROUP' ? CHANNELS.group : CHANNELS.personal, useAppPrefs.getState().notifStyle))
       })
     }
   } catch { /* nothing to update */ }

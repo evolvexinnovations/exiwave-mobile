@@ -109,7 +109,12 @@ export async function syncLocalAlarms(all: ReminderView[]): Promise<void> {
 }
 
 /** Fetch the scheduled reminders and reconcile (app start / foreground). Silent on failure. */
+let lastReconcile = 0
+/** 29 Dec: at most once a minute — a screen flipping between hidden and shown must not repeat the request. */
 export async function reconcileAlarms(): Promise<void> {
+  const now = Date.now()
+  if (now - lastReconcile < 60_000) return
+  lastReconcile = now
   try { const page = await remindersApi.list('SCHEDULED', 0, 200); await syncLocalAlarms(page.items) } catch { /* offline — next time */ }
 }
 

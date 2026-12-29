@@ -73,6 +73,36 @@ try {
         return Notifications.BackgroundNotificationTaskResult.Failed
       }
     }
+    // 29 Dec (tester row 72: "the phone kept ringing after the caller hung up"): with ExiWave in the background its
+    // JavaScript may be asleep, so the socket's "call.ended" and the 3-second check never run. The caller's
+    // "call.cancelled" push wakes this task: stop the ringing screen and ringtone right here.
+    if (type === 'call.cancelled') {
+      const callId = pushFieldOf(data, 'callId')
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { useCallStore } = require('../calls/callStore') as typeof import('../calls/callStore')
+        const st = useCallStore.getState()
+        if (callId && st.phase === 'incoming' && (st.call?.id === callId || st.group?.callId === callId)) {
+          st.onFrame({ type: 'call.ended', data: { callId, reason: 'CANCELLED' } } as never)
+        }
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { dismissCallNotifications } = require('./push') as typeof import('./push')
+        await dismissCallNotifications(callId ?? undefined)
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { queryClient } = require('../query') as typeof import('../query')
+        void queryClient.invalidateQueries({ queryKey: ['calls'] })
+      } catch { /* nothing ringing here */ }
+      return Notifications.BackgroundNotificationTaskResult.NewData
+    }
+    // 29 Dec (two-phone test): any call push (missed, cancelled, ended) makes the call history stale, so the chat's
+    // "Missed video call" card and the list preview appear without reopening Calls.
+    if (type && type.startsWith('call.')) {
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { queryClient } = require('../query') as typeof import('../query')
+        void queryClient.invalidateQueries({ queryKey: ['calls'] })
+      } catch { /* app not running */ }
+    }
     if (!type || !type.startsWith('message.')) return Notifications.BackgroundNotificationTaskResult.NoData
     try {
       await syncFromPush(bannerAlreadyShown(type, pushFieldOf(data, 'shown')) ? pushFieldOf(data, 'envelopeId') : null)

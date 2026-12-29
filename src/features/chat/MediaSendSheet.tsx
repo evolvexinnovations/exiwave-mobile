@@ -130,7 +130,7 @@ export function MediaSendSheet({ items, onChange, onClose, onSend }: { items: Pi
   const setDoc = (d: EditorDoc) => { if (cur) setDocs((all) => ({ ...all, [cur.uri]: d })) }
 
   const footer = (
-    <View>
+    <View collapsable={false}>
       {viewOnce && <Txt size="sm" color="rgba(255,255,255,0.85)" style={{ textAlign: 'center', paddingHorizontal: 24, paddingBottom: 4 }}>{par('par.media.viewOnceOn')}</Txt>}
       {items.length > 1 && (
         <ScrollView horizontal contentContainerStyle={{ gap: 8, paddingHorizontal: 12, paddingVertical: 6 }} style={{ flexGrow: 0 }}>

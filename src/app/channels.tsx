@@ -58,11 +58,13 @@ export function ChannelsScreen({ asTab = false }: { asTab?: boolean }) {
   const card = prefs.display === 'card' 
   const ownsOne = (mine.data ?? []).some((c) => c.myRole === 'OWNER' && !c.closedAt)
   const pickCategory = (cat: string) => { setTab('find'); setQ(cat) }
-  const footer = tab === 'following' ? (
+  // 28 Dec (tester row 20): once you follow or own a channel, Following is just your channels — Create channel, the
+  // category cards and the invite card show only while it's empty (Create channel stays in ⋮).
+  const footer = tab === 'following' && !mine.isLoading && (mine.data ?? []).length === 0 ? (
     <View style={{ gap: 16, paddingTop: 6 }}>
       {/* 23 Dec (tester row 22): Create Channel right below the list (also in ⋮). */}
       <Pressable onPress={() => router.push('/channel-new' as never)} accessibilityRole="button"
-        style={({ pressed }) => [{ height: 42, borderRadius: 21, borderWidth: 1.5, borderColor: BRAND.violet, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 }, pressed && { opacity: 0.75 }]}>
+        style={({ pressed }) => [{ minHeight: 42, borderRadius: 21, borderWidth: 1.5, borderColor: BRAND.violet, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 }, pressed && { opacity: 0.75 }]}>
         <Ionicons name="add" size={20} color={t.colors.text} />
         <Txt weight="800">{sp('sp.ch.menuCreate')}</Txt>
       </Pressable>
@@ -71,18 +73,21 @@ export function ChannelsScreen({ asTab = false }: { asTab?: boolean }) {
         <Txt size="md" weight="800" style={{ flex: 1 }}>{lk('lk.ch.categories')}</Txt>
         <Pressable onPress={() => { setQ(''); setTab('find') }} hitSlop={8} accessibilityRole="button"><Txt weight="700" color={BRAND.purple}>{lk('lk.seeAll')}</Txt></Pressable>
       </Row>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
-        {CATEGORIES.map((c) => (
-          <Pressable key={c.key} onPress={() => pickCategory(lk(c.key))} accessibilityRole="button" accessibilityLabel={lk(c.key)}
-            style={({ pressed }) => [{ width: '31.5%', alignItems: 'center', gap: 4, paddingVertical: 10, borderRadius: 16, backgroundColor: t.colors.glassCard, borderWidth: 1, borderColor: t.colors.border }, pressed && { opacity: 0.7 }]}>
-            <View style={{ width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: c.tint + '2E', shadowColor: c.tint, shadowOpacity: 0.6, shadowRadius: 8, elevation: 4 }}>
-              <Ionicons name={c.icon} size={20} color={c.tint} />
-            </View>
-            <Txt weight="700">{lk(c.key)}</Txt>
-            <Txt size="xs" muted>{lk('lk.ch.beFirst')}</Txt>
-          </Pressable>
-        ))}
-      </View>
+      {/* 24 Dec (owner): the six categories in 2 lines of 3 (a % width wrapped to 2 per line and left a gap). */}
+      {[CATEGORIES.slice(0, 3), CATEGORIES.slice(3, 6)].map((line, li) => (
+        <View key={li} style={{ flexDirection: 'row', gap: 10 }}>
+          {line.map((c) => (
+            <Pressable key={c.key} onPress={() => pickCategory(lk(c.key))} accessibilityRole="button" accessibilityLabel={lk(c.key)}
+              style={({ pressed }) => [{ flex: 1, alignItems: 'center', gap: 4, paddingVertical: 10, borderRadius: 16, backgroundColor: t.colors.glassCard, borderWidth: 1, borderColor: t.colors.border }, pressed && { opacity: 0.7 }]}>
+              <View style={{ width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: c.tint + '2E', shadowColor: c.tint, shadowOpacity: 0.6, shadowRadius: 8, elevation: 4 }}>
+                <Ionicons name={c.icon} size={20} color={c.tint} />
+              </View>
+              <Txt weight="700" numberOfLines={1}>{lk(c.key)}</Txt>
+              <Txt size="xs" muted numberOfLines={1}>{lk('lk.ch.beFirst')}</Txt>
+            </Pressable>
+          ))}
+        </View>
+      ))}
       <InviteCard onPress={() => router.push('/invite' as never)} />
     </View>
   ) : null
@@ -159,7 +164,7 @@ const CATEGORIES: { key: LkKey; icon: keyof typeof Ionicons.glyphMap; tint: stri
 export function SearchPill({ value, onChangeText, placeholder, inputRef }: { value: string; onChangeText: (s: string) => void; placeholder: string; inputRef?: React.Ref<TextInput> }) {
   const t = useTheme()
   return (
-    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, height: 42, borderRadius: 21, paddingHorizontal: 14, backgroundColor: t.colors.glassCard, borderWidth: 1, borderColor: t.colors.glassBorder }}>
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 42, borderRadius: 21, paddingHorizontal: 14, backgroundColor: t.colors.glassCard, borderWidth: 1, borderColor: t.colors.glassBorder }}>
       <Ionicons name="search" size={18} color={t.colors.textMuted} />
       <TextInput ref={inputRef} value={value} onChangeText={onChangeText} placeholder={placeholder} placeholderTextColor={t.colors.textMuted} autoCapitalize="none" returnKeyType="search"
         accessibilityLabel={placeholder} style={{ flex: 1, color: t.colors.text, fontSize: t.font.md, paddingVertical: 0 }} />

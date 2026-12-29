@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useSec1228T } from '../../core/i18n/extra/sec1228'
 import { ringsByAuthor, ringFor } from '../../features/status/statusRingModel'
 import { mentionedChats, mentionMessages } from '../../features/home/mentionsModel'
 import { ChatSelectBar } from '../../features/home/ChatSelectBar'
@@ -16,14 +17,17 @@ import { View, Text, FlatList, Pressable, RefreshControl, TextInput, ScrollView,
 import { useRouter, useFocusEffect, type Href } from 'expo-router'
 import { WithDisappearingBadge } from '../../features/home/DisappearingBadge'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { callsApi } from '../../modules/calls'
+import { useRChatT } from '../../core/i18n/extra/r1116Chat'
 import { LinearGradient } from 'expo-linear-gradient'
 import { Screen, Txt, Row, Empty, Badge, GlassIconButton, Divider } from '../../ui/components'
 import { PeerAvatar, GroupAvatar } from '../../ui/PhotoAvatar'
 import { useTheme, BRAND } from '../../ui/theme'
-import { useMessageStore, describeMessage, type Conversation } from '../../features/chat/messageStore'
+import { useMessageStore, describeMessage, previewKindOf, type Conversation } from '../../features/chat/messageStore'
+import { useT28 } from '../../core/i18n/extra/tester1228'
 import { useDisplayName } from '../../features/chat/names'
 import { useContacts, useMe } from '../../hooks/useMe'
-import { VerifiedMark, BADGE_SIZE } from '../../features/verified/VerifiedBadge'
+import { VerifiedMark, VerifiedBadge, BADGE_SIZE } from '../../features/verified/VerifiedBadge'
 import { useAuthStore } from '../../core/auth/authStore'
 import { ChatActionsSheet } from '../../features/chat/ChatActionsSheet'
 import { useChatPrefs, isMuted } from '../../features/chat/chatPrefs'
@@ -36,6 +40,7 @@ import { contactsApi } from '../../modules/contacts'
 import { statusApi } from '../../modules/status'
 import { groupsApi } from '../../modules/groups'
 import { circlesApi } from '../../modules/circles'
+import { useCreateCircle } from '../../features/communities/CreateCircleHost'
 import { fromFeed, groupByAuthor } from '../../features/status/model'
 import { shortTime, shortDate } from '../../shared/time'
 import { r8Now as r8ChatNow } from '../../core/i18n/extra/round8chat'
@@ -51,8 +56,10 @@ import { useBizT } from '../../core/i18n/extra/business'
 import { useHome1202T, home1202Now } from '../../core/i18n/extra/home1202'
 import { isUnknownChat } from '../../features/home/unknownChats'
 import { businessApi, type BusinessEntry } from '../../modules/business'
+import { useBusinessOf } from '../../features/business/useBusiness'
+import { useGroupCircles } from '../../features/communities/groupCircles'
 import { useBusinessesOn } from '../../features/appFeatures/appFeatures'
-import { useHomeTab, fixedFilterFor, mentionBadge } from '../../features/home/homeTab'
+import { useSegmentRequest, useHomeTab, fixedFilterFor, mentionBadge } from '../../features/home/homeTab'
 import { useHome1214T } from '../../core/i18n/extra/home1214'
 import { useGamesVisible } from '../../core/prefs/appPrefs'
 import { useR8T } from '../../core/i18n/extra/round8more'
@@ -95,6 +102,8 @@ import { useSpacePrefs } from '../../features/spaces/spacePrefs'
 import { sortGroups, sortCircles } from '../../features/spaces/spaceModel'
 import { useT7 } from '../../core/i18n/extra/tester1223'
 import { errorMessage } from '../../shared/errors'
+import { latestCallsByPeer, byActivity, callPreviewOf } from '../../features/home/callActivityModel'
+import { useClearedCalls } from '../../features/chat/clearedCalls'
 
 // Secondary filters (the segmented control above handles Chats / Groups / Circle).
 type Filter = 'All' | 'Unread' | 'Favorites' | 'Unknown' | 'Mentions' | `list:${string}`
@@ -162,6 +171,8 @@ export default function ChatsScreen() {
   const conversations = useMessageStore((s) => s.conversations())
   const { byId, contacts, refetch: refetchContacts } = useContacts()
   const myId = useAuthStore((st) => st.userId)
+  const [listsMenu, setListsMenu] = useState(false)
+  const t28h = useT28()
   const h12 = useHome1202T()
   const me = useMe()
   const lang = useAppPrefs((st) => st.language)
@@ -187,10 +198,10 @@ export default function ChatsScreen() {
   // Locked chats live in their own folder (WhatsApp). With a secret code set, the folder's entry is
   // hidden and typing the code in search opens it. Leaving the app closes it again (reveal → 0).
   const r8 = useR8T()
+  const s28 = useSec1228T()
   const locked = useChatPrefs((st) => st.locked)
   const hasSecret = useR8Prefs((st) => st.hasSecret)
   const revealUntil = useLockedReveal((st) => st.until)
-  const secretEntry = useLockedReveal((st) => st.entry)
   const [showLockedWanted, setShowLocked] = useState(false)
   const showLocked = showLockedWanted && revealUntil !== 0
   async function openLockedFolder() {
@@ -198,17 +209,22 @@ export default function ChatsScreen() {
     useLockedReveal.getState().reveal(Date.now())
     setShowArchived(false); setShowLocked(true)
   }
-  function closeLockedFolder() { setShowLocked(false); useLockedReveal.getState().hide() }
+  function closeLockedFolder() { setShowLocked(false); setSecretMatch(false); useLockedReveal.getState().hide() }
+  // 29 Dec (tester row 38 + owner's 10-step mockup): the secret code typed in search shows ONE search result,
+  // "Locked chats · N chats found · Tap to unlock". Nothing appears in the chat list itself; tapping the result asks
+  // for the fingerprint / phone lock, then opens the Locked chats folder. Leaving the folder hides everything again
+  // until the code is typed again.
+  const [secretMatch, setSecretMatch] = useState(false)
   function onSearchText(v: string) {
     setQuery(v)
+    setSecretMatch(false)
     if (!hasSecret || !mightBeSecret(v)) return
-    void verifySecretCode(v).then((ok) => {
-      if (!ok) return
-      // 21 Dec (tester row 24): the code only brings back the "Locked chats" entry — nothing opens and no chat
-      // is shown until the entry is tapped and the lock (fingerprint / phone PIN) is passed.
-      useLockedReveal.getState().showEntry()
-      setQuery(''); setSearchOpen(false); setShowArchived(false)
-    })
+    void verifySecretCode(v).then((ok) => { if (ok) setSecretMatch(true) })
+  }
+  async function unlockFromSearch() {
+    if (!(await authenticateForChat(r8('r8.cl.lockedChats')))) return
+    useLockedReveal.getState().reveal(Date.now())
+    setSecretMatch(false); setQuery(''); setSearchOpen(false); setShowArchived(false); setShowLocked(true)
   }
   const par = useParT()
   const [chipFilter, setFilter] = useState<Filter>('All')
@@ -255,6 +271,7 @@ export default function ChatsScreen() {
   const myStatus = useQuery({ queryKey: ['status', 'mine'], queryFn: statusApi.mine, staleTime: 60_000 })
   const statusFeed = useQuery({ queryKey: ['status', 'feed'], queryFn: () => statusApi.feed(100), staleTime: 60_000 })
   const groups = useQuery({ queryKey: ['groups'], queryFn: async () => (await groupsApi.mine(0, 100)).items, staleTime: 60_000 })
+  const createCircle = useCreateCircle()
   const circles = useQuery({ queryKey: ['circles'], queryFn: async () => (await circlesApi.mine('ACTIVE', 0, 100)).items, staleTime: 60_000, enabled: segment === 'communities' })
   // 17 Dec (owner's Circle UI): search + filter (All / Owned by me / Joined) on the Circle list.
   // 22 Dec (owner mockup): circles archived on this phone live under ⋮ → Archived circles.
@@ -361,7 +378,11 @@ export default function ChatsScreen() {
   // never drops them from the list.
   // 21 Dec (tester row 2): a circle's own chat lives in the Circle tab only, not in Chats / Groups.
   const circleChats = useCircleChatIds()
-  const allConversations = useMemo(() => withoutCircleChats(listWithEmptyGroups(), circleChats), [conversations, groups.data, groupDir, circleChats]) // eslint-disable-line react-hooks/exhaustive-deps
+  // 29 Dec (tester row 71): a missed (or any) call moves that person's chat to the top, like a new message.
+  const callLog = useQuery({ queryKey: ['calls'], queryFn: async () => (await callsApi.history(0, 100)).items, staleTime: 30_000, retry: false })
+  const latestCalls = useMemo(() => latestCallsByPeer(callLog.data, myId), [callLog.data, myId])
+  const clearedCalls = useClearedCalls((st) => st.clearedAt)
+  const allConversations = useMemo(() => byActivity(withoutCircleChats(listWithEmptyGroups(), circleChats), latestCalls, clearedCalls), [conversations, groups.data, groupDir, circleChats, latestCalls, clearedCalls]) // eslint-disable-line react-hooks/exhaustive-deps
   // 23 Dec (phone test): the Unread chip counts only what this tab lists (Chats = people, Groups = groups).
   const chipUnread = useMemo(() => allConversations.filter((c) => showsInSegment(c.kind, segment, 'All', false) && (c.unread > 0 || markedUnread.includes(c.key)) && !isMuted(c.key) && !archived.includes(c.key)).length, [allConversations, segment, mutedUntil, markedUnread, archived]) // eslint-disable-line react-hooks/exhaustive-deps
   function listWithEmptyGroups(): Conversation[] {
@@ -433,7 +454,12 @@ export default function ChatsScreen() {
   }, [allConversations, filter, segment, query, groups.data, groupDir, byId, pinned, favorites, archived, showArchived, markedUnread, lists, locked, showLocked, mentionKeys, groupPrefs.sort])
   // 21 Dec (owner's reference): the plain Chats list in parts — Pinned, Recent Chats, Groups.
   const sectionsOn = segment === 'chats' && filter === 'All' && !query.trim() && !showArchived && !fixed
-  const listItems: SectionItem<Conversation>[] = useMemo(() => (sectionsOn ? chatSections(filtered, pinned) : filtered.map((c) => ({ kind: 'chat' as const, key: c.key, conv: c }))), [sectionsOn, filtered, pinned])
+  // 28 Dec (tester row 24 + owner's picture): the Groups tab starts with "Groups (N)".
+  const groupsHeading = segment === 'groups' && !query.trim() && !showArchived && !fixed && filtered.length > 0
+  const listItems: SectionItem<Conversation>[] = useMemo(() => (sectionsOn ? chatSections(filtered, pinned)
+    : [...(groupsHeading ? [{ kind: 'header' as const, key: 'h-groups-n', section: 'groups' as const }] : []), ...filtered.map((c) => ({ kind: 'chat' as const, key: c.key, conv: c }))]), [sectionsOn, filtered, pinned, groupsHeading])
+  // …and a group that belongs to a circle says which, above its name ("Evolve X Innovations ›").
+  const groupCircles = useGroupCircles(segment === 'groups')
   const archivedConvs = useMemo(() => allConversations.filter((c) => archived.includes(c.key) && !locked.includes(c.key) && showsInSegment(c.kind, segment, 'All', false)), [allConversations, archived, segment, locked])
   const lockedCount = useMemo(() => allConversations.filter((c) => locked.includes(c.key)).length, [allConversations, locked])
   const archivedUnread = archivedConvs.filter((c) => c.unread > 0).length
@@ -470,6 +496,20 @@ export default function ChatsScreen() {
 
   function chooseMode(m: DateMode) { rememberMode(m); setDateMode(m); setDateMenu(false) }
   function chooseSegment(s: Segment) { rememberSegment(s); setSegment(s) }
+  // 28 Dec (tester row 2): a notification opened a group → when its chat closes, Groups (or Circles) is showing.
+  // Followed by subscription (a request can arrive before this screen mounts — a cold start from the notification).
+  useEffect(() => {
+    const apply = (want: Segment | null) => {
+      if (!want) return
+      useSegmentRequest.getState().clear()
+      if (useHomeTab.getState().tab !== 'home') useHomeTab.getState().setTab('home')
+      rememberSegment(want); setSegment(want)
+    }
+    const unsub = useSegmentRequest.subscribe((st) => apply(st.want))
+    const pending = useSegmentRequest.getState().want
+    if (pending) queueMicrotask(() => apply(pending))
+    return unsub
+  }, [])
   function toggleYear(year: number) {
     setOpenYears((prev) => { const n = new Set(prev); n.has(year) ? n.delete(year) : n.add(year); return n })
   }
@@ -572,14 +612,14 @@ export default function ChatsScreen() {
         return (
           <View key={s.key} style={{ flex: 1, flexDirection: 'row', alignItems: 'center' }}>
             {i > 0 && <View style={{ width: 1, height: 16, backgroundColor: active || prevActive ? 'transparent' : t.colors.border }} />}
-            <Pressable onPress={() => chooseSegment(s.key)} style={({ pressed }) => [{ flex: 1, height: 36, borderRadius: 13, overflow: 'hidden' }, pressed && !active && { opacity: 0.7 }]}>
+            <Pressable onPress={() => chooseSegment(s.key)} style={({ pressed }) => [{ flex: 1, minHeight: 36, borderRadius: 13, overflow: 'hidden' }, pressed && !active && { opacity: 0.7 }]}>
               {active
                 ? <LinearGradient colors={t.colors.accentGradient} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><Txt size="sm" weight="800" color="#fff" numberOfLines={1}>{s.label}</Txt></LinearGradient>
                 : <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><Txt size="sm" weight="600" muted numberOfLines={1}>{s.label}</Txt></View>}
               {s.key === 'status' && unseenStatuses > 0 && !active && <View style={{ position: 'absolute', top: 6, right: 8, width: 8, height: 8, borderRadius: 4, backgroundColor: t.colors.primary }} />}
               {/* 22 Dec: groups / circles no longer show in Chats, so their tabs say when something is unread. */}
               {(s.key === 'chats' || s.key === 'groups' || s.key === 'communities') && !active && segUnread[s.key] > 0 && (
-                <View style={{ position: 'absolute', top: 3, right: 4, minWidth: 16, height: 16, borderRadius: 8, paddingHorizontal: 4, backgroundColor: t.colors.primary, alignItems: 'center', justifyContent: 'center' }}>
+                <View style={{ position: 'absolute', top: 3, right: 4, minWidth: 16, minHeight: 16, borderRadius: 8, paddingHorizontal: 4, backgroundColor: t.colors.primary, alignItems: 'center', justifyContent: 'center' }}>
                   <Txt size="xs" weight="800" color="#fff" style={{ fontSize: 9, lineHeight: 12 }}>{segUnread[s.key] > 99 ? '99+' : segUnread[s.key]}</Txt>
                 </View>
               )}
@@ -590,8 +630,21 @@ export default function ChatsScreen() {
     </View>
   )
 
+  // 24 Dec: wrappers whose children come and go stay real views (collapsable={false}) — a flattened wrapper with a
+  // child inserted later is what crashed Android's renderer ("addViewAt … already has a parent", see profile.tsx).
   const renderHeader = () => (
-    <View>
+    <View collapsable={false}>
+      {searching && secretMatch && lockedCount > 0 && (
+        <Pressable onPress={() => { void unlockFromSearch() }} accessibilityRole="button" accessibilityLabel={`${r8('r8.cl.lockedChats')}, ${(lockedCount === 1 ? s28('lk.found1') : s28('lk.foundN')).replace('{n}', String(lockedCount))}`}
+          style={({ pressed }) => [{ marginHorizontal: t.spacing.lg, marginVertical: 8, padding: 14, borderRadius: 16, borderWidth: 1, borderColor: t.colors.glassBorder, backgroundColor: t.colors.glassCard, flexDirection: 'row', alignItems: 'center', gap: 12 }, pressed && { opacity: 0.8 }]}>
+          <View style={{ width: 44, height: 44, borderRadius: 14, backgroundColor: t.colors.primary + '1F', alignItems: 'center', justifyContent: 'center' }}><Ionicons name="lock-closed" size={22} color={t.colors.primary} /></View>
+          <View style={{ flex: 1 }}>
+            <Txt weight="800">{r8('r8.cl.lockedChats')}</Txt>
+            <Txt size="xs" muted>{(lockedCount === 1 ? s28('lk.found1') : s28('lk.foundN')).replace('{n}', String(lockedCount))}</Txt>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={t.colors.textFaint} />
+        </Pressable>
+      )}
       {segment === 'chats' && <BackupNudge />}
       {segment !== 'communities' && segment !== 'status' && !searching && !showArchived && inviteCount > 0 && (
         <Pressable onPress={() => router.push('/group-invites' as never)} accessibilityRole="button" style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: t.spacing.lg, paddingVertical: 10 }, pressed && { backgroundColor: t.colors.surfaceAlt }]}>
@@ -610,11 +663,11 @@ export default function ChatsScreen() {
           <Ionicons name="lock-closed" size={18} color={t.colors.textFaint} />
         </Pressable>
       )}
-      {segment !== 'communities' && segment !== 'status' && !searching && !showLocked && !showArchived && (!hasSecret || secretEntry) && lockedCount > 0 && (
-        <Pressable onPress={() => { void openLockedFolder() }} accessibilityRole="button" accessibilityLabel={`${r8('r8.cl.lockedChats')} ${lockedCount}`} style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: t.spacing.lg, paddingVertical: 10 }, pressed && { backgroundColor: t.colors.surfaceAlt }]}>
+      {segment !== 'communities' && segment !== 'status' && !searching && !showLocked && !showArchived && !hasSecret && lockedCount > 0 && (
+        <Pressable onPress={() => { void openLockedFolder() }} accessibilityRole="button" accessibilityLabel={r8('r8.cl.lockedChats')} style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: t.spacing.lg, paddingVertical: 10 }, pressed && { backgroundColor: t.colors.surfaceAlt }]}>
           <View style={{ width: AVATAR, alignItems: 'center' }}><Ionicons name="lock-closed-outline" size={22} color={t.colors.primary} /></View>
           <Txt weight="700" style={{ flex: 1 }}>{r8('r8.cl.lockedChats')}</Txt>
-          <Txt size="xs" weight="700" color={t.colors.textFaint}>{lockedCount}</Txt>
+          {/* 29 Dec (tester row 33): no count - how many chats are locked is itself private. */}
         </Pressable>
       )}
       {segment !== 'communities' && segment !== 'status' && !searching && !showLocked && (showArchived ? (
@@ -630,7 +683,7 @@ export default function ChatsScreen() {
         <Pressable onPress={() => setShowArchived(true)} accessibilityRole="button" accessibilityLabel={`${par('par.archived')} ${archivedConvs.length}`} style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 12, marginHorizontal: t.spacing.lg, marginBottom: 6, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 18, backgroundColor: t.colors.glassCard, borderWidth: 1, borderColor: t.colors.glassBorder }, pressed && { opacity: 0.8 }]}>
           <View style={{ width: 38, height: 38, borderRadius: 12, backgroundColor: t.colors.accentSoft, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="archive" size={20} color={BRAND.purple} /></View>
           <Txt weight="700" size="lg" style={{ flex: 1 }}>{segment === 'groups' ? lk('lk.gr.archived') : par('par.archived')}</Txt>
-          <View style={{ minWidth: 28, height: 26, borderRadius: 9, paddingHorizontal: 8, backgroundColor: t.colors.surfaceAlt, alignItems: 'center', justifyContent: 'center' }}><Txt size="sm" weight="800" color={archivedUnread ? BRAND.purple : t.colors.text}>{archivedUnread || archivedConvs.length}</Txt></View>
+          <View style={{ minWidth: 28, minHeight: 26, borderRadius: 9, paddingHorizontal: 8, backgroundColor: t.colors.surfaceAlt, alignItems: 'center', justifyContent: 'center' }}><Txt size="sm" weight="800" color={archivedUnread ? BRAND.purple : t.colors.text}>{archivedUnread || archivedConvs.length}</Txt></View>
           <Ionicons name="chevron-forward" size={18} color={t.colors.textMuted} />
         </Pressable>
       ) : null)}
@@ -640,7 +693,7 @@ export default function ChatsScreen() {
   // 5 Dec (owner mockup): swiping between Chats / Status / Groups / Circles moves only the list — the brand bar,
   // the greeting / announcement, the tabs and the filter chips stay where they are.
   const fixedGreeting = (
-    <View>
+    <View collapsable={false}>
       {/* Settings → Account → "Greeting messages" toggle (7 Dec): the hello + quote strip only, not the birthday banner. */}
       {showHomeGreeting && !hiddenGreetingSlots.includes(slotOf()) && <GreetingStrip greeting={greetingLine(lang, firstName(me.data?.displayName))} emoji={greetingEmoji()} quote={quoteOfTheDay(lang)} />}
       {/* Birthdays / important dates today (row 42, 23 Nov): all day long, under the greeting. */}
@@ -648,30 +701,62 @@ export default function ChatsScreen() {
     </View>
   )
   const fixedFilters = (
-    <View>
+    <View collapsable={false}>
       {segment !== 'communities' && segment !== 'status' && !showArchived && !showLocked && (
-        <Row style={{ paddingHorizontal: t.spacing.lg, paddingBottom: t.spacing.sm, gap: t.spacing.sm }}>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: t.spacing.sm, paddingRight: 8 }} style={{ flex: 1 }}
+        <Row style={{ paddingHorizontal: t.spacing.lg, paddingBottom: t.spacing.sm, gap: 8 }}>
+          {/* 29 Dec (tester row 61): compact chips (32 high, 12 side padding, 6 apart) so Lists never slides under the filter button. */}
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, paddingRight: 4, paddingTop: 2 }} style={{ flex: 1 }}
             onTouchStart={() => { swipeRef.current.chipTouch = true }} onTouchEnd={() => { swipeRef.current.chipTouch = false }} onTouchCancel={() => { swipeRef.current.chipTouch = false }}>
-            {([...(['All', 'Unread', 'Favorites', 'Unknown'] as Filter[]).filter((f) => segment !== 'groups' || f !== 'Unknown') /* 23 Dec: "Unknown" (unsaved numbers) means nothing for groups */, ...lists.map((l) => `list:${l.id}` as Filter)]).map((f) => (
-              <Pressable key={f} onPress={() => setFilter(f)} onLongPress={f.startsWith('list:') ? () => editList(f.slice(5)) : undefined} style={{ paddingHorizontal: 14, height: 32, borderRadius: 16, backgroundColor: filter === f ? t.colors.accentSoft : 'transparent', alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 6, borderWidth: 1, borderColor: filter === f ? `rgba(${BRAND.accentRgb},0.55)` : t.colors.border }}>
-                <Txt size="xs" weight="700" color={filter === f ? t.colors.text : t.colors.textMuted}>{f.startsWith('list:') ? (lists.find((l) => `list:${l.id}` === f)?.name ?? '') : f === 'Unknown' ? h12('h12.unknown') : f === 'Mentions' ? `@ ${r5Now('r5.mentions')}` : tr(FILTER_KEY[f as 'All'])}</Txt>
-                {f === 'Unknown' && unreadUnknown > 0 && <View style={{ minWidth: 18, height: 18, borderRadius: 9, backgroundColor: BRAND.pink, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 5 }}><Txt style={{ fontSize: 10, lineHeight: 13 }} weight="800" color="#fff">{unreadUnknown}</Txt></View>}
-                {f === 'Mentions' && unreadMentions > 0 && <View style={{ minWidth: 18, height: 18, borderRadius: 9, backgroundColor: t.colors.primary, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 5 }}><Txt style={{ fontSize: 10, lineHeight: 13 }} weight="800" color="#fff">{unreadMentions}</Txt></View>}
-                {f === 'Unread' && chipUnread > 0 && <View style={{ minWidth: 18, height: 18, borderRadius: 9, backgroundColor: t.colors.primary, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 5 }}><Txt style={{ fontSize: 10, lineHeight: 13 }} weight="800" color="#fff">{chipUnread}</Txt></View>}
+            {/* 28 Dec (owner's mockup): All · Unread (count badge) · ⭐ Favorites · 📁 Lists ▾ — the lists, Unknown and
+                New list live in the Lists menu instead of a chip each. */}
+            {(['All', 'Unread', 'Favorites'] as Filter[]).map((f) => (
+              <Pressable key={f} collapsable={false} onPress={() => setFilter(f)} accessibilityRole="button" accessibilityState={{ selected: filter === f }}
+                style={{ paddingHorizontal: 12, minHeight: 32, borderRadius: 16, marginTop: 6, backgroundColor: filter === f ? t.colors.accentSoft : 'transparent', alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 4, borderWidth: 1.5, borderColor: filter === f ? `rgba(${BRAND.accentRgb},0.75)` : t.colors.border }}>
+                {f === 'Favorites' && <Ionicons name={filter === f ? 'star' : 'star-outline'} size={14} color={filter === f ? t.colors.text : t.colors.textMuted} />}
+                <Txt size="sm" weight="700" color={filter === f ? t.colors.text : t.colors.textMuted}>{tr(FILTER_KEY[f as 'All'])}</Txt>
+                {f === 'Unread' && chipUnread > 0 && (
+                  <View style={{ position: 'absolute', top: -8, right: -8, minWidth: 20, minHeight: 20, borderRadius: 10, backgroundColor: t.colors.primary, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 5 }}>
+                    <Txt style={{ fontSize: 11, lineHeight: 14 }} weight="800" color="#fff">{chipUnread > 99 ? '99+' : chipUnread}</Txt>
+                  </View>
+                )}
               </Pressable>
             ))}
-            <Pressable onPress={() => setListEditor({ id: null, name: '' })} accessibilityRole="button" accessibilityLabel={par('par.ls.new')}
-              style={{ width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: t.colors.border }}>
-              <Ionicons name="add" size={18} color={t.colors.textMuted} />
-            </Pressable>
+            {(() => {
+              const activeList = filter.startsWith('list:') ? lists.find((l) => `list:${l.id}` === filter) : undefined
+              const on = !!activeList || filter === 'Unknown'
+              const label = activeList?.name ?? (filter === 'Unknown' ? t28h('t28.chip.unknown') : t28h('t28.chip.lists'))
+              const open = () => setListsMenu(true)
+              return (
+                <Pressable collapsable={false} onPress={open} onLongPress={activeList ? () => editList(activeList.id) : undefined} accessibilityRole="button" accessibilityLabel={label}
+                  style={{ paddingHorizontal: 10, minHeight: 32, borderRadius: 16, marginTop: 6, backgroundColor: on ? t.colors.accentSoft : 'transparent', alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 4, borderWidth: 1.5, borderColor: on ? `rgba(${BRAND.accentRgb},0.75)` : t.colors.border }}>
+                  <Ionicons name="folder-outline" size={14} color={on ? t.colors.text : t.colors.textMuted} />
+                  <Txt size="sm" weight="700" color={on ? t.colors.text : t.colors.textMuted} numberOfLines={1} style={{ maxWidth: 96 }}>{label}</Txt>
+                  <Ionicons name="chevron-down" size={13} color={on ? t.colors.text : t.colors.textMuted} />
+                  {!on && unreadUnknown > 0 && <View style={{ position: 'absolute', top: -3, right: -1, width: 10, height: 10, borderRadius: 5, backgroundColor: BRAND.pink }} />}
+                </Pressable>
+              )
+            })()}
           </ScrollView>
           {/* Optional date organisation — default is All chats */}
-          <Pressable onPress={() => setDateMenu(true)} accessibilityRole="button" accessibilityLabel={tr(curMode.label)} style={{ width: 36, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: dateMode === 'all' ? t.colors.border : `rgba(${BRAND.accentRgb},0.55)`, backgroundColor: dateMode === 'all' ? 'transparent' : t.colors.accentSoft }}>
+          <Pressable onPress={() => setDateMenu(true)} accessibilityRole="button" accessibilityLabel={tr(curMode.label)} style={{ width: 32, height: 32, borderRadius: 16, marginTop: 8, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: dateMode === 'all' ? t.colors.border : `rgba(${BRAND.accentRgb},0.55)`, backgroundColor: dateMode === 'all' ? 'transparent' : t.colors.accentSoft }}>
             <Ionicons name="options-outline" size={18} color={dateMode === 'all' ? t.colors.textMuted : t.colors.primary} />
           </Pressable>
         </Row>
       )}
+      {listsMenu && (() => {
+        const activeList = filter.startsWith('list:') ? lists.find((l) => `list:${l.id}` === filter) : undefined
+        const on = !!activeList || filter === 'Unknown'
+        const pick = (fn: () => void) => () => { setListsMenu(false); fn() }
+        return (
+          <ListsMenuSheet title={t28h('t28.chip.lists')} cancel={tr('common.cancel')} onClose={() => setListsMenu(false)} rows={[
+            ...(on ? [{ icon: 'chatbubbles-outline' as const, label: t28h('t28.chip.allLists'), onPress: pick(() => setFilter('All')) }] : []),
+            ...lists.map((l) => ({ icon: 'folder-outline' as const, label: l.name, selected: `list:${l.id}` === filter, onPress: pick(() => setFilter(`list:${l.id}` as Filter)) })),
+            ...(segment !== 'groups' ? [{ icon: 'help-circle-outline' as const, label: t28h('t28.chip.unknown'), count: unreadUnknown, selected: filter === 'Unknown', onPress: pick(() => setFilter('Unknown')) }] : []),
+            { icon: 'add-circle-outline' as const, label: par('par.ls.new'), onPress: pick(() => setListEditor({ id: null, name: '' })) },
+            ...(activeList ? [{ icon: 'create-outline' as const, label: t28h('t28.chip.editList', { name: activeList.name }), onPress: pick(() => editList(activeList.id)) }] : []),
+          ]} />
+        )
+      })()}
     </View>
   )
 
@@ -795,7 +880,7 @@ export default function ChatsScreen() {
         />
       ) : segment === 'status' ? (
         /* Status tab: updates only, independent of the chat list */
-        <StatusList header={renderHeader()} onCompose={(m) => { setComposeMode(m ?? 'text'); setComposeStatus(true) }} />
+        <StatusList header={renderHeader()} menu="none" /* 28 Dec (tester row 26): no "Status" heading / ⋮ — its items are in the top ⋮ */ onCompose={(m) => { setComposeMode(m ?? 'text'); setComposeStatus(true) }} />
       ) : segment === 'communities' ? (
         /* Circle = the user's circles (same data as the Circles screen) */
         // 17 Dec (owner's Circle UI): banner, "Search circles" + a round filter button, white cards (round photo, name,
@@ -804,13 +889,13 @@ export default function ChatsScreen() {
           data={circleRows}
           keyExtractor={(c) => c.id}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={t.colors.primary} />}
-          ListHeaderComponent={showArchivedCircles ? <View>{renderHeader()}
+          ListHeaderComponent={showArchivedCircles ? <View collapsable={false}>{renderHeader()}
             <Row style={{ paddingHorizontal: 16, marginBottom: 12, gap: 8 }}>
               <Pressable onPress={() => setShowArchivedCircles(false)} accessibilityRole="button" accessibilityLabel={u22('u22.back')} hitSlop={8}><Ionicons name="arrow-back" size={22} color={t.colors.text} /></Pressable>
               <Txt size="xl" weight="800" style={{ flex: 1 }}>{u22('u22.menu.circleArchive')}</Txt>
             </Row>
             {circleRows.length === 0 && !circles.isLoading && <Txt muted style={{ textAlign: 'center', paddingHorizontal: 32, paddingTop: 24 }}>{u22('u22.ci.archivedEmpty')}</Txt>}
-          </View> : <View>{renderHeader()}<CirclesBanner />
+          </View> : <View collapsable={false}>{renderHeader()}<CirclesBanner />
             {circleRows.length > 0 && (
               <Row style={{ paddingHorizontal: 16, marginBottom: 10 }}>
                 <Txt size="lg" weight="800" style={{ flex: 1 }}>{lk('lk.ci.yoursN', { n: circleRows.length })}</Txt>
@@ -832,7 +917,7 @@ export default function ChatsScreen() {
             ? <View style={{ paddingTop: 40 }}><ActivityIndicator color={t.colors.primary} /></View>
             : circles.isError && !circles.data
               ? <View style={{ paddingTop: 36 }}><Empty icon="cloud-offline-outline" title={fx('fxh.loadFailed')} message={fx('fxh.loadFailedHint')} actionTitle={fx('fxh.retry')} onAction={() => void circles.refetch()} /></View>
-            : <CirclesEmpty onCreate={(kind) => router.push({ pathname: '/circles', params: { create: '1', ...(kind ? { kind } : {}) } } as Href)} onInvitations={() => router.push('/circles' as Href)} />}
+            : <CirclesEmpty onCreate={(kind) => createCircle.open(kind)} onInvitations={() => router.push('/circles' as Href)} />}
         />
       ) : fixed === 'Mentions' ? (
         /* 15 Dec (owner): one row per message that mentions me — who, in which chat, what they said. Tap = jump to it. */
@@ -899,10 +984,12 @@ export default function ChatsScreen() {
           renderItem={({ item: it }) => it.kind === 'header' ? (
             <Row style={{ paddingHorizontal: t.spacing.lg, paddingTop: 12, paddingBottom: 4 }} gap={8}>
               <Ionicons name={it.section === 'pinned' ? 'pin' : it.section === 'recent' ? 'time-outline' : 'people'} size={18} color={t.colors.textMuted} style={it.section === 'pinned' ? { transform: [{ rotate: '45deg' }] } : undefined} />
-              <Txt weight="600" muted size="lg">{lk(it.section === 'pinned' ? 'lk.chats.pinned' : it.section === 'recent' ? 'lk.chats.recent' : 'lk.chats.groups')}</Txt>
+              <Txt weight="600" muted size="lg">{lk(it.section === 'pinned' ? 'lk.chats.pinned' : it.section === 'recent' ? 'lk.chats.recent' : 'lk.chats.groups')}{it.key === 'h-groups-n' ? ` (${filtered.length})` : ''}</Txt>
             </Row>
           ) : (
             <ConversationRow conv={it.conv} groupName={it.conv.kind === 'group' ? groupName(it.conv.peerId) : undefined} memberCount={it.conv.kind === 'group' && groupPrefs.showMembers ? groupMembers(it.conv.peerId) : undefined}
+              circle={segment === 'groups' && it.conv.kind === 'group' ? groupCircles.get(it.conv.peerId.toLowerCase()) : undefined}
+              onCircle={(c) => router.push({ pathname: '/circle/[id]', params: { id: c.id } })}
               pinnedLabel={segment === 'groups' && pinned.includes(it.conv.key)}
               createdAt={it.conv.kind === 'group' && !it.conv.lastMessage ? groupCreatedAt(it.conv.peerId) : undefined} onPress={pressRow(it.conv, () => openConv(it.conv))} onLongPress={longPressRow(it.conv)} selected={selectedChats.includes(it.conv.key)} />
           )}
@@ -934,7 +1021,7 @@ export default function ChatsScreen() {
           hides itself in Professional mode / with Games turned off (Settings → General). */}
       {/* 23 Dec (owner's mockup): "+ people" floating button on the Circles tab once there are circles. */}
       {!fixed && !searching && segment === 'communities' && !showArchivedCircles && circleRows.length > 0 && (
-        <AddCircleFab bottom={t.spacing.lg} onPress={() => router.push({ pathname: '/circles', params: { create: '1' } } as Href)} />
+        <AddCircleFab bottom={t.spacing.lg} onPress={() => createCircle.open()} />
       )}
       {!fixed && !searching && !selecting && (segment === 'chats' || segment === 'groups') && (
         <View pointerEvents="box-none" style={{ position: 'absolute', right: t.spacing.lg, bottom: t.spacing.lg, gap: 12, alignItems: 'center' }}>
@@ -953,6 +1040,7 @@ export default function ChatsScreen() {
         </View>
       )}
       {/* 21 Dec (owner's reference): circles are created from the "Create circle" button under the list. */}
+      {createCircle.form}
       <ComposeStatus visible={composeStatus} initialMode={composeMode} onClose={() => setComposeStatus(false)} onPosted={() => { setComposeStatus(false); void qc.invalidateQueries({ queryKey: ['status'] }) }} />
     </Screen>
   )
@@ -1039,7 +1127,7 @@ function HomeMenu({ visible, segment, onClose, go, onTabItem }: { visible: boole
     // 23 Dec (tester row 9): New group left this menu — groups are made from the Groups tab (⋮ → Create Group).
     // 21 Dec (tester row 4): New Circle and Channels left this menu — they have their own Circle tab and Channels tab.
     { icon: 'megaphone-outline', label: par('par.bc.title'), onPress: () => go('/broadcasts' as Href) },
-    { icon: 'videocam-outline', label: par('par.cl.create'), onPress: () => go('/call-links' as Href) },
+    // 24 Dec (owner): "Create call link" is removed from the app.
     // Contacts moved here from the Settings tab (row 118, 23 Nov).
     { icon: 'person-outline', label: tr('more.contacts'), onPress: () => go('/contacts') },
     { icon: 'phone-portrait-outline', label: tr('menu.linkedDevices'), onPress: () => go('/settings/linked-devices') },
@@ -1078,7 +1166,8 @@ function ListTicks({ state }: { state: ListTick }) {
   return <Ionicons name={name} size={state === 'sending' || state === 'failed' ? 14 : 17} color={color} style={{ marginRight: 3 }} accessibilityLabel={rl(`rlist.tick.${state}`)} />
 }
 
-function ConversationRow({ conv, groupName, createdAt, onPress, onLongPress, indent, selected, memberCount, pinnedLabel }: { conv: Conversation; groupName?: string; createdAt?: string; onPress: () => void; onLongPress?: (title: string) => void; indent?: boolean; selected?: boolean; memberCount?: number; pinnedLabel?: boolean }) {
+function ConversationRow({ conv, groupName, createdAt, onPress, onLongPress, indent, selected, memberCount, pinnedLabel, circle, onCircle }: { conv: Conversation; groupName?: string; createdAt?: string; onPress: () => void; onLongPress?: (title: string) => void; indent?: boolean; selected?: boolean; memberCount?: number; pinnedLabel?: boolean
+  circle?: { id: string; name: string }; onCircle?: (c: { id: string; name: string }) => void }) {
   // Status rings: the feed is already loaded for the Status tab (same cached query).
   const ringFeed = useQuery({ queryKey: ['status', 'feed'], queryFn: () => statusApi.feed(100), staleTime: 60_000 })
   const ringMap = useMemo(() => ringsByAuthor(groupByAuthor(fromFeed(ringFeed.data ?? []))), [ringFeed.data])
@@ -1092,13 +1181,33 @@ function ConversationRow({ conv, groupName, createdAt, onPress, onLongPress, ind
   const isMutedNow = useChatPrefs((st) => { const u = st.mutedUntil[conv.key]; return u !== undefined && (u === -1 || u > Date.now()) })
   const mention = mentionBadge(useHomeTab((st) => st.mentionsByKey[conv.key]))
   const last = conv.lastMessage
+  // 29 Dec (tester row 71 + owner's picture): a call newer than the last message is the preview —
+  // "Missed video call · 3:40 pm" in red for a missed one, "Voice call" otherwise.
+  const rowCalls = useQuery({ queryKey: ['calls'], queryFn: async () => (await callsApi.history(0, 100)).items, staleTime: 30_000, retry: false, enabled: conv.kind === 'direct' })
+  const rowCleared = useClearedCalls((st) => st.clearedAt[conv.key.toLowerCase()])
+  const myIdRow = useAuthStore((st) => st.userId)
+  const callNow = useMemo(() => (conv.kind === 'direct' ? callPreviewOf(latestCallsByPeer(rowCalls.data, myIdRow).get(conv.peerId), last?.sentAt, rowCleared) : null), [rowCalls.data, myIdRow, conv.kind, conv.peerId, last?.sentAt, rowCleared])
+  const rc16 = useRChatT()
   const rl = useRListT()
   const r5 = useR5T()
   const myId = useAuthStore((st) => st.userId)
   // A group with no messages yet shows who is in it ("Ravi, Neetha, +91 98…, You") instead of a count.
   const memberLine = useGroupMemberLine(conv.kind === 'group' && !last ? conv.peerId : null)
-  const preview = last ? describeMessage(last, { deleted: tr('chat.msgDeleted'), undecryptable: tr('chat.undecryptablePreview'), attachment: tr('chat.attachment') }) : conv.kind === 'group' ? (memberLine || tr('chat.sayHello')) : ''
+  const t28 = useT28()
+  const rawPreview = last ? describeMessage(last, { deleted: tr('chat.msgDeleted'), undecryptable: tr('chat.undecryptablePreview'), attachment: tr('chat.attachment'),
+    sticker: t28('t28.preview.sticker'), gif: t28('t28.preview.gif'), photo: t28('t28.preview.photo'), video: t28('t28.preview.video'), voice: t28('t28.preview.voice'), document: t28('t28.preview.document') }) : conv.kind === 'group' ? (memberLine || tr('chat.sayHello')) : ''
+  // 28 Dec (owner's mockup): an outline icon in front of the preview — Sticker, GIF, Photo, Video, Voice message,
+  // Document; a business menu / catalogue gets a document / bag icon instead of the 📋 / 🛍️ emoji.
+  const kindOf = last && !last.deleted && !last.undecryptable ? previewKindOf(last.body) : null
+  const bizEmoji = !kindOf && /^(📋|🛍️) /u.test(rawPreview) ? (rawPreview.startsWith('📋') ? 'menu' : 'shop') : null
+  const preview = bizEmoji ? rawPreview.replace(/^(📋|🛍️) /u, '') : rawPreview
+  const previewIcon: keyof typeof Ionicons.glyphMap | null = kindOf === 'sticker' ? 'happy-outline' : kindOf === 'photo' ? 'image-outline' : kindOf === 'video' ? 'videocam-outline'
+    : kindOf === 'voice' ? 'mic-outline' : kindOf === 'document' || bizEmoji === 'menu' ? 'document-text-outline' : bizEmoji === 'shop' ? 'bag-handle-outline' : null
   const peerName = useDisplayName(conv.kind === 'group' ? null : conv.peerId)
+  // 28 Dec (tester row 1 + owner's mockup): a company account gets a small building badge on its photo (a group gets
+  // a people badge), so it never looks like a personal chat. The blue verified tick stays beside the name. (Cached 30 min.)
+  const bizOf = useBusinessOf(conv.kind === 'direct' ? conv.peerId : null)
+  const biz0 = useBizT()
   // Latest reaction ("You reacted 👍 to “hello”"), shown until a newer message arrives (WhatsApp).
   const activity = useReactionActivity((st) => st.byKey[conv.key])
   const reacted = reactionShown(activity, last?.sentAt) ? activity : undefined
@@ -1128,35 +1237,66 @@ function ConversationRow({ conv, groupName, createdAt, onPress, onLongPress, ind
   return (
     <Pressable onPress={onPress} onLongPress={onLongPress ? () => onLongPress(name) : undefined} delayLongPress={350} accessibilityState={selected !== undefined ? { selected } : undefined}
       style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: indent ? t.spacing.lg + 20 : t.spacing.lg, paddingRight: t.spacing.lg, paddingVertical: 11 }, selected && { backgroundColor: t.dark ? 'rgba(124,92,255,0.28)' : 'rgba(124,92,255,0.16)' }, pressed && { backgroundColor: t.colors.surfaceAlt }]}>
+      {/* 28 Dec (owner's mockup): a thin line under each chat, from the name column to the edge. */}
+      <View pointerEvents="none" style={{ position: 'absolute', bottom: 0, left: (indent ? t.spacing.lg + 20 : t.spacing.lg) + (indent ? 46 : AVATAR) + 12, right: t.spacing.lg, height: 1, backgroundColor: t.dark ? 'rgba(139,92,246,0.22)' : t.colors.border }} />
       {selected && <View pointerEvents="none" style={{ position: 'absolute', left: (indent ? t.spacing.lg + 20 : t.spacing.lg) + 30, top: 40, width: 22, height: 22, borderRadius: 11, backgroundColor: '#22C55E', borderWidth: 2, borderColor: t.colors.bg, alignItems: 'center', justifyContent: 'center', zIndex: 2 }}><Ionicons name="checkmark" size={13} color="#fff" /></View>}
       {/* 5 Dec (owner): tapping the photo opens it with Message / Audio / Video / Info (WhatsApp). */}
       {/* 6 Dec: a ring when they have a live status (coloured = not seen yet); tapping the photo then opens it. */}
       <Pressable onPress={() => (ring && !isLocked ? routerRing.push({ pathname: '/status/view', params: { author: conv.peerId } }) : usePhotoUi.getState().openQuick({ kind: conv.kind === 'group' ? 'group' : 'direct', id: conv.peerId, name }))} hitSlop={4}
         accessibilityRole="imagebutton" accessibilityLabel={ring ? r5('r5.ring.view', { name }) : r5('r5.pp.view', { name })} disabled={isLocked}
         style={ring ? { padding: 2, borderRadius: 999, borderWidth: 2.5, borderColor: ring === 'unseen' ? '#22C55E' : t.colors.textFaint } : undefined}>
+      <View collapsable={false} style={{ position: 'relative' }}>
       <WithDisappearingBadge chatKey={conv.key} size={(indent ? 46 : AVATAR) - (ring ? 9 : 0)}>{conv.kind === 'group'
         ? <GroupAvatar groupId={conv.peerId} size={indent ? 46 : AVATAR} />
         : <PeerAvatar name={name} id={conv.peerId} size={(indent ? 46 : AVATAR) - (ring ? 9 : 0)} />}</WithDisappearingBadge>
+      {/* Always mounted (opacity) — inserting it later is the Fabric "child already has a parent" crash. */}
+      <View pointerEvents="none" accessible={!!bizOf} accessibilityLabel={bizOf ? biz0('biz.account') : undefined}
+        style={{ position: 'absolute', right: -3, bottom: -3, width: 24, height: 24, borderRadius: 12, backgroundColor: '#DDD6FE', borderWidth: 2.5, borderColor: t.colors.bg, alignItems: 'center', justifyContent: 'center', opacity: bizOf || conv.kind === 'group' ? 1 : 0 }}>
+        <Ionicons name={conv.kind === 'group' ? 'people' : 'business'} size={12} color="#5B21B6" />
+      </View>
+      </View>
       </Pressable>
-      <View style={{ flex: 1 }}>
+      <View collapsable={false} style={{ flex: 1 }}>
+        {circle && (
+          <Pressable onPress={() => onCircle?.(circle)} hitSlop={4} accessibilityRole="link" accessibilityLabel={circle.name} style={{ flexDirection: 'row', alignItems: 'center', gap: 2, alignSelf: 'flex-start' }}>
+            <Txt size="sm" muted numberOfLines={1} style={{ maxWidth: 220 }}>{circle.name}</Txt>
+            <Ionicons name="chevron-forward" size={13} color={t.colors.textMuted} />
+          </Pressable>
+        )}
         {pinnedLabel && <Row gap={4}><Ionicons name="pin" size={12} color={BRAND.purple} style={{ transform: [{ rotate: '45deg' }] }} /><Txt size="xs" weight="800" color={BRAND.purple}>{lkRow('lk.gr.pinned')}</Txt></Row>}
         <Row gap={6}>
           {isPinned && !pinnedLabel && <Ionicons name="pin" size={13} color={t.colors.primary} style={{ transform: [{ rotate: '45deg' }] }} />}
           {/* 11 Dec (owner: "tick was far away from the text"): name + tick share the flexible space, so the tick
               sits right after the name and a long name still truncates before it. */}
-          <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 0 }}>
+          <View collapsable={false} style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 0 }}>
             <Txt weight={hasUnread ? '800' : '700'} size="lg" style={{ flexShrink: 1, fontSize: 18 }} numberOfLines={1}>{name}</Txt>
-            {conv.kind === 'direct' && <VerifiedMark userId={conv.peerId} size={BADGE_SIZE.list} />}
+            {/* 29 Dec (owner): a verified business gets the blue tick here too. */}
+            {conv.kind === 'direct' && (bizOf?.verified ? <VerifiedBadge size={BADGE_SIZE.list} /> : <VerifiedMark userId={conv.peerId} size={BADGE_SIZE.list} />)}
           </View>
-          <Txt size="xs" weight={hasUnread ? '700' : '500'} color={hasUnread ? t.colors.primary : t.colors.textFaint} numberOfLines={1} style={{ flexShrink: 0 }}>{shortTime(reacted?.at ?? last?.sentAt ?? createdAt)}</Txt>
+          <Txt size="xs" weight={hasUnread ? '700' : '500'} color={hasUnread ? t.colors.primary : t.colors.textFaint} numberOfLines={1} style={{ flexShrink: 0 }}>{shortTime(callNow?.at ?? reacted?.at ?? last?.sentAt ?? createdAt)}</Txt>
         </Row>
         <Row style={{ marginTop: 1 }} gap={8}>
           {typingNow
             ? <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center' }} accessibilityLiveRegion="polite"><Txt size="sm" weight="600" color={t.colors.primary} numberOfLines={1} style={{ flexShrink: 1 }}>{typingNow.text}</Txt><TypingDots color={t.colors.primary} /></View>
             : draft && !isLocked
             ? <Txt size="sm" style={{ flex: 1 }} numberOfLines={1}><Txt size="sm" weight="700" color={t.colors.success ?? '#22C55E'}>{par('par.draft')} </Txt><Txt size="sm" color={t.colors.textMuted}>{draft.replace(/\s+/g, ' ')}</Txt></Txt>
-            : <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center' }}>
+            : callNow && !isLocked
+            ? <View collapsable={false} style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                <Ionicons name={callNow.media === 'VIDEO' ? 'videocam' : 'call'} size={16} color={callNow.direction === 'missed' ? '#EF4444' : t.colors.textMuted} />
+                <Txt size="sm" weight={callNow.direction === 'missed' ? '700' : '400'} color={callNow.direction === 'missed' ? '#EF4444' : t.colors.textMuted} numberOfLines={1} style={{ flexShrink: 1 }}>
+                  {callNow.direction === 'missed'
+                    ? `${rc16(callNow.media === 'VIDEO' ? 'rchat.call.missedVideo' : 'rchat.call.missedVoice')} · ${shortTime(callNow.at)}`
+                    : `${rc16(callNow.media === 'VIDEO' ? 'rchat.call.video' : 'rchat.call.voice')} · ${rc16(callNow.direction === 'incoming' ? 'rchat.call.incoming' : callNow.direction === 'noAnswer' ? 'rchat.call.noAnswer' : 'rchat.call.outgoing')}`}
+                </Txt>
+              </View>
+            : <View collapsable={false} style={{ flex: 1, flexDirection: 'row', alignItems: 'center' }}>
                 {tick && !isLocked && <ListTicks state={tick} />}
+                {!isLocked && !reactionLine && kindOf === 'gif' && (
+                  <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ borderWidth: 1.5, borderColor: t.colors.textMuted, borderRadius: 4, paddingHorizontal: 3, height: 16, justifyContent: 'center', marginRight: 6 }}>
+                    <Txt style={{ fontSize: 9, lineHeight: 11 }} weight="900" color={t.colors.textMuted}>GIF</Txt>
+                  </View>
+                )}
+                {!isLocked && !reactionLine && previewIcon && <Ionicons name={previewIcon} size={17} color={t.colors.textMuted} style={{ marginRight: 5 }} accessibilityElementsHidden importantForAccessibility="no" />}
                 <Txt size="sm" weight={hasUnread ? '600' : '400'} color={last?.deleted && !reacted ? t.colors.textFaint : hasUnread ? t.colors.text : t.colors.textMuted} style={{ flexShrink: 1 }} numberOfLines={1}>{isLocked ? '🔒 Locked chat' : reactionLine ?? `${prefix}${plainText(preview)}`}</Txt>
               </View>}
           {isMutedNow && <Ionicons name="volume-mute-outline" size={15} color={t.colors.textFaint} />}
@@ -1170,7 +1310,7 @@ function ConversationRow({ conv, groupName, createdAt, onPress, onLongPress, ind
           {marked && conv.unread === 0
             ? <View style={{ width: 14, height: 14, borderRadius: 7, backgroundColor: t.colors.primary }} accessibilityLabel={tr('home.filter.unread')} />
             : hasUnread && !isMutedNow
-            ? <LinearGradient colors={t.colors.accentGradient} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ minWidth: 22, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6 }}><Txt style={{ fontSize: 11, lineHeight: 14 }} weight="800" color="#fff">{conv.unread > 99 ? '99+' : conv.unread}</Txt></LinearGradient>
+            ? <LinearGradient colors={t.colors.accentGradient} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ minWidth: 22, minHeight: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6 }}><Txt style={{ fontSize: 11, lineHeight: 14 }} weight="800" color="#fff">{conv.unread > 99 ? '99+' : conv.unread}</Txt></LinearGradient>
             : <Badge count={conv.unread} color={t.colors.textFaint} />}
         </Row>
         {memberCount !== undefined && memberCount > 0 && (
@@ -1243,7 +1383,7 @@ function SearchResults({ messages, chats, people, resolving, phoneBookDenied, gr
               <View style={{ flex: 1 }}>
                 <Row gap={6}>
                   <Txt weight="700" numberOfLines={1}>{b.displayName}</Txt>
-                  {b.verified && <Ionicons name="checkmark-circle" size={16} color={t.colors.success} accessibilityLabel={biz('biz.verified')} />}
+                  {b.verified && <VerifiedBadge size={16} />}
                 </Row>
                 <Txt size="sm" muted numberOfLines={1}>@{b.handle}{b.categoryLabel ? ` · ${b.categoryLabel}` : ''}</Txt>
               </View>
@@ -1281,9 +1421,9 @@ function GroupCard({ conv, name, members, onPress, onLongPress }: { conv: Conver
   return (
     <Pressable onPress={onPress} onLongPress={onLongPress} accessibilityRole="button" accessibilityLabel={conv.unread > 0 ? `${name}, ${conv.unread}` : name}
       style={({ pressed }) => [{ flex: 1, alignItems: 'center', gap: 6, paddingVertical: 14, paddingHorizontal: 10, borderRadius: 16, borderWidth: 1, borderColor: t.colors.glassBorder, backgroundColor: t.colors.glassCard }, pressed && { opacity: 0.75 }]}>
-      <View>
+      <View collapsable={false}>
         <GroupAvatar groupId={conv.peerId} size={58} />
-        {conv.unread > 0 && <View style={{ position: 'absolute', top: -4, right: -6, minWidth: 22, height: 22, borderRadius: 11, paddingHorizontal: 5, backgroundColor: t.colors.primary, alignItems: 'center', justifyContent: 'center' }}><Txt size="xs" weight="800" color="#fff">{conv.unread > 99 ? '99+' : conv.unread}</Txt></View>}
+        {conv.unread > 0 && <View style={{ position: 'absolute', top: -4, right: -6, minWidth: 22, minHeight: 22, borderRadius: 11, paddingHorizontal: 5, backgroundColor: t.colors.primary, alignItems: 'center', justifyContent: 'center' }}><Txt size="xs" weight="800" color="#fff">{conv.unread > 99 ? '99+' : conv.unread}</Txt></View>}
       </View>
       <Txt weight="800" numberOfLines={1} style={{ maxWidth: '100%' }}>{name}</Txt>
       {members !== undefined && members > 0 && <Txt size="xs" muted>{members === 1 ? sp('sp.gr.member1') : sp('sp.gr.membersN', { n: members })}</Txt>}
@@ -1292,6 +1432,35 @@ function GroupCard({ conv, name, members, onPress, onLongPress }: { conv: Conver
 }
 
 /** 23 Dec (tester row 3): the circle ⋮ popup — a bottom sheet on its own card, with the screen behind dimmed. */
+/** 28 Dec (owner's mockup): the Lists ▾ chip's menu — my lists, Unknown, New list — in the app's own sheet. */
+function ListsMenuSheet({ title, cancel, rows, onClose }: { title: string; cancel: string; onClose: () => void
+  rows: { icon: keyof typeof Ionicons.glyphMap; label: string; selected?: boolean; count?: number; onPress: () => void }[] }) {
+  const t = useTheme()
+  return (
+    <Modal visible transparent animationType="fade" onRequestClose={onClose} statusBarTranslucent>
+      <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel={cancel} style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.72)', justifyContent: 'flex-end' }}>
+        <Pressable onPress={() => {}} style={{ margin: 12, marginBottom: 24, borderRadius: 22, backgroundColor: (t.dark ? '#1C1238' : t.colors.surface), borderWidth: 1, borderColor: '#7C3AED', padding: 8, elevation: 16 }}>
+          <View style={{ alignSelf: 'center', width: 40, height: 4, borderRadius: 2, backgroundColor: t.dark ? '#5B4C85' : t.colors.border, marginTop: 4, marginBottom: 10 }} />
+          <Txt weight="800" size="lg" style={{ paddingHorizontal: 12, paddingBottom: 8 }}>{title}</Txt>
+          {rows.map((r) => (
+            <Pressable key={r.label} onPress={r.onPress} accessibilityRole="button" accessibilityState={r.selected !== undefined ? { selected: r.selected } : undefined}
+              style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 12, paddingVertical: 14, borderRadius: 14 }, (pressed || r.selected) && { backgroundColor: (t.dark ? '#2A1C52' : t.colors.surfaceAlt) }]}>
+              <Ionicons name={r.icon} size={22} color="#C4B5FD" />
+              <Txt weight="700" style={{ flex: 1 }} numberOfLines={1}>{r.label}</Txt>
+              {!!r.count && r.count > 0 && <View style={{ minWidth: 20, minHeight: 20, borderRadius: 10, backgroundColor: BRAND.pink, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 5 }}><Txt style={{ fontSize: 11, lineHeight: 14 }} weight="800" color="#fff">{r.count}</Txt></View>}
+              {r.selected && <Ionicons name="checkmark" size={20} color={t.colors.primary} />}
+            </Pressable>
+          ))}
+          <Pressable onPress={onClose} accessibilityRole="button"
+            style={({ pressed }) => [{ marginTop: 6, minHeight: 48, borderRadius: 24, backgroundColor: (t.dark ? '#2A1C52' : t.colors.surfaceAlt), alignItems: 'center', justifyContent: 'center' }, pressed && { opacity: 0.8 }]}>
+            <Txt weight="800">{cancel}</Txt>
+          </Pressable>
+        </Pressable>
+      </Pressable>
+    </Modal>
+  )
+}
+
 export function CircleSheet({ circle, archived, onClose, onOpen, onArchive, onLeave }: { circle: CircleView | null; archived: boolean; onClose: () => void
   onOpen: (c: CircleView) => void; onArchive: (c: CircleView) => void; onLeave: (c: CircleView) => void }) {
   const t = useTheme()
@@ -1323,7 +1492,7 @@ export function CircleSheet({ circle, archived, onClose, onOpen, onArchive, onLe
             </Pressable>
           ))}
           <Pressable onPress={onClose} accessibilityRole="button"
-            style={({ pressed }) => [{ marginTop: 6, height: 48, borderRadius: 24, backgroundColor: (t.dark ? '#2A1C52' : t.colors.surfaceAlt), alignItems: 'center', justifyContent: 'center' }, pressed && { opacity: 0.8 }]}>
+            style={({ pressed }) => [{ marginTop: 6, minHeight: 48, borderRadius: 24, backgroundColor: (t.dark ? '#2A1C52' : t.colors.surfaceAlt), alignItems: 'center', justifyContent: 'center' }, pressed && { opacity: 0.8 }]}>
             <Txt weight="800">{t7('t7.sheet.cancel')}</Txt>
           </Pressable>
         </Pressable>

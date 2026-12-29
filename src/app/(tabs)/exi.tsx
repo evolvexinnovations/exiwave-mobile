@@ -38,6 +38,7 @@ import { ListenSession, type ListenAction } from '../../features/exi/listenSessi
 import { syncLocalAlarm } from '../../features/exi/alarms'
 import { useCapabilities, type CapId } from '../../features/exi/capabilities'
 import { SetupSheet } from '../../features/exi/SetupPanel'
+import { useExiUsage, useRefreshExiAllowance } from '../../features/exi/useExiAllowance'
 import { ResultExtras, PrimaryBtn } from '../../features/exi/ActionCards'
 import { hasNewImage } from '../../features/exi/exiImageModel'
 import { keepExiImage } from '../../features/exi/exiImageFile'
@@ -174,6 +175,8 @@ export default function ExiScreen() {
 
   // ---- asking ---------------------------------------------------------------------------------
   const reqSeq = useRef(0)
+  const exiUsage = useExiUsage()
+  const refreshAllowance = useRefreshExiAllowance()
   const lastUserText = useRef('')
   function withTimeout<T>(p: Promise<T>): Promise<T> {
     return new Promise((resolve, reject) => {
@@ -290,6 +293,7 @@ export default function ExiScreen() {
       let chats: string | undefined
       try { chats = buildChatSnapshot(query, nameResolver) } catch { chats = undefined }
       const r = await withTimeout(assistantApi.ask(query, opts?.req?.timezone || TZ, opts?.req?.language || language, history, chats, image ? { base64: image.base64, mime: image.mime } : undefined, exchangeId))
+      refreshAllowance() // 28 Dec: "8/20 today" follows every answer (and the daily-limit answer)
       if (seq !== reqSeq.current) return // cancelled by the user
       await afterResult(r, voice)
     } catch (e) {
@@ -654,6 +658,7 @@ export default function ExiScreen() {
     <Screen glow edges={['top', 'bottom']} style={{ backgroundColor: EXI.bgTop }}>
       <LinearGradient pointerEvents="none" colors={[EXI.bgTop, EXI.bgMid, EXI.bgBottom]} locations={[0, 0.45, 1]} style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 }} />
       <ExiTopBar state={headerState[phase]} stateLabel={x(stateKey[phase])}
+        usage={exiUsage.label ? { label: exiUsage.label, reached: exiUsage.usage.kind === 'reached' } : null}
         onBack={() => { useHomeTab.getState().setTab('home'); router.navigate('/' as never) }}
         selection={selected ? { label: s12('x12.selected'), onClear: () => setSelectedKey(null) } : null}
         menu={{
@@ -714,7 +719,7 @@ export default function ExiScreen() {
           </View>
         </View>
 
-        <View>
+        <View collapsable={false}>
           {ideasOpen && turns.length > 0 && <View style={{ paddingHorizontal: 12, paddingBottom: 4 }}><PromptIdeas ideas={ideas} /></View>}
           {!!pendingImage && (
             <Row style={{ paddingHorizontal: 14, paddingBottom: 4, gap: 8 }}>

@@ -74,7 +74,7 @@ export function lineFactor(): number {
 export function Card({ children, style, onPress }: { children: React.ReactNode; style?: StyleProp<ViewStyle>; onPress?: () => void }) {
   const t = useTheme()
   const content = (
-    <View style={[{ backgroundColor: t.colors.glassCard, borderRadius: t.radius.lg, padding: t.spacing.lg, borderWidth: 1, borderColor: t.colors.glassBorder }, style]}>
+    <View collapsable={false} style={[{ backgroundColor: t.colors.glassCard, borderRadius: t.radius.lg, padding: t.spacing.lg, borderWidth: 1, borderColor: t.colors.glassBorder }, style]}>
       {children}
     </View>
   )
@@ -88,8 +88,11 @@ export function Button({ title, onPress, variant = 'primary', loading, disabled,
   const base: ViewStyle = { height: 50, borderRadius: t.radius.md, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8, paddingHorizontal: t.spacing.lg, opacity: isDisabled ? 0.55 : 1 }
   const label = (c: string) => (
     <>
-      {icon && !loading && <Ionicons name={icon} size={18} color={c} />}
-      {loading ? <ActivityIndicator color={c} /> : <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75} style={{ color: c, fontWeight: '700', fontSize: t.font.md, lineHeight: Math.round(t.font.md * lineFactor()), flexShrink: 1 }}>{title}</Text>}
+      {/* 29 Dec: the same views are always there - loading only shows the spinner (no views added or swapped, which is
+          what the new renderer crashed on when Save was tapped). */}
+      {icon && <Ionicons name={icon} size={18} color={c} />}
+      <ActivityIndicator color={c} animating={!!loading} hidesWhenStopped style={loading ? undefined : { width: 0, marginRight: -8 }} />
+      <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75} style={{ color: c, fontWeight: '700', fontSize: t.font.md, lineHeight: Math.round(t.font.md * lineFactor()), flexShrink: 1 }}>{title}</Text>
     </>
   )
   // 21 Dec (owner's reference screens): main actions are a glowing violet → purple pill ("Create Group", "Add status").
@@ -121,7 +124,7 @@ export function Field(props: TextInputProps & { label?: string; trailing?: React
   return (
     <View style={{ gap: 6 }}>
       {label && <Txt size="sm" muted weight="600">{label}</Txt>}
-      <View>
+      <View collapsable={false}>
         <TextInput
           placeholderTextColor={t.colors.textFaint}
           style={[{ backgroundColor: t.colors.surface, borderRadius: t.radius.lg, borderWidth: 1, borderColor: t.colors.glassBorder, color: t.colors.text, paddingHorizontal: t.spacing.lg, height: 50, fontSize: Math.round(t.font.md * fieldScale) }, !!trailing && { paddingRight: 44 }, style as any]}
@@ -139,7 +142,7 @@ export function Avatar({ name, id, size = 48, uri, online }: { name: string | nu
   const t = useTheme()
   const bg = avatarColor(id)
   return (
-    <View>
+    <View collapsable={false}>
       <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: bg, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
         {uri
           ? <Image source={{ uri }} style={{ width: size, height: size }} resizeMode="cover" />
@@ -166,14 +169,19 @@ export function Chip({ label, active, onPress, color }: { label: string; active?
   const t = useTheme()
   const c = color ?? t.colors.primary
   return (
-    <Pressable onPress={onPress} style={{ paddingHorizontal: 14, height: 34, borderRadius: t.radius.pill, backgroundColor: active ? c : t.colors.surface, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: active ? c : t.colors.border }}>
+    <Pressable onPress={onPress} style={{ paddingHorizontal: 14, minHeight: 34, borderRadius: t.radius.pill, backgroundColor: active ? c : t.colors.surface, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: active ? c : t.colors.border }}>
       <Text style={{ color: active ? '#fff' : t.colors.textMuted, fontWeight: '600', fontSize: t.font.sm }}>{label}</Text>
     </Pressable>
   )
 }
 
 export function Row({ children, style, onPress, gap = 12 }: { children: React.ReactNode; style?: StyleProp<ViewStyle>; onPress?: () => void; gap?: number }) {
-  const content = <View style={[{ flexDirection: 'row', alignItems: 'center', gap }, style]}>{children}</View>
+  // 29 Dec (crash reports 1.1.26, Quiet hours & DND in Chats and Groups: "addViewAt: failed to insert view … at index 1 …
+  // The specified child already has a parent"). A plain row has nothing the new renderer must keep, so it was flattened
+  // away and its children hung straight off the card; a row added or removed next to it (the exceptions list, a value
+  // appearing) then made the renderer move those children into a re-created row - the move this RN version crashes on.
+  // Rows and cards are always real views now (collapsable={false}): nothing is ever moved between parents.
+  const content = <View collapsable={false} style={[{ flexDirection: 'row', alignItems: 'center', gap }, style]}>{children}</View>
   return onPress ? <Pressable onPress={onPress} style={({ pressed }) => pressed && { opacity: 0.6 }}>{content}</Pressable> : content
 }
 
@@ -271,3 +279,19 @@ export function Loader() {
 }
 
 export { ScrollView, View, Text, Pressable, Ionicons, LinearGradient }
+
+/**
+ * 29 Dec (tester rows 34-35: "all settings icons should use the same purple colour theme", light and dark): the icon
+ * tile used on every Settings / Privacy screen - a soft tint of the theme's purple with the icon in that purple.
+ */
+export function SettingTile({ icon, size = 38, iconSize = 19 }: { icon: keyof typeof Ionicons.glyphMap; size?: number; iconSize?: number }) {
+  const t = useTheme()
+  // Outline icons (the reference design), where Ionicons has one.
+  const outline = (icon.endsWith('-outline') ? icon : `${icon}-outline`) as keyof typeof Ionicons.glyphMap
+  const name = outline in Ionicons.glyphMap ? outline : icon
+  return (
+    <View style={{ width: size, height: size, borderRadius: Math.round(size * 0.3), backgroundColor: t.colors.primary + '1F', alignItems: 'center', justifyContent: 'center' }}>
+      <Ionicons name={name} size={iconSize} color={t.colors.primary} />
+    </View>
+  )
+}

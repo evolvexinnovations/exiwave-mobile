@@ -80,10 +80,13 @@ object AppVisibility : android.app.Application.ActivityLifecycleCallbacks {
 
     fun setCallOverLock(on: Boolean) {
         callOverLock = on
+        try { System.setProperty("exiwave.callOverLock", on.toString()) } catch (_: Throwable) {}
         top?.get()?.let { a -> a.runOnUiThread { applyLock(a, on) } }
     }
 
     private fun applyLock(a: android.app.Activity, on: Boolean) {
+        // 29 Dec: tell exi-wake a call owns the lock-screen flags, so it doesn't clear them on every foreground (flicker).
+        try { System.setProperty("exiwave.callOverLock", on.toString()) } catch (_: Throwable) {}
         try {
             if (android.os.Build.VERSION.SDK_INT >= 27) { a.setShowWhenLocked(on); a.setTurnScreenOn(on) }
             else {

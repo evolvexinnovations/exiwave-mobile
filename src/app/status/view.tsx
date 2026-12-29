@@ -381,7 +381,7 @@ export default function StatusViewer() {
             </View>
           ))}
         </View>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 10, opacity: held ? 0 : 1 }} pointerEvents={held ? 'none' : 'box-none'}>
+        <View collapsable={false} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 10, opacity: held ? 0 : 1 }} pointerEvents={held ? 'none' : 'box-none'}>
           <Pressable onPress={close} hitSlop={10}><Ionicons name="close" size={26} color="#fff" /></Pressable>
           {current.own
             ? <PhotoAvatar name={me.data?.displayName || st('statusx.you')} id={current.authorId} size={36} avatarUpdatedAt={me.data?.avatarUpdatedAt} />
@@ -565,7 +565,7 @@ function ViewerRow({ row }: { row: ViewerEntry }) {
   const when = useStatusTime()
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 20, paddingVertical: 10 }}>
-      <View>
+      <View collapsable={false}>
         <PeerAvatar name={name} id={row.id} size={40} />
         {row.liked && (
           <View style={{ position: 'absolute', right: -3, bottom: -3, width: 20, height: 20, borderRadius: 10, backgroundColor: '#141A33', alignItems: 'center', justifyContent: 'center' }}>

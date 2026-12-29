@@ -42,7 +42,7 @@ export function MicHoldButton({ onStart, onRelease, onLock, onCancel, holding }:
     onPanResponderTerminate: () => { lift.setValue(0); if (!G.done) { G.done = true; G.cb.onCancel() } }
   }))
   return (
-    <View>
+    <View collapsable={false}>
       {holding && (
         <Animated.View pointerEvents="none" style={{ position: 'absolute', bottom: 58, left: 4, width: 40, paddingVertical: 10, borderRadius: 20, backgroundColor: t.colors.card, borderWidth: 1, borderColor: t.colors.border, alignItems: 'center', gap: 4, transform: [{ translateY: lift }] }}>
           <Ionicons name="lock-closed-outline" size={18} color={t.colors.textMuted} />

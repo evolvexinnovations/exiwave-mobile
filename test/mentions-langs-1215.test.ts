@@ -36,5 +36,6 @@ assert.match(idx, /params: \{ id: id!, kind: kind === 'group' \? 'group' : 'dire
 const settings = readFileSync(new URL('../src/app/settings/index.tsx', import.meta.url), 'utf8')
 assert.match(settings, /usePhotoUi\.getState\(\)\.openFull\(\{ kind: 'direct', id: userId/)
 assert.match(prof, /usePhotoUi\.getState\(\)\.openFull\(\{ kind: 'direct', id: userId/)
-assert.match(prof, /router\.push\(\{ pathname: '\/contact\/\[id\]', params: \{ id: userId \} \}\)/)
+// 28 Dec (tester row 28): Edit profile has no "View my profile" button any more; the photo opens View / Change / Remove.
+assert.match(prof, /setPhotoSheet\(true\)/)
 console.log('mentions-langs-1215: ok')

@@ -117,15 +117,23 @@ class ExiWakeModule : Module() {
         }
         OnActivityEntersBackground {
             ExiWakeService.pendingWake = false
-            appContext.currentActivity?.let { a -> a.runOnUiThread { setLockFlags(a, false) } }
+            if (!callWantsLockScreen()) appContext.currentActivity?.let { a -> a.runOnUiThread { setLockFlags(a, false) } }
         }
     }
 
     private fun applyLockFlags() {
         val a = appContext.currentActivity ?: return
+        // 29 Dec (tester: "incoming video call on a locked phone keeps switching between the call screen and the
+        // wallpaper"): a ringing / ongoing call keeps ExiWave over the lock screen (exi-calls' AppVisibility). This
+        // module used to clear the same flags on every foreground, which hid the screen behind the keyguard; the call
+        // side then showed it again, and so on - a loop. While a call wants the lock screen, leave the flags alone.
+        if (callWantsLockScreen()) return
         val on = ExiWakeService.pendingWake
         a.runOnUiThread { setLockFlags(a, on) }
     }
+
+    /** Set by exi-calls' AppVisibility (a JVM-wide property, so the two modules need no link and survive minifying). */
+    private fun callWantsLockScreen(): Boolean = System.getProperty("exiwave.callOverLock") == "true"
 
     private fun setLockFlags(a: Activity, on: Boolean) {
         try {

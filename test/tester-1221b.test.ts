@@ -17,7 +17,7 @@ const read = (p: string) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8
   assert.ok(!/menu\.newCircle|par\('par\.ch\.title'\)/.test(items), 'no New Circle / Channels in the + menu')
   // 23 Dec (tester row 9): New Group left this menu (Groups tab ⋮ → Create Group).
   assert.ok(!items.includes("tr('menu.newGroup')"))
-  for (const k of ["par('par.bc.title')", "par('par.cl.create')", "tr('more.contacts')", "tr('menu.linkedDevices')", "tr('menu.starred')", "o4m('o4.inv.menu')"]) assert.ok(items.includes(k), k)
+  for (const k of ["par('par.bc.title')", "tr('more.contacts')", "tr('menu.linkedDevices')", "tr('menu.starred')", "o4m('o4.inv.menu')"]) assert.ok(items.includes(k), k)
   ok('row 4: (+) menu has no New Circle or Channels; Broadcasts, Call link, Contacts, Linked devices, Starred, Invite stay')
 }
 {
@@ -82,7 +82,7 @@ console.log(`\ntester-1221b: ${n} checks passed`)
   // Row 13: Username directly in Edit Profile, right below Name, saved with the profile.
   const prof = read('src/app/settings/profile.tsx')
   const nameAt = prof.indexOf("label={tr('profile.name')}"), unAt = prof.indexOf('<UsernameField edit={unEdit} />')
-  assert.ok(nameAt > 0 && unAt > nameAt && unAt < prof.indexOf("label={tr('profile.about')") , 'username right below name')
+  assert.ok(nameAt > 0 && unAt > nameAt && unAt < prof.indexOf('<AboutPicker') , 'username right below name') // 29 Dec: About is a dropdown
   assert.ok(prof.includes('if (unEdit.dirty && !unEdit.canSave)') && prof.includes('await unEdit.save()'), 'saved with the profile, blocked when invalid/taken')
   const ue = read('src/features/profile/usernameEdit.tsx')
   assert.ok(ue.includes('usernameApi.available(n)') && ue.includes('usernameApi.set(u)') && ue.includes("queryKey: ['me']"))

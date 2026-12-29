@@ -14,10 +14,10 @@ const S = r5Strings as Record<string, Record<string, string>>
 
 // ── Group info ─────────────────────────────────────────────────────────────────────────────────────────
 {
-  assert.deepStrictEqual(quickActions({ canAdd: true, video: true, member: true }), ['audio', 'video', 'add', 'search'])
-  assert.deepStrictEqual(quickActions({ canAdd: false, video: true, member: true }), ['audio', 'video', 'search'])
-  assert.deepStrictEqual(quickActions({ canAdd: true, video: false, member: true }), ['audio', 'add', 'search'])
-  assert.deepStrictEqual(quickActions({ canAdd: true, video: true, member: false }), ['search'])   // not a member: no calls / add
+  assert.deepStrictEqual(quickActions({ canAdd: true, video: true, member: true }), ['audio', 'video', 'add', 'message'])
+  assert.deepStrictEqual(quickActions({ canAdd: false, video: true, member: true }), ['audio', 'video', 'message'])
+  assert.deepStrictEqual(quickActions({ canAdd: true, video: false, member: true }), ['audio', 'add', 'message'])
+  assert.deepStrictEqual(quickActions({ canAdd: true, video: true, member: false }), ['message'])   // not a member: no calls / add
   ok('quick actions: Audio · Video · Add · Search — Add only when allowed, nothing to call when not a member')
 
   const people = Array.from({ length: 14 }, (_, i) => ({ id: `u${i}`, name: i === 3 ? 'Ármaan Shah' : i === 5 ? '+91 98480 12345' : `Person ${i}` }))
@@ -37,7 +37,8 @@ const S = r5Strings as Record<string, Record<string, string>>
   assert.match(gi, /quickActions\(\{ canAdd: canAdd, video: FEATURES\.videoCalls, member: !!myRole \}\)/)
   assert.match(gi, /const canAdd = !!myRole && \(isAdmin \|\| !group\.data\?\.onlyAdminsInvite\)/)
   assert.match(gi, /if \(a === 'audio'\) startGroupCall\(id, 'AUDIO'\)/)
-  assert.match(gi, /params: \{ id, kind: 'group', search: '1' \}/)
+  // 28 Dec (tester row 12): the quick action is Message now (back to / open the group chat).
+  assert.match(gi, /router\.push\(\{ pathname: '\/chat\/\[id\]', params: \{ id, kind: 'group' \} \}\)/)
   assert.match(gi, /r5\('r5\.gi\.addDesc'\)/)
   assert.match(gi, /onPress=\{\(\) => \{ if \(isAdmin\) setEditing\(true\) \}\} disabled=\{!isAdmin\}/)
   assert.match(gi, /\{canAdd && !memberQ\.trim\(\) && \(/)

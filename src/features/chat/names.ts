@@ -33,7 +33,9 @@ export function useDisplayName(id?: string | null): string {
     queryKey: ['profile', id],
     queryFn: () => usersApi.profile(id as string),
     enabled: !!id,
-    staleTime: 10 * 60_000,
+    // 29 Dec (tester row c: "phone number → Nobody takes too long to apply for others"): people who saved you hear
+    // about the change at once (profile.updated); everyone else re-reads your profile within 2 minutes (was 10).
+    staleTime: 2 * 60_000,
     retry: 1
   })
   const pbName = usePhonebook((s) => (id ? s.names[id] : undefined))

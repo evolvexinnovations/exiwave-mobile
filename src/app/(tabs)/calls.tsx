@@ -116,7 +116,7 @@ export default function CallsScreen() {
   ]
 
   const header = (
-    <View>
+    <View collapsable={false}>
       {/* Filters in one glowing pill bar (reference) */}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, marginHorizontal: t.spacing.lg, marginBottom: t.spacing.md, borderRadius: 22, borderWidth: 1, borderColor: t.colors.border, backgroundColor: t.colors.glassCard }}
         contentContainerStyle={{ padding: 4, gap: 2 }}>
@@ -291,7 +291,7 @@ export default function CallsScreen() {
         />
       )}
       {!selecting && (
-        <Pressable onPress={() => router.push('/new-chat')} accessibilityRole="button" accessibilityLabel={lk('lk.calls.new')}
+        <Pressable onPress={() => router.push({ pathname: '/new-chat', params: { from: 'calls' } })} accessibilityRole="button" accessibilityLabel={lk('lk.calls.new')}
           style={({ pressed }) => [{ position: 'absolute', right: t.spacing.lg, bottom: 16, borderRadius: 28, shadowColor: BRAND.violet, shadowOpacity: 0.7, shadowRadius: 16, elevation: 10 }, pressed && { opacity: 0.85 }]}>
           <LinearGradient colors={t.colors.accentGradient} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, height: 56, paddingHorizontal: 24, borderRadius: 28, borderWidth: 1, borderColor: 'rgba(216,180,254,0.45)' }}>
             <Ionicons name="call" size={22} color="#fff" />

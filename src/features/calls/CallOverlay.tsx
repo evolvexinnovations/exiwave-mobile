@@ -1,11 +1,12 @@
-import { createContext, createElement, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createElement, useEffect, useRef, useState } from 'react'
 import { useR5T } from '../../core/i18n/extra/r1205'
 import { View, Pressable, ActivityIndicator, Modal, ScrollView, Platform, useWindowDimensions, Animated, AppState, Dimensions, PanResponder, Easing, type LayoutChangeEvent } from 'react-native'
 import { LinearGradient } from 'expo-linear-gradient'
 import { Ionicons } from '@expo/vector-icons'
 import { Txt } from '../../ui/components'
 import { PeerAvatar, GroupAvatar } from '../../ui/PhotoAvatar'
-import { BRAND } from '../../ui/theme'
+import { BRAND, useTheme } from '../../ui/theme'
+import { useT1229 } from '../../core/i18n/extra/tester1229'
 import { useCallStore } from '../../core/calls/callStore'
 import { ExiCalls } from '../../../modules/exi-calls'
 import { useParT } from '../../core/i18n/extra/parity'
@@ -19,11 +20,9 @@ import { useQuery } from '@tanstack/react-query'
 import { groupsApi } from '../../modules/groups'
 import { useAuthStore } from '../../core/auth/authStore'
 import { useT, fill } from '../../core/i18n'
-import { useCallCaptions } from './useCallCaptions'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useCallerIdentity } from './callerIdentity'
 import { useCxT, cxNow, type CxKey } from '../../core/i18n/extra/callx'
-import { CAPTION_LANGS, langName, type CaptionMode, type AudioMode } from './captionPolicy'
 import type { AudioRoute, TrackRef } from '../../core/calls/livekitSession'
 import { useRouter } from 'expo-router'
 import { useR8T } from '../../core/i18n/extra/round8more'
@@ -172,13 +171,8 @@ export function CallOverlay() {
         <ActiveCall />
       </Modal>
     )
-  return isGroup ? body : <CaptionsHost>{body}</CaptionsHost>
-}
-
-const CaptionsCtx = createContext<ReturnType<typeof useCallCaptions> | null>(null)
-function CaptionsHost({ children }: { children: ReactNode }) {
-  const captions = useCallCaptions()
-  return <CaptionsCtx.Provider value={captions}>{children}</CaptionsCtx.Provider>
+  // 24 Dec (owner): live call captions are removed from the app (1:1 calls no longer run them).
+  return body
 }
 
 /** Green bar over the app while a call is minimised: who, how long, tap to go back. */
@@ -203,14 +197,14 @@ function ReturnToCallBar({ onPress }: { onPress: () => void }) {
 }
 
 /** Top-left "back to chats": hides the call screen; the call continues. */
-function MinimizeButton() {
+function MinimizeButton({ light }: { light?: boolean } = {}) {
   const setMinimized = useCallStore((s) => s.setMinimized)
   const cx = useCxT()
   const insets = useSafeAreaInsets()
   return (
     <Pressable onPress={() => setMinimized(true)} accessibilityRole="button" accessibilityLabel={cx('cx.minimize')} hitSlop={8}
-      style={{ position: 'absolute', top: insets.top + 10, left: 12, zIndex: 10, width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(255,255,255,0.12)', alignItems: 'center', justifyContent: 'center' }}>
-      <Ionicons name="chevron-down" size={24} color="#fff" />
+      style={{ position: 'absolute', top: insets.top + 10, left: 12, zIndex: 10, width: 44, height: 44, borderRadius: 22, backgroundColor: light ? 'rgba(20,16,60,0.07)' : 'rgba(255,255,255,0.12)', alignItems: 'center', justifyContent: 'center' }}>
+      <Ionicons name="chevron-down" size={24} color={light ? '#141A33' : '#fff'} />
     </Pressable>
   )
 }
@@ -803,8 +797,6 @@ function OneToOneCall() {
   const resuming = useCallStore((s) => s.resuming)
   const c1130 = useCallT()
   const notice = useCallStore((s) => s.notice)
-  const captions = useContext(CaptionsCtx)!
-  const [panel, setPanel] = useState(false)
   const [routeSheet, setRouteSheet] = useState(false)
   const multiRoute = !!lk && routes.some((r) => r === 'bluetooth' || r === 'headset')
   const myId = useAuthStore((s) => s.userId) ?? 'me'
@@ -813,6 +805,12 @@ function OneToOneCall() {
   const offerMessage = phase === 'ended' && !error && !!peerId && canLeaveMessage({ outgoing: isOutgoing, isGroup: false, endReason, connected: connectedOnce || remoteJoined })
   const boxed = mode === 'boxed'
   const overVideo = mode === 'fill' ? SHADOW : undefined
+
+  // 29 Dec (tester rows 52–53): a voice call (no video showing) has its own screen in the app's theme.
+  if (media !== 'VIDEO' && mode === 'none') {
+    return <VoiceCallScreen name={name} subtitle={who.subtitle} status={status} peerId={peerId} myId={myId} connected={connected} offerMessage={offerMessage}
+      routeSheet={routeSheet} setRouteSheet={setRouteSheet} multiRoute={multiRoute} />
+  }
 
   return (
     <View style={{ flex: 1, backgroundColor: '#0A0A17' }}>
@@ -869,12 +867,6 @@ function OneToOneCall() {
               still said — TC-342: single-app sharing and the chosen app is off my screen, so the other person sees nothing. */}
           {screenSharing && shareHidden && <Txt size="xs" weight="700" color="#FBBF24" style={{ textAlign: 'center', marginHorizontal: 24 }}>{c1201('ss.meHidden')}</Txt>}
           {media === 'VIDEO' && phase === 'active' && <PipOffNote />}
-          {captions.sharing && (
-            <Pressable onPress={captions.stopSharing} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: 'rgba(34,211,238,0.14)', borderRadius: 14, paddingHorizontal: 12, paddingVertical: 6 }}>
-              <Ionicons name="mic-circle" size={16} color={BRAND.cyan} />
-              <Txt size="xs" color={BRAND.cyan}>{fill(cx('cx.sharing'), { name: name.split(' ')[0] })} · {cx('cx.stopSharing')}</Txt>
-            </Pressable>
-          )}
         </View>
 
         {/* The other person's shared screen: fitted into its own box, above the controls. */}
@@ -884,9 +876,6 @@ function OneToOneCall() {
         {mode !== 'none' && !selfVisible && <TileReactions who={myId} hand={false} lane={2} />}
         {selfVisible && <SelfPreview trackRef={lk ? localVideo : null} url={lk ? null : localStreamUrl} who={myId} small={boxed} top={mode === 'fill' ? Math.max(60, insets.top + 16) + 96 : insets.top + 64} />}
       </View>
-
-      {/* Live captions band */}
-      {phase === 'active' && captions.active && <CaptionsBand c={captions} peerName={name} />}
 
       {offerMessage && <LeaveMessage peerId={peerId!} />}
 
@@ -904,162 +893,116 @@ function OneToOneCall() {
         </View>
         {/* 21 Dec (tester row 14): the rest in a second row with End, so none falls off the screen. */}
         <View style={{ flexDirection: 'row', justifyContent: 'space-evenly', alignItems: 'center', paddingHorizontal: 16 }}>
-          {phase === 'active' && <CallAction icon="language" label={cx('cx.captions')} active={captions.active} onPress={() => setPanel(true)} small />}
           <CallAction icon="call" color="#EF4444" label={tr('call.end')} rotate onPress={hangUp} />
           {phase === 'active' && <MoreCallActions />}
         </View>
       </View>
 
-      <LanguagePanel visible={panel} onClose={() => setPanel(false)} c={captions} peerName={name} />
-      <ConsentSheet visible={captions.consentPrompt} peerName={name} onAllow={() => void captions.allow()} onDecline={captions.decline} />
       <RouteSheet visible={routeSheet} routes={routes} current={route} onPick={(r) => { setRoute(r); setRouteSheet(false) }} onClose={() => setRouteSheet(false)} />
       <AvatarReactionLayer />
     </View>
   )
 }
 
-type Captions = ReturnType<typeof useCallCaptions>
-
-function CaptionsBand({ c, peerName }: { c: Captions; peerName: string }) {
+/**
+ * 29 Dec (tester rows 52–53, approved design): the voice call screen — photo, name, duration, "End-to-end encrypted",
+ * six controls in two rows (Mute, React, Video call / Speaker, Share screen, Message) and End call at the bottom.
+ * Colours follow the app's Light / Dark theme; the layout stays the same in both.
+ */
+function VoiceCallScreen({ name, subtitle, status, peerId, myId, connected, offerMessage, routeSheet, setRouteSheet, multiRoute }: {
+  name: string; subtitle?: string | null; status: string; peerId: string | null; myId: string; connected: boolean; offerMessage: boolean
+  routeSheet: boolean; setRouteSheet: (v: boolean) => void; multiRoute: boolean
+}) {
+  const th = useTheme()
+  const t9 = useT1229()
+  const tr = useT()
   const cx = useCxT()
-  const first = peerName.split(' ')[0]
-  // The whole conversation: their lines and mine ("You"), in the order they were said.
-  const shown = c.lines
-  const showOriginal = c.mode === 'original' || c.mode === 'both' || c.mode === 'off'
-  const showTranslation = c.mode === 'translated' || c.mode === 'both'
-  const c1130 = useCallT()
-  // TC-127: a language their phone can't caption is named — never quietly English instead.
-  const status = c.peerUnsupported ? `${first}: ${fill(c1130('cap.unsupported'), { lang: langName(c.peerUnsupported) })}`
-    : c.peerProblem ? fill(cx('cx.captionsStopped'), { name: first })
-    : c.request === 'waiting' ? fill(cx('cx.waiting'), { name: first })
-    : c.request === 'declined' ? fill(cx('cx.declinedCaptions'), { name: first })
-    : null
-  let body: React.ReactNode
-  if (!c.available) body = <Txt color="#94A3B8" size="sm">{cx('cx.needsLiveKit')}</Txt>
-  else if (shown.length === 0) body = <Txt color="#94A3B8" size="sm">{status ?? fill(cx('cx.hint'), { name: first })}</Txt>
-  else body = shown.map(({ key, who, seg: s }) => {
-    const mine = who === 'me'
-    const sameLang = mine || s.lang === c.target
-    const original = mine || showOriginal || sameLang || !s.translated
-    return (
-      <View key={key} style={{ opacity: s.final ? 1 : 0.7 }}>
-        {original && (
-          <Txt color="#E2E8F0" size="sm" style={s.final ? undefined : { fontStyle: 'italic' }}>
-            <Txt weight="700" color={mine ? BRAND.cyan : '#fff'} size="sm">{mine ? cx('cx.you') : first} </Txt>
-            {!mine && <Txt size="xs" color="#64748B">({s.lang}) </Txt>}{s.text}
-          </Txt>
-        )}
-        {showTranslation && !sameLang && !!s.translated && <Txt color={BRAND.cyan} size="sm" style={{ marginTop: 2 }}>{original ? '↳ ' : ''}{s.translated}</Txt>}
-        {!sameLang && s.trState === 'delayed' && <Txt size="xs" color="#F59E0B">{cx('cx.delayed')}</Txt>}
-        {!sameLang && s.trState === 'unavailable' && (showTranslation || c.audio !== 'original') && <Txt size="xs" color="#F59E0B">{cx('cx.trUnavailable')}</Txt>}
-      </View>
-    )
-  })
+  const router = useRouter()
+  const insets = useSafeAreaInsets()
+  const { phase, lk, muted, speakerOn, toggleMute, toggleSpeaker, hangUp, routes, route, setRoute, screenSharing, toggleScreenShare, switchToVideo, setMinimized, notice } = useCallStore()
+  const [reacting, setReacting] = useState(false)
+  const light = !th.dark
+  const fg = th.colors.text
+  const sub = th.colors.textMuted
+  const live = phase === 'active' && connected
+  const canShare = !!lk && Platform.OS === 'android'
+  const openChat = () => {
+    if (!peerId) return
+    setMinimized(true)
+    router.push({ pathname: '/chat/[id]', params: { id: peerId, kind: 'direct' } } as never)
+  }
+  const controls: { key: string; icon: keyof typeof Ionicons.glyphMap; label: string; on?: boolean; disabled?: boolean; onPress: () => void }[] = [
+    { key: 'mute', icon: muted ? 'mic-off' : 'mic', label: tr('call.mute'), on: muted, onPress: toggleMute },
+    { key: 'react', icon: 'happy-outline', label: t9('vc.react'), on: reacting, disabled: !live || !lk, onPress: () => setReacting((v) => !v) },
+    { key: 'video', icon: 'videocam-outline', label: t9('vc.video'), disabled: !live || !lk, onPress: () => { void switchToVideo() } },
+    multiRoute
+      ? { key: 'speaker', icon: ROUTE_ICON[route ?? (speakerOn ? 'speaker' : 'earpiece')], label: cx('cx.audio'), on: route === 'speaker', onPress: () => setRouteSheet(true) }
+      : { key: 'speaker', icon: 'volume-high', label: tr('call.speaker'), on: speakerOn, onPress: toggleSpeaker },
+    { key: 'share', icon: screenSharing ? 'stop-circle-outline' : 'tv-outline', label: t9(screenSharing ? 'vc.stopShare' : 'vc.share'), on: screenSharing, disabled: !live || !canShare, onPress: () => { void toggleScreenShare() } },
+    { key: 'message', icon: 'chatbubble-ellipses-outline', label: t9('vc.sendMessage'), disabled: !peerId, onPress: openChat }
+  ]
+  const btnBg = light ? 'rgba(20,16,60,0.06)' : 'rgba(255,255,255,0.12)'
   return (
-    <View style={{ marginHorizontal: 20, marginBottom: 14, backgroundColor: 'rgba(0,0,0,0.6)', borderRadius: 14, paddingHorizontal: 16, paddingVertical: 12, gap: 6 }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-        <Ionicons name="radio" size={12} color={BRAND.cyan} />
-        <Txt size="xs" weight="700" color={BRAND.cyan}>{cx('cx.captions')}</Txt>
-        <Txt size="xs" color="#64748B" style={{ flex: 1 }} numberOfLines={1}> · {cx('cx.aiNote')}</Txt>
-      </View>
-      {body}
-      {shown.length > 0 && !!status && <Txt size="xs" color="#F59E0B">{status}</Txt>}
-      {c.sttProblem === 'failed' && <Txt size="xs" color="#F59E0B">{cx('cx.sttFailed')}</Txt>}
-      {c.sttProblem === 'unsupported' && <Txt size="xs" color="#F59E0B">{fill(c1130('cap.unsupported'), { lang: langName(c.speakLang) })}</Txt>}
-      {!!c.langNotice && <Txt size="xs" color="#94A3B8">{fill(c1130('cap.peerLang'), { name: first, lang: langName(c.langNotice) })}</Txt>}
-    </View>
-  )
-}
-
-function Choice({ label, selected, onPress, disabled }: { label: string; selected: boolean; onPress: () => void; disabled?: boolean }) {
-  return (
-    <Pressable onPress={disabled ? undefined : onPress} style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10, opacity: disabled ? 0.4 : 1 }}>
-      <Ionicons name={selected ? 'radio-button-on' : 'radio-button-off'} size={20} color={selected ? BRAND.cyan : '#94A3B8'} />
-      <Txt color="#E2E8F0" style={{ flex: 1 }}>{label}</Txt>
-    </Pressable>
-  )
-}
-
-function LangChips({ value, onPick }: { value: string; onPick: (code: string) => void }) {
-  return (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingVertical: 6 }}>
-      {CAPTION_LANGS.map((l) => (
-        <Pressable key={l.code} onPress={() => onPick(l.code)} style={{ paddingHorizontal: 14, paddingVertical: 8, borderRadius: 16, backgroundColor: value === l.code ? BRAND.cyan : 'rgba(255,255,255,0.08)' }}>
-          <Txt size="sm" weight="600" color={value === l.code ? '#0F172A' : '#E2E8F0'}>{l.name}</Txt>
-        </Pressable>
-      ))}
-    </ScrollView>
-  )
-}
-
-/** Advanced caption / translation / language controls, kept off the main call screen. */
-function LanguagePanel({ visible, onClose, c, peerName }: { visible: boolean; onClose: () => void; c: Captions; peerName: string }) {
-  const cx = useCxT()
-  const c1130 = useCallT()
-  const first = peerName.split(' ')[0]
-  const modes: CaptionMode[] = ['off', 'original', 'translated', 'both']
-  const audios: AudioMode[] = ['original', 'translated', 'mixed']
-  return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <Pressable onPress={onClose} style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' }}>
-        <Pressable onPress={() => {}} style={{ maxHeight: '85%', backgroundColor: '#12122A', borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingTop: 10, paddingBottom: 30 }}>
-          <View style={{ alignSelf: 'center', width: 36, height: 4, borderRadius: 2, backgroundColor: '#475569', marginBottom: 12 }} />
-          <ScrollView>
-            <Txt size="lg" weight="800" color="#fff">{cx('cx.langPanel')}</Txt>
-            {!c.available && <Txt size="sm" color="#F59E0B" style={{ marginTop: 8 }}>{cx('cx.needsLiveKit')}</Txt>}
-            <Txt size="xs" weight="700" color="#94A3B8" style={{ marginTop: 16 }}>{cx('cx.captions').toUpperCase()}</Txt>
-            {modes.map((m) => <Choice key={m} label={cx(`cx.mode.${m}` as CxKey)} selected={c.mode === m} onPress={() => c.setMode(m)} disabled={!c.available && m !== 'off'} />)}
-            <Txt size="xs" weight="700" color="#94A3B8" style={{ marginTop: 12 }}>{cx('cx.translateTo').toUpperCase()}</Txt>
-            <LangChips value={c.target} onPick={c.setTarget} />
-            <Txt size="xs" weight="700" color="#94A3B8" style={{ marginTop: 12 }}>{cx('cx.audioMode').toUpperCase()}</Txt>
-            {audios.map((a) => <Choice key={a} label={cx(`cx.audio.${a}` as CxKey)} selected={c.audio === a} onPress={() => c.setAudio(a)} disabled={(!c.available || c.ttsOk === false) && a !== 'original'} />)}
-            {c.ttsOk === false && <Txt size="xs" color="#F59E0B">{fill(cx('cx.ttsUnavailable'), { lang: langName(c.target) })}</Txt>}
-            {c.audio !== 'original' && <Txt size="xs" color="#94A3B8" style={{ marginTop: 4 }}>{fill(cx('cx.audioNote'), { name: first })}</Txt>}
-            {/* TC-127: captions of the other person are made on THEIR phone in the language it listens for.
-                Picking it here tells their phone (before, only their own setting counted, so their Telugu or
-                Hindi was recognised as English and nothing useful appeared). */}
-            <Txt size="xs" weight="700" color="#94A3B8" style={{ marginTop: 16 }}>{fill(c1130('cap.theySpeak'), { name: first }).toUpperCase()}</Txt>
-            <LangChips value={c.peerLang ?? ''} onPick={c.setPeerLang} />
-            <Txt size="xs" color="#64748B">{fill(c1130('cap.theySpeakHint'), { name: first })}</Txt>
-            {!!c.peerUnsupported && <Txt size="xs" color="#F59E0B">{first}: {fill(c1130('cap.unsupported'), { lang: langName(c.peerUnsupported) })}</Txt>}
-            <Txt size="xs" weight="700" color="#94A3B8" style={{ marginTop: 16 }}>{cx('cx.iSpeak').toUpperCase()}</Txt>
-            <LangChips value={c.speakLang} onPick={c.setSpeakLang} />
-            {c.sttProblem === 'unsupported' && <Txt size="xs" color="#F59E0B">{fill(c1130('cap.unsupported'), { lang: langName(c.speakLang) })}</Txt>}
-            {c.sharing && (
-              <Pressable onPress={c.stopSharing} style={{ marginTop: 12, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <Ionicons name="stop-circle" size={20} color="#EF4444" />
-                <Txt color="#FCA5A5">{fill(cx('cx.sharing'), { name: first })} · {cx('cx.stopSharing')}</Txt>
-              </Pressable>
-            )}
-            <Txt size="xs" color="#64748B" style={{ marginTop: 16 }}>{cx('cx.aiNote')}</Txt>
-          </ScrollView>
-          <Pressable onPress={onClose} style={{ marginTop: 12, alignSelf: 'center', paddingHorizontal: 28, paddingVertical: 10, borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.1)' }}>
-            <Txt weight="700" color="#fff">{cx('cx.close')}</Txt>
-          </Pressable>
-        </Pressable>
-      </Pressable>
-    </Modal>
-  )
-}
-
-/** Asked on the SPEAKER's phone before their speech is ever transcribed. */
-function ConsentSheet({ visible, peerName, onAllow, onDecline }: { visible: boolean; peerName: string; onAllow: () => void; onDecline: () => void }) {
-  const cx = useCxT()
-  const first = peerName.split(' ')[0]
-  return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onDecline}>
-      <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', padding: 24 }}>
-        <View style={{ backgroundColor: '#12122A', borderRadius: 20, padding: 20, gap: 12 }}>
-          <Ionicons name="language" size={28} color={BRAND.cyan} />
-          <Txt size="lg" weight="800" color="#fff">{fill(cx('cx.consentTitle'), { name: first })}</Txt>
-          <Txt size="sm" color="#CBD5E1">{fill(cx('cx.consentBody'), { name: first })}</Txt>
-          <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 12, marginTop: 6 }}>
-            <Pressable onPress={onDecline} style={{ paddingHorizontal: 16, paddingVertical: 10 }}><Txt weight="700" color="#94A3B8">{cx('cx.notNow')}</Txt></Pressable>
-            <Pressable onPress={onAllow} style={{ paddingHorizontal: 20, paddingVertical: 10, borderRadius: 18, backgroundColor: BRAND.cyan }}><Txt weight="800" color="#0F172A">{cx('cx.allow')}</Txt></Pressable>
-          </View>
+    <View style={{ flex: 1, backgroundColor: th.colors.bg }}>
+      <LinearGradient colors={light ? ['#EAE4FF', '#F6F3FF', '#FFFFFF'] : ['#1A1142', '#0B0B22', '#05040F']} style={FILL} />
+      <MinimizeButton light={light} />
+      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, paddingHorizontal: 24, paddingTop: insets.top + 40 }}>
+        <View style={{ padding: 5, borderRadius: 999, borderWidth: 2, borderColor: th.colors.glassBorder, backgroundColor: th.colors.accentSoft }}>
+          <AvatarWithReactions name={name} id={peerId ?? 'x'} size={132} who={peerId ?? 'x'} me={myId} />
         </View>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, maxWidth: '90%', marginTop: 6 }}>
+          <Txt size="xxl" weight="800" color={fg} numberOfLines={1} style={{ flexShrink: 1 }}>{name}</Txt>
+          <VerifiedMark userId={peerId} size={BADGE_SIZE.profile} />
+        </View>
+        {!!subtitle && <Txt size="sm" color={sub} numberOfLines={1}>{subtitle}</Txt>}
+        <Txt color={sub} weight="600">{status}</Txt>
+        {!!notice && phase === 'active' && <Txt size="xs" color="#B45309" style={{ textAlign: 'center' }}>{notice}</Txt>}
+        {/* Owner's picture: "End-to-end encrypted call" in a pill with a line on each side. */}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, alignSelf: 'stretch', marginTop: 4 }}>
+          <View style={{ flex: 1, height: 1, backgroundColor: th.colors.glassBorder }} />
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, height: 32, borderRadius: 16, backgroundColor: th.colors.accentSoft, borderWidth: 1, borderColor: th.colors.glassBorder }}>
+            <Ionicons name="lock-closed" size={13} color={th.colors.primary} />
+            <Txt size="sm" weight="700" color={fg}>{t9('vc.e2eCall')}</Txt>
+          </View>
+          <View style={{ flex: 1, height: 1, backgroundColor: th.colors.glassBorder }} />
+        </View>
+        <ConnectionCard name={name.split(' ')[0]} />
+        {!!peerId && <TileReactions who={peerId} />}
       </View>
-    </Modal>
+
+      {offerMessage && <LeaveMessage peerId={peerId!} light={light} />}
+
+      <View style={{ paddingBottom: Math.max(insets.bottom + 18, 32), paddingTop: 8, gap: 18, alignItems: 'center' }}>
+        {/* Always mounted (Fabric), shown while React is on. */}
+        <View collapsable={false} pointerEvents={reacting && live ? 'auto' : 'none'} style={{ flexDirection: 'row', gap: 8, opacity: reacting && live ? 1 : 0, height: reacting && live ? 44 : 0, overflow: 'hidden' }}>
+          {CALL_REACTIONS.map((e) => (
+            <Pressable key={e} onPress={() => { if (lk) sendCallData(lk, myId, { t: 'react', emoji: e }) }} accessibilityRole="button" accessibilityLabel={`${t9('vc.react')} ${e}`} hitSlop={4}
+              style={({ pressed }) => [{ width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center', backgroundColor: btnBg }, pressed && { transform: [{ scale: 1.15 }] }]}>
+              <Txt style={{ fontSize: 22 }}>{e}</Txt>
+            </Pressable>
+          ))}
+        </View>
+        <View collapsable={false} style={{ width: '100%', maxWidth: 380, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 18, paddingHorizontal: 28 }}>
+          {controls.map((c) => (
+            <Pressable key={c.key} onPress={c.disabled ? undefined : c.onPress} accessibilityRole="button" accessibilityLabel={c.label} accessibilityState={{ disabled: !!c.disabled, selected: !!c.on }}
+              style={({ pressed }) => [{ width: '30%', alignItems: 'center', gap: 8, opacity: c.disabled ? 0.4 : 1 }, pressed && { opacity: 0.7 }]}>
+              <View style={{ width: 64, height: 64, borderRadius: 32, alignItems: 'center', justifyContent: 'center', backgroundColor: c.on ? th.colors.primary : light ? '#FFFFFF' : 'rgba(255,255,255,0.12)', borderWidth: 1, borderColor: c.on ? th.colors.primary : th.colors.glassBorder, shadowColor: '#5B21B6', shadowOpacity: light ? 0.12 : 0, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: light ? 3 : 0 }}>
+                <Ionicons name={c.icon} size={26} color={c.on ? '#fff' : c.key === 'video' ? th.colors.primary : fg} />
+              </View>
+              <Txt size="sm" weight="600" color={fg} numberOfLines={1}>{c.label}</Txt>
+            </Pressable>
+          ))}
+        </View>
+        <Pressable onPress={() => { void hangUp() }} accessibilityRole="button" accessibilityLabel={tr('call.end')}
+          style={({ pressed }) => [{ width: 72, height: 72, borderRadius: 36, backgroundColor: '#EF4444', alignItems: 'center', justifyContent: 'center', marginTop: 4, shadowColor: '#EF4444', shadowOpacity: 0.45, shadowRadius: 12, elevation: 6 }, pressed && { opacity: 0.8 }]}>
+          <Ionicons name="call" size={32} color="#fff" style={{ transform: [{ rotate: '135deg' }] }} />
+        </Pressable>
+        <Txt weight="700" color={fg} style={{ marginTop: -10 }}>{t9('vc.end')}</Txt>
+      </View>
+
+      <RouteSheet visible={routeSheet} routes={routes} current={route} onPick={(r) => { setRoute(r); setRouteSheet(false) }} onClose={() => setRouteSheet(false)} />
+      <AvatarReactionLayer />
+    </View>
   )
 }
 
@@ -1185,20 +1128,20 @@ function FloatingEmoji({ emoji, offset, top, travel }: { emoji: string; offset: 
 }
 
 /** After an unanswered outgoing call: leave a voice or video message (opens the chat ready to record). */
-function LeaveMessage({ peerId }: { peerId: string }) {
+function LeaveMessage({ peerId, light }: { peerId: string; light?: boolean }) {
   const r8 = useR8T()
   const router = useRouter()
   const reset = useCallStore((s) => s.reset)
   const go = (mode: ComposeMode) => { reset(); router.push(composeRoute(peerId, mode) as never) }
   return (
     <View style={{ flexDirection: 'row', justifyContent: 'center', gap: 12, paddingHorizontal: 20, marginBottom: 18 }}>
-      <Pressable onPress={() => go('voice')} accessibilityRole="button" style={({ pressed }) => [{ flex: 1, maxWidth: 190, alignItems: 'center', gap: 8, paddingVertical: 14, borderRadius: 18, backgroundColor: 'rgba(255,255,255,0.12)' }, pressed && { opacity: 0.7 }]}>
-        <Ionicons name="mic" size={24} color="#fff" />
-        <Txt size="sm" weight="700" color="#fff" style={{ textAlign: 'center' }}>{r8('r8.mc.voice')}</Txt>
+      <Pressable onPress={() => go('voice')} accessibilityRole="button" style={({ pressed }) => [{ flex: 1, maxWidth: 190, alignItems: 'center', gap: 8, paddingVertical: 14, borderRadius: 18, backgroundColor: light ? 'rgba(20,16,60,0.06)' : 'rgba(255,255,255,0.12)' }, pressed && { opacity: 0.7 }]}>
+        <Ionicons name="mic" size={24} color={light ? '#141A33' : '#fff'} />
+        <Txt size="sm" weight="700" color={light ? '#141A33' : '#fff'} style={{ textAlign: 'center' }}>{r8('r8.mc.voice')}</Txt>
       </Pressable>
-      <Pressable onPress={() => go('videonote')} accessibilityRole="button" style={({ pressed }) => [{ flex: 1, maxWidth: 190, alignItems: 'center', gap: 8, paddingVertical: 14, borderRadius: 18, backgroundColor: 'rgba(255,255,255,0.12)' }, pressed && { opacity: 0.7 }]}>
-        <Ionicons name="videocam" size={24} color="#fff" />
-        <Txt size="sm" weight="700" color="#fff" style={{ textAlign: 'center' }}>{r8('r8.mc.video')}</Txt>
+      <Pressable onPress={() => go('videonote')} accessibilityRole="button" style={({ pressed }) => [{ flex: 1, maxWidth: 190, alignItems: 'center', gap: 8, paddingVertical: 14, borderRadius: 18, backgroundColor: light ? 'rgba(20,16,60,0.06)' : 'rgba(255,255,255,0.12)' }, pressed && { opacity: 0.7 }]}>
+        <Ionicons name="videocam" size={24} color={light ? '#141A33' : '#fff'} />
+        <Txt size="sm" weight="700" color={light ? '#141A33' : '#fff'} style={{ textAlign: 'center' }}>{r8('r8.mc.video')}</Txt>
       </Pressable>
     </View>
   )

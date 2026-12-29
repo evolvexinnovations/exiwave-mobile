@@ -22,7 +22,6 @@ import { errorMessage } from '../../shared/errors'
 import type { GroupMemberView, GroupRole } from '../../modules/types'
 import { PeoplePicker } from '../../features/contacts/PeoplePicker'
 import { useT, currentLocale } from '../../core/i18n'
-import { useStorageRow } from '../../features/chat/useStorageRow'
 import { usePxT } from '../../core/i18n/extra/privacyx'
 import { groupPresenceApi } from '../../modules/presence'
 import { presenceLine } from '../../features/groups/groupPresenceModel'
@@ -33,6 +32,8 @@ import { MuteDurationSheet } from '../../features/groups/MuteDurationSheet'
 import { findCommunityForGroup, leaveCommunity } from '../../features/groups/communityLeave'
 import { leaveGroup, isLeaving } from '../../features/groups/leaveGroup'
 import { useLeaveT } from '../../core/i18n/extra/leave1130'
+import { useT28 } from '../../core/i18n/extra/tester1228'
+import { useNavigation } from 'expo-router'
 import { useChatPrefs, useIsMuted } from '../../features/chat/chatPrefs'
 import { useQGroupT } from '../../core/i18n/extra/qa1109Group'
 import { dateTimeLabel } from '../../shared/time'
@@ -56,6 +57,8 @@ export default function GroupInfo() {
   const rm = useRMiscT()
   const par = useParT()
   const lv = useLeaveT()
+  const t28 = useT28()
+  const nav = useNavigation()
   const [reporting, setReporting] = useState(false)
   useScreenGuard('group')
   const router = useRouter()
@@ -65,7 +68,6 @@ export default function GroupInfo() {
   const myId = useAuthStore((s) => s.userId)
   const { byId } = useContacts()
   const [editing, setEditing] = useState(false)
-  const storage = useStorageRow(`group:${id}`)
   const [adding, setAdding] = useState(false)
   const [photoBusy, setPhotoBusy] = useState(false)
   const [cropSource, setCropSource] = useState<{ uri: string; width: number; height: number } | null>(null)
@@ -206,7 +208,13 @@ export default function GroupInfo() {
     if (a === 'audio') startGroupCall(id, 'AUDIO')
     else if (a === 'video') startGroupCall(id, 'VIDEO')
     else if (a === 'add') setAdding(true)
-    else router.push({ pathname: '/chat/[id]', params: { id, kind: 'group', search: '1' } })
+    else {
+      // Message: back to the group chat when that's where Group info was opened from, otherwise open it.
+      const st = nav.getState() as { index: number; routes: { name: string; params?: { id?: string } }[] } | undefined
+      const prev = st && st.index > 0 ? st.routes[st.index - 1] : undefined
+      if (prev?.name === 'chat/[id]' && prev.params?.id === id) router.back()
+      else router.push({ pathname: '/chat/[id]', params: { id, kind: 'group' } })
+    }
   }
 
   return (
@@ -215,7 +223,7 @@ export default function GroupInfo() {
       <ScrollView contentContainerStyle={{ paddingBottom: t.spacing.xl }}>
         <View style={{ alignItems: 'center', paddingTop: t.spacing.lg, paddingBottom: t.spacing.md, gap: 4 }}>
           {/* 5 Dec (owner): tap the photo to see it full screen; admins change it with the camera button. */}
-          <View>
+          <View collapsable={false}>
             <Pressable onPress={() => usePhotoUi.getState().openFull({ kind: 'group', id: id!, name: group.data?.name ?? '' })} accessibilityRole="imagebutton" accessibilityLabel={group.data?.name ?? ''}>
               <GroupAvatar groupId={id!} size={120} avatarUpdatedAt={group.data?.avatarUpdatedAt} />
             </Pressable>
@@ -234,7 +242,7 @@ export default function GroupInfo() {
           {/* 6 Dec redesign: round quick actions under the photo (WhatsApp-style). */}
           <Row gap={10} style={{ marginTop: t.spacing.md, paddingHorizontal: t.spacing.lg, justifyContent: 'center', flexWrap: 'wrap' }}>
             {quickActions({ canAdd: canAdd, video: FEATURES.videoCalls, member: !!myRole }).map((a) => (
-              <QuickButton key={a} icon={QUICK_ICON[a]} label={r5(`r5.gi.${a}`)} onPress={() => runQuick(a)} />
+              <QuickButton key={a} icon={QUICK_ICON[a]} label={a === 'message' ? t28('t28.info.message') : r5(`r5.gi.${a}`)} onPress={() => runQuick(a)} />
             ))}
           </Row>
         </View>
@@ -267,8 +275,7 @@ export default function GroupInfo() {
         <Card style={{ marginHorizontal: t.spacing.lg, padding: 0, overflow: 'hidden' }}>
           <MenuItem icon="images-outline" label={tr('chat.menu.media')} onPress={() => router.push({ pathname: '/media/[id]', params: { id: id!, kind: 'group' } })} />
           <Divider />
-          <MenuItem icon="server-outline" label={storage} onPress={() => router.push({ pathname: '/settings/storage', params: { focus: `group:${id}` } })} />
-          <Divider />
+          {/* 29 Dec (tester): no "Storage used" on info pages — it lives in Settings → Storage. */}
           <MenuItem icon="options-outline" label={px('px.groupSettings')} onPress={() => router.push({ pathname: '/group/settings/[id]', params: { id: id! } } as never)} />
           <Divider />
           {/* 15 Dec (tester TC10): this group's own message tone and vibration. */}
@@ -386,7 +393,7 @@ export default function GroupInfo() {
   )
 }
 
-const QUICK_ICON: Record<QuickAction, keyof typeof Ionicons.glyphMap> = { audio: 'call-outline', video: 'videocam-outline', add: 'person-add-outline', search: 'search-outline' }
+const QUICK_ICON: Record<QuickAction, keyof typeof Ionicons.glyphMap> = { audio: 'call-outline', video: 'videocam-outline', add: 'person-add-outline', message: 'chatbubble-outline' }
 
 /** A round quick-action button with its label underneath (under the group photo). */
 function QuickButton({ icon, label, onPress }: { icon: keyof typeof Ionicons.glyphMap; label: string; onPress: () => void }) {

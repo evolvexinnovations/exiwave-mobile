@@ -35,8 +35,13 @@ function AddressForm({ initial }: { initial: PrivateDetails | null }) {
       const d = await securityApi.saveDetails({ addressLine: clean(f.addressLine), city: clean(f.city), state: clean(f.state), postalCode: clean(f.postalCode), country: clean(f.country) })
       qc.setQueryData(['me', 'private-details'], d)
       if (Platform.OS === 'android') ToastAndroid.show(s('sec.addr.saved'), ToastAndroid.SHORT)
-      router.back()
-    } catch (e) { Alert.alert(s('sec.addr.title'), errorMessage(e, s('sec.failed'))) } finally { setBusy(false) }
+      // 29 Dec (tester row 42: crashed on Save): the screen's own state settles first, then it closes on the next frame
+      // (it used to close and then update the closed screen). The Save button no longer swaps its views either.
+      setBusy(false)
+      requestAnimationFrame(() => router.back())
+      return
+    } catch (e) { Alert.alert(s('sec.addr.title'), errorMessage(e, s('sec.failed'))) }
+    setBusy(false)
   }
   const set = (k: keyof typeof f) => (v: string) => setF((x) => ({ ...x, [k]: v }))
   return (
@@ -46,7 +51,7 @@ function AddressForm({ initial }: { initial: PrivateDetails | null }) {
       <Field label={s('sec.addr.city')} value={f.city} onChangeText={set('city')} maxLength={80} />
       <Field label={s('sec.addr.state')} value={f.state} onChangeText={set('state')} maxLength={80} />
       <Field label={s('sec.addr.pin')} value={f.postalCode} onChangeText={set('postalCode')} maxLength={16} keyboardType="number-pad" autoComplete="postal-code" />
-      <Field label={s('sec.addr.country')} value={f.country} onChangeText={set('country')} maxLength={64} autoComplete="country" />
+      <Field label={s('sec.addr.country')} value={f.country} onChangeText={set('country')} maxLength={64} autoComplete="postal-address-country" />
       <Button title={s('sec.addr.save')} variant="gradient" loading={busy} onPress={() => void save()} />
     </ScrollView>
   )

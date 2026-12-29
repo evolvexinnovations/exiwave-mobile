@@ -17,6 +17,8 @@ import type { ChatMessage } from './messageStore'
 import { useDisplayName } from './names'
 import { useT } from '../../core/i18n'
 import { reactionRows, reactionTabs, reactorName, callCardsFor, callDurationLabel, badgeText, CALL_CARD_PREFIX, type CallCard } from './r1116Model'
+import { useT1229 } from '../../core/i18n/extra/tester1229'
+import { useClearedCalls, afterClear } from './clearedCalls'
 
 // ---------------------------------------------------------------- who reacted (row 68)
 
@@ -115,15 +117,16 @@ export function useCallCardMessages(conversationKey: string, peerId: string | nu
     const b = setTimeout(() => { void qc.invalidateQueries({ queryKey: ['calls'] }) }, 5000)
     return () => { clearTimeout(a); clearTimeout(b) }
   }, [phase, peerId, qc])
+  const clearedAt = useClearedCalls((st) => st.clearedAt[conversationKey.toLowerCase()])
   return useMemo(() => {
-    const cards = peerId ? callCardsFor(q.data, peerId, myId) : []
+    const cards = peerId ? afterClear(callCardsFor(q.data, peerId, myId), clearedAt) : []
     const byId = new Map<string, CallCard>()
     const rows = cards.map((c): ChatMessage => {
       byId.set(CALL_CARD_PREFIX + c.id, c)
       return { id: CALL_CARD_PREFIX + c.id, envelopeId: null, conversationKey, fromMe: c.direction === 'outgoing' || c.direction === 'noAnswer', senderId: '', body: { kind: 'system', sentAt: c.at }, sentAt: c.at, state: 'read' }
     })
     return { rows, byId }
-  }, [q.data, peerId, myId, conversationKey])
+  }, [q.data, peerId, myId, conversationKey, clearedAt])
 }
 
 /** 5 Dec: the same cards for a GROUP's calls (started by me / joined / missed), from GET /groups/{id}/calls. */
@@ -141,20 +144,22 @@ export function useGroupCallCardMessages(conversationKey: string, groupId: strin
     const b = setTimeout(() => { void qc.invalidateQueries({ queryKey: ['group', groupId, 'calls'] }) }, 6000)
     return () => { clearTimeout(a); clearTimeout(b) }
   }, [phase, groupId, qc])
+  const clearedAt = useClearedCalls((st) => st.clearedAt[conversationKey.toLowerCase()])
   return useMemo(() => {
     const byId = new Map<string, CallCard>()
-    const rows = (groupId ? groupCallCards(q.data, myId) : []).map((c): ChatMessage => {
+    const rows = (groupId ? afterClear(groupCallCards(q.data, myId), clearedAt) : []).map((c): ChatMessage => {
       byId.set(CALL_CARD_PREFIX + c.id, c)
       return { id: CALL_CARD_PREFIX + c.id, envelopeId: null, conversationKey, fromMe: c.direction === 'outgoing', senderId: '', body: { kind: 'system', sentAt: c.at }, sentAt: c.at, state: 'read' }
     })
     return { rows, byId }
-  }, [q.data, groupId, myId, conversationKey])
+  }, [q.data, groupId, myId, conversationKey, clearedAt])
 }
 
 /** WhatsApp-style call card: "Voice call · Outgoing · 3:24", "Missed video call", tap to call back. */
-export function CallCardRow({ card, onPress, onWallpaper }: { card: CallCard; onPress: () => void; onWallpaper?: boolean }) {
+export function CallCardRow({ card, onPress, onWallpaper, onRecord }: { card: CallCard; onPress: () => void; onWallpaper?: boolean; onRecord?: (mode: 'voice' | 'videonote') => void }) {
   const t = useTheme()
   const r = useRChatT()
+  const t9 = useT1229()
   const mine = card.direction === 'outgoing' || card.direction === 'noAnswer'
   const missed = card.direction === 'missed'
   const video = card.media === 'VIDEO'
@@ -168,11 +173,15 @@ export function CallCardRow({ card, onPress, onWallpaper }: { card: CallCard; on
     : `${r(card.direction === 'incoming' ? 'rchat.call.incoming' : 'rchat.call.outgoing')}${dur}`
   const arrow: keyof typeof Ionicons.glyphMap = mine ? 'arrow-up-outline' : 'arrow-down-outline'
   const tone = missed ? t.colors.danger : t.colors.primary
-  return (
+  // 29 Dec (tester row 54): my call that wasn't answered — one card with "Record voice message" (or video) and Call again.
+  const unanswered = card.direction === 'noAnswer' && !card.group && !!onRecord
+  const top = (
     <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={`${title}. ${sub}. ${clockTime(card.at)}. ${r('rchat.call.callBack')}`}
-      style={({ pressed }) => [{ alignSelf: mine ? 'flex-end' : 'flex-start', minWidth: 210, maxWidth: '82%', flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingVertical: 9, borderRadius: 16, backgroundColor: t.colors.bubbleTheirs, borderWidth: onWallpaper ? 0 : 1, borderColor: t.colors.border, marginVertical: 2 }, pressed && { opacity: 0.7 }]}>
+      style={({ pressed }) => [unanswered ? { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingVertical: 9 } : { alignSelf: mine ? 'flex-end' : 'flex-start', minWidth: 210, maxWidth: '82%', flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingVertical: 9, borderRadius: 16, backgroundColor: t.colors.bubbleTheirs, borderWidth: onWallpaper ? 0 : 1, borderColor: t.colors.border, marginVertical: 2 }, pressed && { opacity: 0.7 }]}>
       <View style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: missed ? 'rgba(239,68,68,0.14)' : t.colors.accentSoft, alignItems: 'center', justifyContent: 'center' }}>
         <Ionicons name={video ? 'videocam' : 'call'} size={18} color={tone} />
+        {/* Owner's picture: a small red ✕ on the icon of a call nobody answered. */}
+        {unanswered && <Ionicons name="close" size={13} color="#EF4444" style={{ position: 'absolute', top: 2, right: 1 }} />}
       </View>
       <View style={{ flex: 1 }}>
         <Txt weight="700" color={missed ? t.colors.danger : t.colors.bubbleInText} numberOfLines={1}>{title}</Txt>
@@ -183,6 +192,26 @@ export function CallCardRow({ card, onPress, onWallpaper }: { card: CallCard; on
       </View>
       <Txt size="xs" faint style={{ fontSize: 10, alignSelf: 'flex-end' }}>{clockTime(card.at)}</Txt>
     </Pressable>
+  )
+  if (!unanswered) return top
+  // Owner's picture: the two actions side by side under the call, split by a thin line.
+  const action = (icon: keyof typeof Ionicons.glyphMap, label: string, onTap: () => void) => (
+    <Pressable onPress={onTap} accessibilityRole="button" accessibilityLabel={label}
+      style={({ pressed }) => [{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 8, paddingVertical: 11 }, pressed && { backgroundColor: t.colors.surfaceAlt }]}>
+      <Ionicons name={icon} size={17} color={t.colors.primary} />
+      <Txt size="sm" weight="700" color={t.colors.primary} numberOfLines={1} style={{ flexShrink: 1 }}>{label}</Txt>
+    </Pressable>
+  )
+  return (
+    <View collapsable={false} style={{ alignSelf: mine ? 'flex-end' : 'flex-start', minWidth: 270, maxWidth: '88%', borderRadius: 16, backgroundColor: t.colors.bubbleTheirs, borderWidth: onWallpaper ? 0 : 1, borderColor: t.colors.border, marginVertical: 2, overflow: 'hidden' }}>
+      {top}
+      <View style={{ height: 1, backgroundColor: t.colors.border }} />
+      <View style={{ flexDirection: 'row', alignItems: 'stretch' }}>
+        {action(video ? 'videocam-outline' : 'mic-outline', t9(video ? 'mc.recVideo' : 'mc.recVoice'), () => onRecord!(video ? 'videonote' : 'voice'))}
+        <View style={{ width: 1, marginVertical: 8, backgroundColor: t.colors.border }} />
+        {action(video ? 'videocam-outline' : 'call-outline', t9('mc.callAgain'), onPress)}
+      </View>
+    </View>
   )
 }
 

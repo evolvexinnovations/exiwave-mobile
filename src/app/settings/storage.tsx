@@ -4,7 +4,7 @@ import { View, FlatList, Pressable, Alert } from 'react-native'
 import { useRouter, useLocalSearchParams } from 'expo-router'
 import { useQuery } from '@tanstack/react-query'
 import { Ionicons } from '@expo/vector-icons'
-import { Screen, Txt, Row, Card, Header, Divider } from '../../ui/components'
+import { Screen, Txt, Row, Card, Header, Divider, SettingTile } from '../../ui/components'
 import { PeerAvatar } from '../../ui/PhotoAvatar'
 import { useTheme, FEATURE } from '../../ui/theme'
 import { useContacts, useMe } from '../../hooks/useMe'
@@ -85,9 +85,7 @@ export default function StorageScreen() {
         ListHeaderComponent={
           <Card style={{ gap: 12, marginBottom: 12 }}>
             <Row gap={12}>
-              <View style={{ width: 44, height: 44, borderRadius: 12, backgroundColor: FEATURE.chats, alignItems: 'center', justifyContent: 'center' }}>
-                <Ionicons name="server-outline" size={22} color="#fff" />
-              </View>
+              <SettingTile icon="server-outline" size={44} iconSize={22} />
               <View style={{ flex: 1 }}>
                 <Txt weight="800" size="xl">{fmtBytes(sum.bytes + otherBytes)}</Txt>
                 <Txt size="sm" muted>{usedByLabel(sum.chats, tr('storage.usedBy'), tr('storage.usedByOne'))}</Txt>

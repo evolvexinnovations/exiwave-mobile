@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { deleteLocal } from '../features/chat/localMedia'
-import { View, Image, Pressable, Animated, PanResponder, Dimensions, Share, StatusBar, Modal, Platform, ToastAndroid, Alert } from 'react-native'
+import { View, Image, Pressable, Animated, PanResponder, Dimensions, Share, StatusBar, Modal, Platform, ToastAndroid, Alert, FlatList, ActivityIndicator, useWindowDimensions } from 'react-native'
 import * as MediaLibrary from 'expo-media-library/legacy'
 import { namedCopy } from '../features/files/namedCopy'
-import { useMessageStore } from '../features/chat/messageStore'
+import { useMessageStore, type ChatMessage } from '../features/chat/messageStore'
+import { useTransferMedia } from '../features/chat/attachments'
 import { useChatExtras } from '../features/chat/chatExtras'
 import { useViewerAction, viewerMenu, type ViewerAction } from '../features/chat/viewerActions'
 import { useExiHandoff } from '../features/exi/exiHandoff'
@@ -23,7 +24,30 @@ import { useScreenGuard } from '../core/screenGuard'
  */
 export default function MediaViewer() {
   const router = useRouter()
-  const { uri, mime, name, once, tid, fname, ck, mid, who } = useLocalSearchParams<{ uri: string; mime?: string; name?: string; once?: string; tid?: string; fname?: string; ck?: string; mid?: string; who?: string }>()
+  const params = useLocalSearchParams<{ uri: string; mime?: string; name?: string; once?: string; tid?: string; fname?: string; ck?: string; mid?: string; who?: string; plain?: string; ids?: string }>()
+  const { once, ck, who, plain, ids } = params
+  // 29 Dec (tester row 56): opened from an album — swipe left / right through its photos and videos, in order.
+  const idList = useMemo<string[]>(() => { try { const v = JSON.parse(ids ?? '[]'); return Array.isArray(v) ? v.map(String) : [] } catch { return [] } }, [ids])
+  const convMsgs = useMessageStore((s) => (ck && idList.length > 1 ? s.byConversation[ck] : undefined))
+  const pages = useMemo(() => {
+    if (idList.length < 2) return []
+    const byId = new Map((convMsgs ?? []).map((m) => [m.id, m] as const))
+    return idList.map((x) => byId.get(x)).filter((m): m is ChatMessage => !!m && !m.deleted)
+  }, [convMsgs, idList])
+  const gallery = pages.length > 1 && once !== '1'
+  const startPage = Math.max(0, pages.findIndex((m) => m.id === params.mid))
+  const [page, setPage] = useState(startPage)
+  const [pageUris, setPageUris] = useState<Record<string, string>>({})
+  const [zoomed, setZoomed] = useState(false)
+  const cur = gallery ? pages[Math.min(page, pages.length - 1)] : null
+  const mid = cur ? cur.id : params.mid
+  const uri = cur ? (pageUris[cur.id] ?? (cur.id === params.mid ? params.uri : '')) : params.uri
+  const mime = cur ? (cur.body.mimeType ?? '') : params.mime
+  const name = cur ? (cur.body.fileName ?? '') : params.name
+  const fname = cur ? (cur.body.fileName ?? '') : params.fname
+  const tid = cur ? (cur.body.transferId ?? '') : params.tid
+  // 28 Dec (channel photo / cover): a plain picture — title, Download, Share; no Edit / Sticker / Exi menu.
+  const plainPic = plain === '1'
   const v = useViewer1215T()
   const [menuOpen, setMenuOpen] = useState(false)
   // 15 Dec (owner, WhatsApp screenshot): opened from a chat message → its sender + time, Save, Forward and a ⋮ menu.
@@ -35,7 +59,7 @@ export default function MediaViewer() {
   useEffect(() => () => { if (viewOnce && tid) { try { deleteLocal(tid, fname || undefined) } catch { /* already gone */ } } }, [viewOnce, tid, fname])
   const isVideo = (mime ?? '').startsWith('video/')
   const isImage = !isVideo
-  const items = viewerMenu({ image: isImage, mine: !!msg?.fromMe, hasMessage: !!msg, viewOnce })
+  const items = plainPic ? [] : viewerMenu({ image: isImage, mine: !!msg?.fromMe, hasMessage: !!msg, viewOnce })
   const toast = (t: string) => { if (Platform.OS === 'android') ToastAndroid.show(t, ToastAndroid.SHORT); else Alert.alert(t) }
   const back = (action: ViewerAction) => { setMenuOpen(false); if (ck && mid) useViewerAction.getState().request(ck, mid, action); router.back() }
   async function share() {
@@ -64,10 +88,13 @@ export default function MediaViewer() {
   return (
     <View style={{ flex: 1, backgroundColor: '#000' }}>
       <StatusBar hidden />
-      {isVideo ? <VideoPane uri={uri!} /> : <ZoomImage uri={uri!} />}
+      {gallery
+        ? <GalleryPager pages={pages} start={startPage} ck={ck!} page={page} onPage={(i) => { setPage(i); setZoomed(false) }} zoomed={zoomed} onZoom={setZoomed}
+            onUri={(id, u) => setPageUris((m) => (m[id] === u ? m : { ...m, [id]: u }))} />
+        : isVideo ? <VideoPane uri={uri!} /> : <ZoomImage uri={uri!} />}
       <View style={{ position: 'absolute', top: 36, left: 12, right: 12, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
         <Pressable onPress={() => router.back()} hitSlop={10} accessibilityRole="button" accessibilityLabel="Back" style={btn}>
-          <Ionicons name={msg ? 'arrow-back' : 'close'} size={24} color="#fff" />
+          <Ionicons name={msg || plainPic ? 'arrow-back' : 'close'} size={24} color="#fff" />
         </Pressable>
         <View style={{ flex: 1 }}>
           <Txt color="#fff" weight="600" numberOfLines={1}>{msg ? (msg.fromMe ? v('vw15.you') : (who || name || '')) : (name ?? '')}</Txt>
@@ -75,6 +102,9 @@ export default function MediaViewer() {
         </View>
         {!viewOnce && <Pressable onPress={() => { void saveToPhone() }} hitSlop={10} accessibilityRole="button" accessibilityLabel={v('vw15.save')} style={btn}>
           <Ionicons name="download-outline" size={22} color="#fff" />
+        </Pressable>}
+        {plainPic && <Pressable onPress={() => { void share() }} hitSlop={10} accessibilityRole="button" accessibilityLabel={v('vw15.share')} style={btn}>
+          <Ionicons name="share-social-outline" size={22} color="#fff" />
         </Pressable>}
         {!viewOnce && !!msg && <Pressable onPress={() => back('forward')} hitSlop={10} accessibilityRole="button" accessibilityLabel={v('vw15.forward')} style={btn}>
           <Ionicons name="arrow-redo-outline" size={22} color="#fff" />
@@ -108,30 +138,80 @@ function VideoPane({ uri }: { uri: string }) {
 }
 
 /** Pinch/pan/double-tap zoom without extra native deps (PanResponder + Animated). */
-function ZoomImage({ uri }: { uri: string }) {
+function ZoomImage({ uri, pager, onZoom }: { uri: string; pager?: boolean; onZoom?: (zoomed: boolean) => void }) {
   const { width, height } = Dimensions.get('window')
   // Created once per image; the gesture code lives in zoomResponder (outside render).
   const [scale] = useState(() => new Animated.Value(1))
   const [tx] = useState(() => new Animated.Value(0))
   const [ty] = useState(() => new Animated.Value(0))
   const [, force] = useState(0)
-  const [pan] = useState(() => zoomResponder({ scale, tx, ty, width, height, onToggle: () => force((n) => n + 1) }))
+  const [pan] = useState(() => zoomResponder({ scale, tx, ty, width, height, pager, onToggle: (z) => { force((n) => n + 1); onZoom?.(z) } }))
 
   return (
-    <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }} {...pan.panHandlers}>
-      <Animated.Image source={{ uri }} resizeMode="contain" style={{ width, height, transform: [{ translateX: tx }, { translateY: ty }, { scale }] }} />
+    <View style={{ width, flex: 1, alignItems: 'center', justifyContent: 'center' }} {...pan.responder.panHandlers}>
+      {/* In an album, a one-finger swipe pages (the list scrolls); double-tap and pinch still zoom. */}
+      <Pressable disabled={!pager} onPress={pan.tap} style={{ width, height }}>
+        <Animated.Image source={{ uri }} resizeMode="contain" style={{ width, height, transform: [{ translateX: tx }, { translateY: ty }, { scale }] }} />
+      </Pressable>
+    </View>
+  )
+}
+
+/** 29 Dec (row 56): the album's items side by side; each page loads its own file. */
+function GalleryPager({ pages, start, ck, page, onPage, zoomed, onZoom, onUri }: { pages: ChatMessage[]; start: number; ck: string; page: number; onPage: (i: number) => void; zoomed: boolean; onZoom: (z: boolean) => void; onUri: (id: string, uri: string) => void }) {
+  const { width } = useWindowDimensions()
+  return (
+    <FlatList
+      data={pages}
+      horizontal
+      pagingEnabled
+      scrollEnabled={!zoomed}
+      showsHorizontalScrollIndicator={false}
+      keyExtractor={(m) => m.id}
+      initialScrollIndex={start}
+      getItemLayout={(_, i) => ({ length: width, offset: width * i, index: i })}
+      onMomentumScrollEnd={(e) => { const i = Math.round(e.nativeEvent.contentOffset.x / width); if (i !== page && i >= 0 && i < pages.length) onPage(i) }}
+      windowSize={3}
+      initialNumToRender={1}
+      style={{ flex: 1 }}
+      renderItem={({ item, index }) => <GalleryPage msg={item} ck={ck} active={index === page} onZoom={onZoom} onUri={onUri} />}
+    />
+  )
+}
+
+function GalleryPage({ msg, ck, active, onZoom, onUri }: { msg: ChatMessage; ck: string; active: boolean; onZoom: (z: boolean) => void; onUri: (id: string, uri: string) => void }) {
+  const { width } = useWindowDimensions()
+  const b = msg.body
+  const { uri, loading, needsTap, download } = useTransferMedia(b.transferId, b.mimeType, msg.localUri, b.fileName, ck)
+  useEffect(() => { if (uri) onUri(msg.id, uri) }, [uri, msg.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  const isVideo = (b.mimeType ?? '').startsWith('video/')
+  return (
+    <View collapsable={false} style={{ width, flex: 1, alignItems: 'center', justifyContent: 'center' }}>
+      {uri ? (isVideo ? (active ? <View style={{ width, flex: 1 }}><VideoPane uri={uri} /></View> : <Ionicons name="play-circle" size={64} color="rgba(255,255,255,0.85)" />)
+        : <ZoomImage key={uri} uri={uri} pager onZoom={active ? onZoom : undefined} />)
+        : needsTap ? <Pressable onPress={download} accessibilityRole="button" hitSlop={12}><Ionicons name="download-outline" size={44} color="#fff" /></Pressable>
+        : loading ? <ActivityIndicator color="#fff" /> : <Ionicons name="image-outline" size={44} color="rgba(255,255,255,0.5)" />}
     </View>
   )
 }
 
 /** Gesture state for ZoomImage: plain mutable values touched only from gesture callbacks. */
-function zoomResponder({ scale, tx, ty, width, height, onToggle }: { scale: Animated.Value; tx: Animated.Value; ty: Animated.Value; width: number; height: number; onToggle: () => void }) {
+function zoomResponder({ scale, tx, ty, width, height, pager, onToggle }: { scale: Animated.Value; tx: Animated.Value; ty: Animated.Value; width: number; height: number; pager?: boolean; onToggle: (zoomed: boolean) => void }) {
   const st = { scale: 1, tx: 0, ty: 0, startDist: 0, startScale: 1, startTx: 0, startTy: 0, lastTap: 0 }
   const clamp = (s: number) => Math.max(1, Math.min(5, s))
   const dist = (t: readonly { pageX: number; pageY: number }[]) => Math.hypot(t[0].pageX - t[1].pageX, t[0].pageY - t[1].pageY)
-  return PanResponder.create({
-    onStartShouldSetPanResponder: () => true,
-    onMoveShouldSetPanResponder: (_, g) => Math.abs(g.dx) > 2 || Math.abs(g.dy) > 2 || g.numberActiveTouches === 2,
+  const springTo = (next: number) => Animated.parallel([Animated.spring(scale, { toValue: next, useNativeDriver: true }), Animated.spring(tx, { toValue: 0, useNativeDriver: true }), Animated.spring(ty, { toValue: 0, useNativeDriver: true })]).start()
+  /** Album pages: a tap — two within 280 ms toggle 1× ↔ 2.5×. */
+  const tap = () => {
+    const now = Date.now()
+    if (now - st.lastTap < 280) { const next = st.scale > 1 ? 1 : 2.5; st.scale = next; st.tx = 0; st.ty = 0; springTo(next); st.lastTap = 0; onToggle(next > 1); return }
+    st.lastTap = now
+  }
+  const responder = PanResponder.create({
+    // In an album a single finger at 1× belongs to the page swipe; zoomed or two fingers, it's ours.
+    onStartShouldSetPanResponder: (e) => !pager || st.scale > 1 || e.nativeEvent.touches.length >= 2,
+    onMoveShouldSetPanResponder: (_, g) => g.numberActiveTouches === 2 || ((!pager || st.scale > 1) && (Math.abs(g.dx) > 2 || Math.abs(g.dy) > 2)),
+    onPanResponderTerminationRequest: () => !pager || st.scale <= 1,
     onPanResponderGrant: (e) => {
       st.startTx = st.tx; st.startTy = st.ty; st.startScale = st.scale
       const touches = e.nativeEvent.touches
@@ -142,7 +222,7 @@ function zoomResponder({ scale, tx, ty, width, height, onToggle }: { scale: Anim
         const next = st.scale > 1 ? 1 : 2.5
         st.scale = next; st.tx = 0; st.ty = 0
         Animated.parallel([Animated.spring(scale, { toValue: next, useNativeDriver: true }), Animated.spring(tx, { toValue: 0, useNativeDriver: true }), Animated.spring(ty, { toValue: 0, useNativeDriver: true })]).start()
-        st.lastTap = 0; onToggle(); return
+        st.lastTap = 0; onToggle(next > 1); return
       }
       st.lastTap = now
     },
@@ -162,7 +242,9 @@ function zoomResponder({ scale, tx, ty, width, height, onToggle }: { scale: Anim
     },
     onPanResponderRelease: () => {
       st.startDist = 0
-      if (st.scale <= 1.02) { st.scale = 1; st.tx = 0; st.ty = 0; Animated.parallel([Animated.spring(scale, { toValue: 1, useNativeDriver: true }), Animated.spring(tx, { toValue: 0, useNativeDriver: true }), Animated.spring(ty, { toValue: 0, useNativeDriver: true })]).start() }
+      if (st.scale <= 1.02) { st.scale = 1; st.tx = 0; st.ty = 0; springTo(1) }
+      onToggle(st.scale > 1)
     }
   })
+  return { responder, tap }
 }

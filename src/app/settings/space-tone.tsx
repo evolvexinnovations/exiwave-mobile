@@ -5,7 +5,7 @@ import { useSpacePrefs } from '../../features/spaces/spacePrefs'
 import { SpaceScreen, OptionCard, SaveBar, type Option } from '../../features/spaces/SpaceParts'
 import { TONE_LABEL } from '../../features/spaces/labels'
 import { applySpaceSound } from '../../features/spaces/spaceSound'
-import { playFile } from '../../features/notifications/NotifParts'
+import { previewTone } from '../../features/notifications/NotifParts'
 import type { Space, SpaceTone } from '../../features/spaces/spaceModel'
 
 /** Sound files bundled with the app (assets/sounds), for the preview when a tone is picked. */
@@ -32,8 +32,10 @@ export default function SpaceTonePicker() {
   }))
   function pick(k: SpaceTone) {
     setValue(k)
-    const f = FILES[k === 'default' ? DEFAULT_FILE[space] : k]
-    if (f) playFile(f)
+    const key = k === 'default' ? DEFAULT_FILE[space] : k
+    const f = FILES[key]
+    // 29 Dec (row 40): on the notification volume, like the real alert (see previewTone).
+    if (f) previewTone(key === 'personal' || key === 'group' || key === 'community' ? key : null, f)
   }
   return (
     <SpaceScreen title={sp(space === 'channels' ? 'sp.tone.alert' : 'sp.tone.title')} sub={sp('sp.tone.hint')}

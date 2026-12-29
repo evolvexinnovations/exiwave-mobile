@@ -82,7 +82,9 @@ export function toApiError(error: unknown): ApiError | UserFacingError {
   const status = e.response.status ?? 500
   const body = e.response.data
   const code = body?.errorCode ?? null
-  const kind = (code && CODE_TO_KIND[code]) || statusToKind(status)
+  // 29 Dec (two-phone test): a 403 with no ExiWave error code never came from our server — it is the AWS firewall's
+  // rate limit in front of it. Treat it as "busy, try again" (retried on a timer), not as a permanent refusal.
+  const kind = (code && CODE_TO_KIND[code]) || (status === 403 && !code ? 'RATE_LIMITED' : statusToKind(status))
   const trusted = kind !== 'SERVER' && kind !== 'NETWORK' && code != null
   const message = trusted && body?.message ? body.message : isServerUnavailable(status) && kind === 'SERVER' ? netNow('net.err.server') : defaultMessage(kind)
   return new ApiError(message, kind, code, status, body?.reference ?? null, body?.details)

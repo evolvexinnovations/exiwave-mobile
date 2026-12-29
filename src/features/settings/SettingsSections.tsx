@@ -1,4 +1,5 @@
 import { View, Switch, Alert, Pressable, Linking } from 'react-native'
+import { useSec1228T } from '../../core/i18n/extra/sec1228'
 import * as WebBrowser from 'expo-web-browser'
 import { useSecT } from '../../core/i18n/extra/security1203'
 import { useS4T } from '../../core/i18n/extra/sip1204'
@@ -118,6 +119,9 @@ export function SectionBody({ id }: { id: SettingsSectionId }) {
   const setSaveToGallery = useAppPrefs((s) => s.setSaveToGallery)
   const blockScreenshots = useAppPrefs((s) => s.blockScreenshots)
   const setBlockScreenshots = useAppPrefs((s) => s.setBlockScreenshots)
+  const showSecurityNotices = useAppPrefs((s) => s.showSecurityNotices)
+  const setShowSecurityNotices = useAppPrefs((s) => s.setShowSecurityNotices)
+  const sec28 = useSec1228T()
   const themeMode = useAppPrefs((s) => s.themeMode)
   const colorStyle = useAppPrefs((s) => s.colorStyle)
   const professionalMode = useAppPrefs((s) => s.professionalMode)
@@ -161,6 +165,8 @@ export function SectionBody({ id }: { id: SettingsSectionId }) {
           <NavItem icon="download" label={par('par.ad.title')} onPress={() => router.push('/settings/media' as never)} />
           <Sep />
           <ToggleItem icon="eye-off" label={tr('settings.blockScreenshots')} hint={tr('settings.blockScreenshotsHint')} value={blockScreenshots} onChange={setBlockScreenshots} />
+          <Sep />
+          <ToggleItem icon="shield-checkmark-outline" label={sec28('sec.show')} hint={sec28('sec.show.sub')} value={showSecurityNotices} onChange={setShowSecurityNotices} />
         </>
       )
     case 'account':

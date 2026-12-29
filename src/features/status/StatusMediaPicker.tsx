@@ -270,7 +270,7 @@ export function StatusMediaPicker({ mode, tools, onPick, onPickMany, onCamera, o
       columnWrapperStyle={{ gap: GAP }}
       contentContainerStyle={{ paddingHorizontal: PAD, gap: GAP, paddingBottom: 12 }}
       ListHeaderComponent={
-        <View>
+        <View collapsable={false}>
           {toolsRow}
           {/* All · Recent · Screenshots · Albums (5 Dec mockup) */}
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ paddingHorizontal: 8, paddingBottom: 10, gap: 8 }}>

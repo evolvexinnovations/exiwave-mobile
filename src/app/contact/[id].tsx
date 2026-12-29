@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useR5T } from '../../core/i18n/extra/r1205'
 import { presenceApi } from '../../modules/presence'
+import { optionsAlert } from '../../ui/OptionsAlert'
 import { useMessageStore } from '../../features/chat/messageStore'
 import { useMediaVisibility, type MediaVisibility } from '../../features/chat/mediaVisibility'
 import { useAppPrefs } from '../../core/prefs/appPrefs'
@@ -30,7 +31,6 @@ import { useT } from '../../core/i18n'
 import { useFxhT } from '../../core/i18n/extra/fixesHome'
 import { useRConT } from '../../core/i18n/extra/r1123Contacts'
 import { useNotif1215T } from '../../core/i18n/extra/notif1215'
-import { useStorageRow } from '../../features/chat/useStorageRow'
 import { useChatPrefs, disappearLabel } from '../../features/chat/chatPrefs'
 import { useSavedContacts } from '../../features/contacts/savedContacts'
 import { usePhonebook } from '../../features/contacts/phonebook'
@@ -38,7 +38,9 @@ import { useCommonGroups } from '../../features/contacts/commonGroups'
 import { saveContactEverywhere } from '../../features/contacts/addContact'
 import { showSaveOutcome } from '../../features/contacts/saveOutcomeAlert'
 import { contactTitle, isUnknownNumber } from '../../features/contacts/contactInfoModel'
-import { VerifiedMark, BADGE_SIZE } from '../../features/verified/VerifiedBadge'
+import { VerifiedMark, VerifiedBadge, BADGE_SIZE } from '../../features/verified/VerifiedBadge'
+import { useBusinessOf } from '../../features/business/useBusiness'
+import { useT1229 } from '../../core/i18n/extra/tester1229'
 
 /**
  * Contact Info (WhatsApp-style), reached from the chat header's name/photo. Holds the chat options that
@@ -61,11 +63,12 @@ export default function ContactInfo() {
   const key = `direct:${id}`
   // 2 Dec: your own info (from Message yourself) — no calling, blocking or reporting yourself (seen on the phone).
   const isSelf = useAuthStore((s) => !!id && s.userId === id)
+  const business = useBusinessOf(isSelf ? null : id)
+  const t9 = useT1229()
   const { byId } = useContacts()
   const contact = id ? byId.get(id) : undefined
   const startCall = useCallStore((s) => s.startOutgoing)
   const [renaming, setRenaming] = useState(false)
-  const storage = useStorageRow(key)
   const saved = useSavedContacts((st) => st.items.find((x) => x.userId === id))
   const pbName = usePhonebook((s) => (id ? s.names[id] : undefined))
   const common = useCommonGroups(id)
@@ -92,10 +95,13 @@ export default function ContactInfo() {
   const globalSave = useAppPrefs((s) => s.saveToGallery)
   function chooseVisibility() {
     const setV = (v: MediaVisibility) => useMediaVisibility.getState().set(`direct:${id}`, v)
-    Alert.alert(r5('r5.ci.visibility'), r5('r5.ci.visibilityHint'), [
+    // 28 Dec (tester row 10): a plain 3-button alert can't be dismissed on Android, so swiping back looked frozen.
+    // The options sheet (4 choices incl. Cancel) closes on back / swipe / tapping outside.
+    optionsAlert(r5('r5.ci.visibility'), r5('r5.ci.visibilityHint'), [
       { text: r5('r5.ci.default', { v: globalSave ? r5('r5.ci.on') : r5('r5.ci.off') }), onPress: () => setV('default') },
       { text: r5('r5.ci.on'), onPress: () => setV('on') },
       { text: r5('r5.ci.off'), onPress: () => setV('off') },
+      { text: tr('common.cancel'), style: 'cancel' },
     ])
   }
 
@@ -171,9 +177,24 @@ export default function ContactInfo() {
           {/* 11 Dec: blue verified badge (server-driven, see features/verified) next to the name, profile size. */}
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, marginTop: 8, maxWidth: '100%' }}>
             <Txt size="xl" weight="800" style={{ textAlign: 'center', flexShrink: 1 }} numberOfLines={2} selectable>{name}</Txt>
-            <VerifiedMark userId={id} size={BADGE_SIZE.profile} />
+            {business?.verified ? <VerifiedBadge size={BADGE_SIZE.profile} /> : <VerifiedMark userId={id} size={BADGE_SIZE.profile} />}
           </View>
-          {!!number && name !== number && <Txt muted selectable>{number}</Txt>}
+          {/* 29 Dec (tester row 62): a business shows "Business account" and, when ExiWave verified it, the blue "Verified business". */}
+          {!!business && (
+            <Row gap={8} style={{ flexWrap: 'wrap', justifyContent: 'center', marginTop: 2 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, height: 28, borderRadius: 14, backgroundColor: t.colors.accentSoft, borderWidth: 1, borderColor: t.colors.glassBorder }}>
+                <Ionicons name="briefcase-outline" size={14} color={t.colors.primary} />
+                <Txt size="sm" weight="700" color={t.colors.primary}>{t9('ci.bizAccount')}</Txt>
+              </View>
+              {business.verified && (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, height: 28, borderRadius: 14, backgroundColor: 'rgba(29,124,242,0.10)' }}>
+                  <VerifiedBadge size={15} />
+                  <Txt size="sm" weight="700" color="#1D7CF2">{t9('ci.verifiedBiz')}</Txt>
+                </View>
+              )}
+            </Row>
+          )}
+          {!!number && name !== number && !business && <Txt muted selectable>{number}</Txt>}
           {unknown && <Txt size="sm" faint>{rc('rcon.info.notSaved')}</Txt>}
           {/* Your private note, from "Save contact" (kept on this phone). */}
           {!!saved?.note && <Row gap={6} style={{ marginTop: 4, paddingHorizontal: t.spacing.xl }}><Ionicons name="document-text-outline" size={14} color={t.colors.textFaint} /><Txt muted size="sm" style={{ flexShrink: 1 }}>{saved.note}</Txt></Row>}
@@ -182,9 +203,10 @@ export default function ContactInfo() {
         {/* Quick actions — 17 Dec (tester TC13): Message · Audio · Video only (Search removed; search stays in the chat's ⋮ menu). */}
         <Row style={{ justifyContent: 'center', gap: t.spacing.xl * 1.5, paddingBottom: t.spacing.lg, flexWrap: 'wrap' }}>
           <Action icon="chatbubble" label={tr('common.message')} color={FEATURE.chats} onPress={() => router.dismissTo({ pathname: '/chat/[id]', params: { id: id!, kind: 'direct' } })} />
-          {!isSelf && <Action icon="call" label={tr('contact.audio')} color={FEATURE.calls} onPress={() => startCall(id!, 'AUDIO')} />}
-          {FEATURES.videoCalls && !isSelf && <Action icon="videocam" label={tr('contact.video')} color={FEATURE.calls} onPress={() => startCall(id!, 'VIDEO')} />}
-          {unknown && !isSelf && <Action icon="person-add" label={rc('rcon.info.addToContacts')} color={FEATURE.circles} onPress={addToContacts} />}
+          {/* 29 Dec (tester row 62): a business can't be called or saved as a contact. */}
+          {!isSelf && !business && <Action icon="call" label={tr('contact.audio')} color={FEATURE.calls} onPress={() => startCall(id!, 'AUDIO')} />}
+          {FEATURES.videoCalls && !isSelf && !business && <Action icon="videocam" label={tr('contact.video')} color={FEATURE.calls} onPress={() => startCall(id!, 'VIDEO')} />}
+          {unknown && !isSelf && !business && <Action icon="person-add" label={rc('rcon.info.addToContacts')} color={FEATURE.circles} onPress={addToContacts} />}
         </Row>
 
         <Card style={{ marginHorizontal: t.spacing.lg, padding: 0, overflow: 'hidden', marginBottom: t.spacing.md }}>
@@ -195,8 +217,7 @@ export default function ContactInfo() {
           <Divider />
           <MenuItem icon="share-outline" label={par('par.export')} onPress={() => { void exportConversation(key, name, () => name) }} />
           <Divider />
-          <MenuItem icon="server-outline" label={storage} onPress={() => router.push({ pathname: '/settings/storage', params: { focus: key } })} />
-          <Divider />
+          {/* 29 Dec (tester): no "Storage used" on info pages — it lives in Settings → Storage. */}
           <MenuItem icon="image-outline" label={r5('r5.ci.visibility')} value={visibility === 'on' ? r5('r5.ci.on') : visibility === 'off' ? r5('r5.ci.off') : r5('r5.ci.default', { v: globalSave ? r5('r5.ci.on') : r5('r5.ci.off') })} onPress={chooseVisibility} />
           <Divider />
           <MenuItem icon="bookmark-outline" label={r5('r5.ci.kept')} value={keptCount > 0 ? String(keptCount) : undefined} onPress={() => router.push({ pathname: '/starred', params: { key, kept: '1' } } as never)} />
@@ -232,6 +253,8 @@ export default function ContactInfo() {
         </Card>
         {!isSelf && <>
 
+        {/* 29 Dec (tester row 64): no Groups in common for a business account. */}
+        {!business && (<>
         {/* Groups in common (row 72): "Evolve X Innovations" or "No common groups". */}
         <Txt muted weight="700" size="sm" style={{ paddingHorizontal: t.spacing.lg + 4, paddingBottom: 6 }}>{rc('rcon.info.commonTitle')}</Txt>
         <Card style={{ marginHorizontal: t.spacing.lg, padding: 0, overflow: 'hidden', marginBottom: t.spacing.md }}>
@@ -252,6 +275,7 @@ export default function ContactInfo() {
                 </View>
               ))}
         </Card>
+        </>)}
 
         <Card style={{ marginHorizontal: t.spacing.lg, padding: 0, overflow: 'hidden' }}>
           {unknown

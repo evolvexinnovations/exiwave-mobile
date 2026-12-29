@@ -208,10 +208,17 @@ async function doBackup(userId: string, which: { cloud: boolean; local: boolean 
  * Run whatever is due: the cloud schedule (daily/weekly/monthly) and the nightly local copy.
  * Called on app start/foreground AND by the background task while the app is closed. Never throws.
  */
+/**
+ * 29 Dec (tester row 44): while the Restore screen is open no automatic backup starts - it locked the password field,
+ * and a backup of a phone that hasn't restored yet would replace the real backup with an almost empty one.
+ */
+let restoreScreenOpen = false
+export function setRestoreScreenOpen(open: boolean): void { restoreScreenOpen = open }
+
 export async function maybeAutoBackup(userId: string): Promise<void> {
   try {
     const s = useBackupStore.getState()
-    if (s.running || !(await hasBackupPassword(userId))) return
+    if (restoreScreenOpen || s.running || !(await hasBackupPassword(userId))) return
     const cloudDue = (await driveBackupOn()) && isBackupDue(s.frequency, s.lastBackupAt)
     const localDue = !!s.localFolderUri && isBackupDue('daily', s.lastLocalBackupAt)
     if (cloudDue) await runBackup(userId)          // includes the local copy

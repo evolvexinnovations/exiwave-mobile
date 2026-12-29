@@ -9,7 +9,7 @@ import { useTheme } from '../ui/theme'
 import { businessApi } from '../modules/business'
 import { useBizT } from '../core/i18n/extra/business'
 import { useBusinessesOn } from '../features/appFeatures/appFeatures'
-import { CategoryTick, tickColor as tickColorOf } from '../features/business/categoryTick'
+import { CategoryTick } from '../features/business/categoryTick'
 import { getPendingShare, setPendingShare, subscribePendingShare } from '../features/share/shareModel'
 import { sendShareToChats } from '../features/share/shareSend'
 import { useRMiscT } from '../core/i18n/extra/r1116Misc'
@@ -82,14 +82,11 @@ export default function Businesses() {
                   <Txt weight="700" numberOfLines={1}>{item.displayName}</Txt>
                   {item.verified && <CategoryTick category={item.category} fallback={t.colors.success} label={item.categoryLabel ? `${biz('biz.verified')} · ${item.categoryLabel}` : biz('biz.verified')} />}
                 </Row>
-                {item.verified && !!item.categoryLabel && <Txt size="xs" color={tickColorOf(item.category, t.colors.success)} numberOfLines={1}>{item.categoryLabel}</Txt>}
+                {item.verified && !!item.categoryLabel && <Txt size="xs" muted numberOfLines={1}>{item.categoryLabel}</Txt>}
                 <Txt size="sm" muted numberOfLines={1}>@{item.handle}{item.about ? ` · ${item.about}` : ''}</Txt>
                 {!item.available && <Txt size="xs" color={t.colors.danger}>{biz('biz.unavailable')}</Txt>}
               </View>
-              <Pressable onPress={() => router.push({ pathname: '/shop/[handle]', params: { handle: item.handle } })} hitSlop={8} accessibilityRole="button"
-                accessibilityLabel={`${biz('biz.shop')} ${item.displayName}`} style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 14, backgroundColor: t.colors.accentSoft }}>
-                <Row gap={4}><Ionicons name="storefront-outline" size={16} color={t.colors.primary} /><Txt size="sm" weight="700" color={t.colors.primary}>{biz('biz.shop')}</Txt></Row>
-              </Pressable>
+              {/* 24 Dec (owner): no Shop button in the list; tapping the row opens the chat. */}
               <Ionicons name="chatbubble-ellipses-outline" size={20} color={t.colors.primary} />
             </Row>
           </Pressable>

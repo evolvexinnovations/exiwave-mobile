@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage'
+import { useSec1228T } from '../core/i18n/extra/sec1228'
 import { useEffect, useState } from 'react'
 import { View, ScrollView, Pressable, Alert, ActivityIndicator } from 'react-native'
 import { useRouter, useLocalSearchParams } from 'expo-router'
@@ -11,7 +12,7 @@ import { restoreSkipKey, skippedMarker } from '../features/backup/restoreOffer'
 import { forgetInstallEpoch } from '../core/install/installEpoch'
 import { queryClient } from '../core/query'
 import { useBackupStore } from '../features/backup/backupStore'
-import { runRestore, targetFor, oldExiwaveBackup, type RestoreSource } from '../features/backup/backup'
+import { runRestore, targetFor, oldExiwaveBackup, type RestoreSource, setRestoreScreenOpen } from '../features/backup/backup'
 import { isGoogleDriveConfigured, isGoogleDriveLinked, linkGoogleDrive } from '../features/backup/googleDrive'
 import { isLocalBackupSupported, pickLocalBackupFolder, localBackupInfo } from '../features/backup/localBackup'
 import { humanSize } from '../features/chat/attachments'
@@ -39,6 +40,8 @@ export default function RestoreBackup() {
   const userId = useAuthStore((s) => s.userId) ?? ''
   const savedFolder = useBackupStore((s) => s.localFolderUri)
   const running = useBackupStore((s) => s.running)
+  const s28 = useSec1228T()
+  useEffect(() => { setRestoreScreenOpen(true); return () => setRestoreScreenOpen(false) }, [])
   const progress = useBackupStore((s) => s.progress)
 
   // 15 Dec: Google Drive / a folder on this phone; ExiWave cloud only for an older backup that's still there.
@@ -110,7 +113,7 @@ export default function RestoreBackup() {
 
   return (
     <Screen>
-      <ScrollView contentContainerStyle={{ padding: t.spacing.lg, gap: t.spacing.lg, paddingTop: t.spacing.xl }}>
+      <ScrollView contentContainerStyle={{ padding: t.spacing.lg, gap: t.spacing.lg, paddingTop: t.spacing.xl }} keyboardShouldPersistTaps="handled">
         <View style={{ alignItems: 'center', gap: 10 }}>
           <View style={{ width: 72, height: 72, borderRadius: 36, backgroundColor: FEATURE.calls, alignItems: 'center', justifyContent: 'center' }}>
             <Ionicons name="cloud-download" size={34} color="#fff" />
@@ -141,7 +144,11 @@ export default function RestoreBackup() {
         {haveBackup && (
           <Card style={{ gap: 12 }}>
             <Field label={useKey ? tr('restore.keyLabel') : tr('restore.pwdLabel')} value={secret} onChangeText={setSecret}
-              secureTextEntry={!useKey} autoCapitalize="none" autoCorrect={false} autoFocus editable={!busy && !running} />
+              secureTextEntry={!useKey} autoCapitalize="none" autoCorrect={false} autoFocus editable={!busy} />
+            {/* 29 Dec (tester row 44: "the keyboard doesn't open on the backup password"): the field was locked while ANY
+                backup ran - and right after signing in on a new phone the first daily backup starts by itself, so the
+                field couldn't be typed in. Only a restore in progress locks it now; Restore waits for the backup. */}
+            {running && !busy && <Row gap={8}><ActivityIndicator size="small" color={t.colors.primary} /><Txt size="xs" muted style={{ flex: 1 }}>{s28('rs.backupRunning')}</Txt></Row>}
             {useKey && secret.trim().length > 0 && (() => {
               // Live check: spaces don't matter — show whether a full key was recognised.
               const ok = !!recoveryStringToKey(secret)

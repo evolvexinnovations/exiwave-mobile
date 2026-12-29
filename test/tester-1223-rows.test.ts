@@ -11,7 +11,7 @@ const read = (p: string) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8
 const home = read('src/app/(tabs)/index.tsx')
 
 // rows 1–2: Circles ⋮ → Create Circle, My Invitations
-assert.deepEqual(tabMenuItems('communities'), ['createCircle', 'myInvitations', 'circleSettings', 'circleArchive'])
+assert.deepEqual(tabMenuItems('communities'), ['myInvitations', 'circleSettings', 'circleArchive']) // 24 Dec: Create circle left the ⋮
 assert.equal(tabMenuRoute('createCircle'), '/circles?create=1')
 assert.equal(tabMenuRoute('myInvitations'), '/circle-invitations')
 const inv = read('src/app/circle-invitations.tsx')
@@ -56,7 +56,7 @@ assert.ok(!read('src/app/new-chat.tsx').includes("tr('menu.newGroup')"))
 assert.ok(!home.slice(home.indexOf('function HomeMenu('), home.indexOf('return (', home.indexOf('function HomeMenu('))).includes("tr('menu.newGroup')"))
 
 // row 20: followed channels' Status on the Status tab, automatically (now real channel statuses, rows 36–43)
-assert.ok(read('src/features/status/StatusList.tsx').includes('<ChannelUpdates />'))
+assert.ok(read('src/features/status/StatusList.tsx').includes('<ChannelUpdates bare />')) // 29 Dec: under Recent updates
 const cu = read('src/features/status/ChannelUpdates.tsx')
 assert.ok(cu.includes('channelsApi.statusFeed') && cu.includes("pathname: '/channel-status'") && !cu.includes('Switch'))
 

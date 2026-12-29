@@ -13,8 +13,9 @@ export function tabMenuItems(segment: Segment): TabMenuItem[] | null {
   if (segment === 'status') return ['statusPrivacy', 'statusArchive', 'statusSettings']
   // 23 Dec (owner mockup "Groups Screen – 3 Dots Menu"): Create Group, Group Settings, Group Invites (+ Archived groups).
   if (segment === 'groups') return ['createGroup', 'groupSettings', 'groupInvites', 'groupArchive']
-  // 23 Dec (tester rows 1–2): Create Circle and My Invitations in the Circle tab's ⋮ menu.
-  if (segment === 'communities') return ['createCircle', 'myInvitations', 'circleSettings', 'circleArchive']
+  // 23 Dec (tester rows 1–2): My Invitations in the Circle tab's ⋮ menu. 24 Dec (owner): no Create circle in the ⋮ —
+  // the "+" button on the Circles tab opens the form.
+  if (segment === 'communities') return ['myInvitations', 'circleSettings', 'circleArchive']
   return null
 }
 

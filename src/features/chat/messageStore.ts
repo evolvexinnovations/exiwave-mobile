@@ -3,6 +3,7 @@ import { useWallpaperStore, saveWallpaperBytes, sharedWallpaperFrom, type Wallpa
 import { lkNow } from '../../core/i18n/extra/look1221'
 import { unreadableToAskAgain } from './askAgainModel'
 import { nextTimedRetry } from './sendRetry'
+import { nextNetworkRetry, staleFailed } from './sendRetryNet'
 import { ingestGroupEvent } from '../groups/membershipEvents'
 import { parseGroupEvent } from '../groups/groupModel'
 import { AppState } from 'react-native'
@@ -16,9 +17,10 @@ import { CHAT_TIMER, parseTimerEvent, timerLineId, serverLacksTimers } from './d
 import { timerEvent, timerSystem, timerPreviewKey, timerText, fillLine, mentionWire, privacyRefusal } from './r1123Model'
 import { rChat23Now } from '../../core/i18n/extra/r1123Chat'
 import { envelopeCodec, newClientMessageId, type MessageBody, type BusinessItem } from '../../core/crypto/envelope'
+import { mediaKindOf, previewKindOf } from './mediaKind'
 import { richPreview, uniqueChoices, type LocationPayload, type ContactPayload, type PollPayload } from './richKinds'
 import { applyLiveUpdate } from './liveLocationModel'
-import { sealForUsers, forgetDevices, E2EE_MARKER } from './secureSend'
+import { sealForUsers, forgetDevices, refreshKeys, E2EE_MARKER } from './secureSend'
 import { businessPreview } from '../business/businessKinds'
 import { saveLocal, saveLocalFromFile } from './localMedia'
 import { sealMediaAsync, openMediaBytesAsync, sealFileAsync, SEALED_NAME, SEALED_TYPE } from './mediaCrypto'
@@ -40,7 +42,8 @@ import { notifyIncoming, clearNotificationsFor, setUnreadBadge, previewOf, notif
 import { recordReactions } from '../home/reactionActivity'
 import { removeKeepingPlace, restoreInPlace, undoWindow, type Removed } from './deleteUndoModel'
 import type { ReactionEvent } from '../home/listModel'
-import type { InboundEnvelope } from '../../modules/types'
+import type { InboundEnvelope, SyncResponse } from '../../modules/types'
+import { applyResync, noteEnvelopes, pendingGaps } from './convSeq'
 import { queryClient } from '../../core/query'
 import { callsApi } from '../../modules/calls'
 import { callTargetOfKey } from './callTarget'
@@ -153,13 +156,25 @@ const resendServed = new Map<string, number>()
  * One-line description of a message for the chat list, notifications, reply quotes and forwards.
  * Rich kinds get an emoji summary ("📍 Location", "👤 Contact: Name", "📊 Poll: question").
  */
-export function describeMessage(m: Pick<ChatMessage, 'body' | 'deleted' | 'undecryptable'>, fallbacks: { deleted: string; undecryptable: string; attachment: string }): string {
+export function describeMessage(m: Pick<ChatMessage, 'body' | 'deleted' | 'undecryptable'>, fallbacks: { deleted: string; undecryptable: string; attachment: string; sticker?: string; gif?: string; photo?: string; video?: string; voice?: string; document?: string }): string {
   if (m.deleted) return fallbacks.deleted
   if (m.undecryptable) return fallbacks.undecryptable
   const rich = richPreview(m.body) ?? businessPreview(m.body)
   if (rich) return rich
+  // 28 Dec (tester row 9): a sticker / GIF says so in the Chats and Groups lists, never "Attachment".
+  const media = mediaKindOf(m.body)
+  if (media === 'sticker' && fallbacks.sticker) return fallbacks.sticker
+  if (media === 'gif' && fallbacks.gif) return fallbacks.gif
+  // 28 Dec (mockup): a photo / video / voice message / document without a caption says which (caption wins).
+  if (!m.body.text && m.body.transferId) {
+    const k = previewKindOf(m.body)
+    const word = k === 'photo' ? fallbacks.photo : k === 'video' ? fallbacks.video : k === 'voice' ? fallbacks.voice : k === 'document' ? fallbacks.document : undefined
+    if (word) return word
+  }
   return m.body.text || (m.body.transferId ? fallbacks.attachment : '')
 }
+
+export { mediaKindOf, previewKindOf }
 
 /** When a message self-destructs (ms epoch), or null if it doesn't. Timer runs from when it was sent. */
 export function expiresAtOf(m: ChatMessage): number | null {
@@ -197,6 +212,9 @@ interface MessageState {
   finalizeHides: () => void
   openKey: string | null
   hydrated: boolean
+  /** 28 Dec (tester row 11): saved messages have been read AND the first server sync since launch ran — until then a
+   *  chat that looks empty may just not be loaded yet (spinner, not "No messages yet"). */
+  loaded: boolean
   hydrate: () => Promise<void>
   reset: () => void
   setOpen: (key: string | null) => void
@@ -264,12 +282,24 @@ function stateRank(s: ChatMessage['state']): number {
 let convCache: { bc: Record<string, ChatMessage[]>; ok: string | null; out: Conversation[] } | null = null
 let msgCache: { bc: Record<string, ChatMessage[]>; map: Map<string, ChatMessage[]> } | null = null
 
+/**
+ * 28 Dec (owner: "if a user lost his/her messages and it shows waiting for this message it looks so messy").
+ * A message this phone can't decrypt (yet) is not shown - no "Waiting for this message" bubble, no chat-list preview,
+ * no unread count, no notification. It stays stored: the sender's phone is asked for a fresh copy (on arrival and each
+ * time the chat opens), and when that copy comes it appears in its place like any message. One that never becomes
+ * readable (e.g. sent before a reinstall without backup) simply never shows - like WhatsApp after a restore.
+ */
+export function shownInChat(m: Pick<ChatMessage, 'undecryptable'>): boolean {
+  return !m.undecryptable
+}
+
 function selectConversations(byConversation: Record<string, ChatMessage[]>, openKey: string | null): Conversation[] {
   return Object.entries(byConversation)
     .map(([key, msgs]): Conversation => {
-      const sorted = [...msgs].sort((a, b) => a.sentAt.localeCompare(b.sentAt))
+      // 28 Dec: a message this phone can't read yet isn't shown anywhere (see shownInChat).
+      const sorted = msgs.filter(shownInChat).sort((a, b) => a.sentAt.localeCompare(b.sentAt))
       const last = sorted[sorted.length - 1] ?? null
-      const unread = key === openKey ? 0 : msgs.filter((m) => !m.fromMe && m.state === 'delivered').length
+      const unread = key === openKey ? 0 : sorted.filter((m) => !m.fromMe && m.state === 'delivered').length
       const [kind, peerId] = key.split(':') as ['direct' | 'group', string]
       return { key, kind, peerId, lastMessage: last, unread }
     })
@@ -304,6 +334,7 @@ export const useMessageStore = create<MessageState>((set, get) => ({
   deleteUndo: null,
   openKey: null,
   hydrated: false,
+  loaded: false,
 
   async hydrate() {
     if (get().hydrated) return
@@ -332,13 +363,16 @@ export const useMessageStore = create<MessageState>((set, get) => ({
       // TC-258: anything whose time ran out while the app was closed goes before the chat is shown.
       get().sweepExpired()
     } catch { hydrating = false }
+    savedRead = true
+    markLoaded()
   },
 
   reset() {
     // Signing out: nothing waits for Undo any more (the local store is being cleared anyway).
     for (const p of pendingHides.values()) clearTimeout(p.timer)
     pendingHides.clear()
-    set({ byConversation: {}, openKey: null, hydrated: false, deleteUndo: null })
+    savedRead = false; firstSyncDone = false; staleScheduled = false; if (loadedCap) clearTimeout(loadedCap); loadedCap = null
+    set({ byConversation: {}, openKey: null, hydrated: false, loaded: false, deleteUndo: null })
   },
 
   setOpen(key) {
@@ -355,10 +389,12 @@ export const useMessageStore = create<MessageState>((set, get) => ({
     // One sync at a time: overlapping runs (socket nudge + foreground + push) would fetch the same
     // un-acked page twice and file/notify it twice.
     if (syncRunning) { syncAgain = true; return syncRunning }
+    // 29 Dec: once per sign-in, shortly after the first sync, settle own messages still marked "failed".
+    if (!staleScheduled) { staleScheduled = true; setTimeout(() => { void retryStaleFailed() }, 8000) }
     syncRunning = (async () => {
       try {
         do { syncAgain = false; await syncOnce() } while (syncAgain)
-      } finally { syncRunning = null }
+      } finally { syncRunning = null; firstSyncDone = true; markLoaded() }
     })()
     return syncRunning
   },
@@ -706,6 +742,8 @@ export const useMessageStore = create<MessageState>((set, get) => ({
   },
 
   async clearConversation(key) {
+    // 29 Dec (tester row 74): clearing a chat also hides its call cards (every place that clears a chat comes here).
+    try { (require('./clearedCalls') as typeof import('./clearedCalls')).useClearedCalls.getState().markCleared(key) } catch { /* tests */ } // eslint-disable-line @typescript-eslint/no-require-imports
     set((s) => { const next = { ...s.byConversation }; delete next[key]; return { byConversation: next } })
     await clearPersistedConversation(key)
     setUnreadBadge(get().unreadTotal())
@@ -817,7 +855,7 @@ export const useMessageStore = create<MessageState>((set, get) => ({
     if (!msgCache || msgCache.bc !== bc) msgCache = { bc, map: new Map<string, ChatMessage[]>() }
     let out = msgCache.map.get(key)
     if (!out) {
-      out = [...(bc[key] ?? [])].sort((a, b) => a.sentAt.localeCompare(b.sentAt))
+      out = (bc[key] ?? []).filter(shownInChat).sort((a, b) => a.sentAt.localeCompare(b.sentAt))
       msgCache.map.set(key, out)
     }
     return out
@@ -866,6 +904,16 @@ async function saveWithRetry(msgs: ChatMessage[]): Promise<boolean> {
   return false
 }
 
+// 28 Dec (tester row 11): see `loaded`. A failed first sync (offline) still counts, so the spinner never sticks;
+// a 6 s cap covers a sync that hangs.
+let savedRead = false
+let firstSyncDone = false
+let staleScheduled = false
+let loadedCap: ReturnType<typeof setTimeout> | null = null
+function markLoaded() {
+  if (!loadedCap) loadedCap = setTimeout(() => { if (!useMessageStore.getState().loaded) useMessageStore.setState({ loaded: true }) }, 6000)
+  if (savedRead && firstSyncDone && !useMessageStore.getState().loaded) useMessageStore.setState({ loaded: true })
+}
 let syncRunning: Promise<void> | null = null
 let syncAgain = false
 type Ack = { envelopeId: string; state: 'DELIVERED' | 'PERSISTED' | 'READ' }
@@ -883,6 +931,38 @@ function appActive(): boolean {
  * alone keeps them pending server-side, so every sync re-sent them (re-notifying, and filling the
  * 5,000 queue until new messages were dropped). The socket still gets DELIVERED for instant ticks.
  */
+/**
+ * 23 Dec (delivery reliability): where syncOnce's pages come from. First the device's queue (/messages/sync) until
+ * it's empty; then, if message numbers jumped in any chat (a message that should be here never arrived), up to five
+ * chats are asked again (/messages/resync) and only what's new on this phone is passed on. Returns null when done.
+ */
+function syncPager(): { next: () => Promise<SyncResponse | null> } {
+  let queueDone = false
+  let gapsLeft: { key: string; after: number }[] | null = null
+  return {
+    async next() {
+      if (!queueDone) {
+        const res = await messagingApi.sync(100)
+        if (res.envelopes.length === 0 || !res.hasMore) queueDone = true
+        noteEnvelopes(res.envelopes)
+        if (res.envelopes.length) return res
+      }
+      if (gapsLeft === null) gapsLeft = pendingGaps(5)
+      const g = gapsLeft.shift()
+      if (!g) return null
+      try {
+        const r = await messagingApi.resync(g.key, g.after)
+        const fresh = applyResync(g.key, r)
+        const last = Math.max(g.after, ...r.envelopes.map((e) => e.convSeq ?? 0))
+        if (r.hasMore && last > g.after) gapsLeft.unshift({ key: g.key, after: last })
+        return { envelopes: fresh, hasMore: true }
+      } catch {
+        return { envelopes: [], hasMore: true } // try this gap again on the next sync
+      }
+    }
+  }
+}
+
 async function syncOnce(): Promise<void> {
   const set = useMessageStore.setState as unknown as (fn: (s: MessageState) => Partial<MessageState>) => void
   const get = useMessageStore.getState
@@ -893,10 +973,12 @@ async function syncOnce(): Promise<void> {
   // message and they'd be acknowledged as unreadable — lost. Leave them on the server and try again shortly.
   if (myId && !rkeys) { scheduleKeyRetry(); return }
   const allAdditions: Record<string, ChatMessage[]> = {}
+  const pager = syncPager()
   for (let page = 0; page < MAX_SYNC_PAGES; page++) {
     let saveFailed = false
-    const res = await messagingApi.sync(100)
-    if (res.envelopes.length === 0) break
+    const res = await pager.next()
+    if (!res) break
+    if (res.envelopes.length === 0) continue
     const acks: Ack[] = []
     const additions: Record<string, ChatMessage[]> = {}
     const controls: Control[] = []
@@ -915,6 +997,8 @@ async function syncOnce(): Promise<void> {
     const visible = appActive()
     // Nothing on the server needs keeping once we've handled (or deliberately dropped) an envelope.
     const done = (env: InboundEnvelope) => acks.push({ envelopeId: env.envelopeId, state: 'PERSISTED' })
+    // Senders whose keys were looked up again this round (see the sender-identity check below).
+    const refreshedKeys = new Set<string>()
     for (const env of res.envelopes) {
       // Server metadata (receipts, group events) and empty envelopes must be acknowledged too.
       if (env.contentType === 'receipt') { receipts.push(env); done(env); continue }
@@ -993,8 +1077,20 @@ async function syncOnce(): Promise<void> {
       // same as an undecryptable message (no content shown, no sender attribution trusted) rather than
       // display it as a genuine message from them. A user we have no pinned keys for yet is unaffected
       // (TOFU) — nothing to compare against on the very first exchange.
-      const senderMismatch = !!opened && env.senderId !== myId
+      let senderMismatch = !!opened && env.senderId !== myId
         && checkSenderIdentity(useKeyWatch.getState().known[env.senderId], opened.senderIk) === 'mismatch'
+      // 28 Dec (owner: "if person A sends and person B does not receive it, it's purely ExiWave's mistake"). The keys we
+      // had for the sender were simply OLD (they reinstalled / changed phone since we last fetched them): every message
+      // from them was opened fine and then thrown away as "E4" - and a re-sent copy failed the same way, so it was lost
+      // for good. Like WhatsApp: look up their current keys on the server; if this message's key is one of them, it's
+      // theirs - show it (the key change is recorded: "security code changed", if that notice is turned on). Only a key
+      // the server doesn't list for them at all is still refused.
+      if (senderMismatch && opened && !refreshedKeys.has(env.senderId)) {
+        refreshedKeys.add(env.senderId)
+        if (await refreshKeys(env.senderId)) {
+          senderMismatch = checkSenderIdentity(useKeyWatch.getState().known[env.senderId], opened.senderIk) === 'mismatch'
+        }
+      }
       const plain = senderMismatch ? null : opened?.plaintext ?? null
       if (!plain) {
         // Reached THIS device but can't be read (sender encrypted before our keys were on the server),
@@ -1144,7 +1240,6 @@ async function syncOnce(): Promise<void> {
       await messagingApi.ack(acks).catch(() => {})
     }
     if (saveFailed) break // the same page would come straight back; the next sync picks it up
-    if (!res.hasMore) break
   }
   if (Object.keys(allAdditions).length) {
     // An unreadable message is the strongest signal that senders couldn't find THIS device's keys.
@@ -1541,12 +1636,33 @@ function optimistic(set: (fn: (s: MessageState) => Partial<MessageState>) => voi
 const netFailed = new Map<string, string>()
 let resending: Promise<void> | null = null
 const timedAttempts = new Map<string, number>()
+const netAttempts = new Map<string, number>()
 function noteFailure(key: string, id: string, e: unknown) {
-  if (isNetworkFailure(e)) netFailed.set(id, key)
-  else netFailed.delete(id)
+  if (isNetworkFailure(e)) {
+    netFailed.set(id, key)
+    // 29 Dec: the request may have reached the server (only the answer was lost) — settle it soon with the same id.
+    const soon = nextNetworkRetry(netAttempts, id)
+    if (soon !== null) setTimeout(() => { void useMessageStore.getState().retryMessage(key, id).catch(() => {}) }, soon)
+    return
+  }
+  netFailed.delete(id)
   // 5 Dec: "too many, wait" / server briefly down → try again on a timer (20 s, 1 min, 3 min, 10 min).
   const wait = isNetworkFailure(e) ? null : nextTimedRetry(timedAttempts, id, e)
   if (wait !== null) setTimeout(() => { void useMessageStore.getState().retryMessage(key, id).catch(() => {}) }, wait)
+}
+
+/**
+ * 29 Dec: after a restart, own messages still marked "failed" from the last two days are re-sent once with their own
+ * id. If the server already had them it just answers with the original (no duplicate) and "Tap to retry" goes away;
+ * a real refusal stays failed.
+ */
+async function retryStaleFailed() {
+  const all = useMessageStore.getState().byConversation
+  for (const [key, msgs] of Object.entries(all)) {
+    for (const m of staleFailed(msgs, Date.now())) {
+      try { await useMessageStore.getState().retryMessage(key, m.id) } catch { /* stays failed; the user can tap retry */ }
+    }
+  }
 }
 
 /** Re-send the messages that failed for lack of a connection (called when the connection is back). */

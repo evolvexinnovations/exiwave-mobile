@@ -23,7 +23,14 @@ export type ChannelVerificationCategory = 'GOVERNMENT' | 'BUSINESS' | 'EDUCATION
 export const CHANNEL_VERIFICATION_CATEGORIES: ChannelVerificationCategory[] = ['GOVERNMENT', 'BUSINESS', 'EDUCATION', 'MEDIA', 'PUBLIC_FIGURE', 'ORGANIZATION', 'OTHER']
 export type ChannelVerificationRequest = { id: string; channelId: string; channelName: string; followers: number; orgName: string; category: ChannelVerificationCategory;
   website: string | null; officialEmail: string | null; note: string | null; status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED'; reviewNote: string | null;
-  requestedByName: string; createdAt: string; decidedAt: string | null }
+  requestedByName: string; createdAt: string; decidedAt: string | null; /** 23 Dec: set for a paid (priority) request. */ plan?: 'MONTHLY' | 'YEARLY' | null }
+/** 23 Dec: paid channel verification (Monthly / Yearly). Payment itself runs on ExiWave Web (see features/channels/channelPlan). */
+export type ChannelPlanId = 'MONTHLY' | 'YEARLY'
+export type ChannelPlanOverview = { channelId: string; channelName: string; verified: boolean; plan: ChannelPlanId | null; verifiedUntil: string | null
+  plans: { id: ChannelPlanId; amountPaise: number; currency: string; period: string; savePercent: number | null }[]
+  eligibility: { followers: number; minFollowers: number; hasName: boolean; hasDescription: boolean; hasLogo: boolean; hasBanner: boolean; noRecentViolations: boolean; eligible: boolean }
+  latest: { requestId: string; plan: ChannelPlanId | null; status: string; paidAt: string | null; reviewNote: string | null } | null
+  paymentsEnabled: boolean; isOwner: boolean; canRenew: boolean }
 export type ChannelVerification = { verified: boolean; verifiedOrgName: string | null; verifiedAt: string | null; latest: ChannelVerificationRequest | null }
 export type ChannelVerificationPage = { items: ChannelVerificationRequest[]; page: number; size: number; totalItems: number; totalPages: number; hasNext: boolean }
 export type ChannelPost = { id: string; channelId: string; text: string; linkUrl: string | null; hasImage: boolean; reactions: Record<string, number>; myReaction: string | null; createdAt: string; editedAt: string | null; mediaUrl?: string; mediaType?: 'image' | 'video' }
@@ -77,6 +84,7 @@ export const channelsApi = {
   /** 3 Dec: owner/admins only. */
   followers: (id: string, page = 0) => apiGet<ChannelFollowerPage>(`/channels/${id}/followers?page=${page}&size=50`),
   verification: (id: string) => apiGet<ChannelVerification>(`/channels/${id}/verification`),
+  verificationPlan: (id: string) => apiGet<ChannelPlanOverview>(`/channels/${id}/verification/plan`),
   applyVerification: (id: string, body: { orgName: string; category: ChannelVerificationCategory; website?: string; officialEmail?: string; note?: string }) =>
     apiPost<ChannelVerification>(`/channels/${id}/verification`, body),
   cancelVerification: (id: string) => apiDelete<void>(`/channels/${id}/verification`),

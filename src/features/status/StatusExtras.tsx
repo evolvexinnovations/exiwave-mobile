@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { View, Modal, Pressable, ActivityIndicator, Alert } from 'react-native'
+import { View, Image, Modal, Pressable, ActivityIndicator, Alert } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Ionicons } from '@expo/vector-icons'
 import * as ImagePicker from 'expo-image-picker'
@@ -28,13 +28,26 @@ export function StatusLayoutSheet({ visible, onClose, onDone }: { visible: boole
   const tr = useREditorT()
   const insets = useSafeAreaInsets()
   const [busy, setBusy] = useState(false)
+  // 28 Dec (tester row 17: "the preview displays a black screen"): after picking, the photos are shown in their
+  // sections first (drawn here, from the photos themselves); "Use" makes the one picture. A render that couldn't read
+  // any photo now fails out loud instead of handing back a black picture.
+  const [chosen, setChosen] = useState<{ id: CollageId; uris: string[] } | null>(null)
   async function choose(id: CollageId, count: number) {
     try {
       const r = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], allowsMultipleSelection: true, selectionLimit: count, orderedSelection: true, quality: 1 })
       if (r.canceled || !r.assets?.length) return
+      setChosen({ id, uris: r.assets.slice(0, count).map((a) => a.uri) })
+    } catch {
+      Alert.alert(tr('red.editFailed'))
+    }
+  }
+  async function use() {
+    if (!chosen || busy) return
+    try {
       setBusy(true)
-      const out = await ExiMedia.renderCollage(collageSpec(id, r.assets.slice(0, count).map((a) => a.uri)))
+      const out = await ExiMedia.renderCollage(collageSpec(chosen.id, chosen.uris))
       setBusy(false)
+      setChosen(null)
       onDone({ uri: out.uri, width: out.width, height: out.height })
     } catch {
       setBusy(false)
@@ -46,7 +59,25 @@ export function StatusLayoutSheet({ visible, onClose, onDone }: { visible: boole
       <Pressable style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.4)' }} onPress={onClose} accessibilityRole="button" accessibilityLabel={tr('red.cancel')} />
       <View style={{ backgroundColor: '#14161F', borderTopLeftRadius: 18, borderTopRightRadius: 18, padding: 16, paddingBottom: insets.bottom + 16, gap: 14 }}>
         <Txt weight="800" size="lg" color="#fff">{tr('red.layout.title')}</Txt>
-        <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 10 }}>
+        {chosen ? (
+          <View collapsable={false} style={{ alignItems: 'center', gap: 12 }}>
+            <View style={{ width: '62%', aspectRatio: 9 / 16, borderRadius: 10, overflow: 'hidden', backgroundColor: '#000', borderWidth: 1, borderColor: 'rgba(255,255,255,0.3)' }}>
+              {collageCells(chosen.id, 0.01).slice(0, chosen.uris.length).map((cell, i) => (
+                <Image key={i} source={{ uri: chosen.uris[i] }} resizeMode="cover" accessibilityIgnoresInvertColors
+                  style={{ position: 'absolute', left: `${cell.x * 100}%`, top: `${cell.y * 100}%`, width: `${cell.w * 100}%`, height: `${cell.h * 100}%` }} />
+              ))}
+            </View>
+            <View style={{ flexDirection: 'row', gap: 12, alignSelf: 'stretch' }}>
+              <Pressable onPress={() => setChosen(null)} disabled={busy} accessibilityRole="button" style={{ flex: 1, height: 46, borderRadius: 23, borderWidth: 1, borderColor: 'rgba(255,255,255,0.4)', alignItems: 'center', justifyContent: 'center' }}>
+                <Txt weight="700" color="#fff">{tr('red.cancel')}</Txt>
+              </Pressable>
+              <Pressable onPress={() => { void use() }} disabled={busy} accessibilityRole="button" style={{ flex: 1, height: 46, borderRadius: 23, backgroundColor: t.colors.primary, alignItems: 'center', justifyContent: 'center', opacity: busy ? 0.6 : 1 }}>
+                <Txt weight="800" color="#fff">{tr('red.done')}</Txt>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 10, display: chosen ? 'none' : 'flex' }}>
           {COLLAGES.map((c) => (
             <Pressable key={c.id} onPress={() => { void choose(c.id, c.count) }} accessibilityRole="button" accessibilityLabel={tr('red.layout.pick').replace('{n}', String(c.count))}
               style={({ pressed }) => [{ flex: 1, alignItems: 'center', gap: 6 }, pressed && { opacity: 0.7 }]}>

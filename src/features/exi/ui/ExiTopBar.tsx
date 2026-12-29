@@ -22,7 +22,7 @@ export interface TopBarMenu {
   onClearChat: () => void
 }
 
-export function ExiTopBar({ state, stateLabel, onBack, menu, selection, extra }: {
+export function ExiTopBar({ state, stateLabel, onBack, menu, selection, extra, usage }: {
   state: TopBarState
   stateLabel: string
   onBack?: () => void
@@ -31,6 +31,8 @@ export function ExiTopBar({ state, stateLabel, onBack, menu, selection, extra }:
   selection?: { label: string; onClear: () => void } | null
   /** e.g. the Done chip of a "Hey Exi" session. */
   extra?: React.ReactNode
+  /** 28 Dec: today's questions - "8/20 today" (reached = the daily limit is used up, shown in amber). */
+  usage?: { label: string; reached: boolean } | null
 }) {
   const s = useExi1212T()
   const insets = useSafeAreaInsets()
@@ -62,7 +64,9 @@ export function ExiTopBar({ state, stateLabel, onBack, menu, selection, extra }:
               <Ionicons name="close-circle" size={13} color={EXI.electric} />
             </Pressable>
           )
-          : <Text numberOfLines={1} style={{ color: EXI.muted, fontSize: 12 }}>{s('x12.subtitle')}</Text>}
+          : usage
+            ? <Text numberOfLines={1} style={{ color: usage.reached ? '#F59E0B' : EXI.muted, fontSize: 12 }}>{usage.reached ? usage.label : `${s('x12.subtitle')} · ${usage.label}`}</Text>
+            : <Text numberOfLines={1} style={{ color: EXI.muted, fontSize: 12 }}>{s('x12.subtitle')}</Text>}
       </View>
       {extra}
       <Pressable onPress={() => setOpen(true)} hitSlop={8} accessibilityRole="button" accessibilityLabel={s('x12.menu')} accessibilityState={{ expanded: open }}

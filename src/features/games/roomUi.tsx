@@ -692,7 +692,7 @@ export function RecentRoomRow({ room, onOpen }: { room: RoomSummary; onOpen: () 
   return (
     <Pressable onPress={onOpen} style={({ pressed }) => [{ borderRadius: 14, padding: 10, backgroundColor: t.colors.surface, borderWidth: 0.5, borderColor: t.colors.border }, pressed && { opacity: 0.8 }]}>
       <Row>
-        <View>
+        <View collapsable={false}>
           <GameTile game={room.game} size={34} />
           {bots && <View style={{ position: 'absolute', right: -4, bottom: -4, borderRadius: 8, borderWidth: 1.5, borderColor: t.colors.surface }}><BotAvatar size={16} /></View>}
         </View>

@@ -85,7 +85,7 @@ const resp = (status: number | undefined, data?: object) => ({ response: { statu
 {
   // Every HTTP status → kind when no errorCode is sent; server text is never trusted without a code.
   const STATUS: [number, ErrorKind][] = [
-    [401, 'UNAUTHENTICATED'], [403, 'FORBIDDEN'], [404, 'NOT_FOUND'], [409, 'CONFLICT'], [429, 'RATE_LIMITED'],
+    [401, 'UNAUTHENTICATED'], [403, 'RATE_LIMITED'] /* 29 Dec: a bare 403 is the edge firewall */, [404, 'NOT_FOUND'], [409, 'CONFLICT'], [429, 'RATE_LIMITED'],
     [400, 'VALIDATION'], [413, 'VALIDATION'], [415, 'VALIDATION'], [422, 'VALIDATION'],
     [402, 'SERVER'], [405, 'SERVER'], [410, 'NOT_FOUND'], [500, 'SERVER'], [502, 'SERVER'], [503, 'SERVER']
   ]

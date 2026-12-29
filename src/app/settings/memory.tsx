@@ -3,7 +3,7 @@ import { View, ScrollView, Switch, Alert, Pressable } from 'react-native'
 import { useRouter } from 'expo-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Ionicons } from '@expo/vector-icons'
-import { Screen, Txt, Row, Card, Header, Empty, IconButton } from '../../ui/components'
+import { Screen, Txt, Row, Card, Header, Empty, IconButton, SettingTile } from '../../ui/components'
 import { useTheme, FEATURE } from '../../ui/theme'
 import { memoryApi } from '../../modules/memory'
 import { assistantApi } from '../../modules/assistant'
@@ -45,7 +45,7 @@ export default function Memory() {
       <ScrollView contentContainerStyle={{ padding: t.spacing.lg, gap: t.spacing.md }}>
         <Card onPress={() => setSetupOpen(true)}>
           <Row>
-            <View style={{ width: 40, height: 40, borderRadius: 12, backgroundColor: FEATURE.exi, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="sparkles" size={20} color="#fff" /></View>
+            <SettingTile icon="sparkles" size={40} iconSize={20} />
             <View style={{ flex: 1 }}>
               <Txt weight="700">{x('exi.whatCanDo')}</Txt>
               <Txt size="sm" muted>{x('exi.settings.setupHint').replace('{n}', String(enabledCount)).replace('{total}', String(CAP_ORDER.length))}</Txt>
@@ -55,7 +55,7 @@ export default function Memory() {
         </Card>
         <Card>
           <Row>
-            <View style={{ width: 40, height: 40, borderRadius: 12, backgroundColor: FEATURE.exi, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="bulb" size={20} color="#fff" /></View>
+            <SettingTile icon="bulb" size={40} iconSize={20} />
             <View style={{ flex: 1 }}>
               <Txt weight="700">{tr('memory.personal')}</Txt>
               <Txt size="sm" muted>{tr('memory.personalHint')}</Txt>
@@ -65,7 +65,7 @@ export default function Memory() {
         </Card>
         <Card onPress={() => router.push('/settings/dates')}>
           <Row>
-            <View style={{ width: 40, height: 40, borderRadius: 12, backgroundColor: FEATURE.share, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="gift" size={20} color="#fff" /></View>
+            <SettingTile icon="gift" size={40} iconSize={20} />
             <View style={{ flex: 1 }}>
               <Txt weight="700">{x('exi.dates.title')}</Txt>
               <Txt size="sm" muted>{dates.data ? x('exi.settings.datesCount').replace('{n}', String(dates.data.length)) : x('exi.dates.hint')}</Txt>

@@ -129,7 +129,7 @@ async function main() {
   // 23 Dec (owner's newer mockup): Create Group and Group Invites joined this menu (test/owner-1223-spaces.test.ts).
   assert.deepStrictEqual(tabMenuItems('groups'), ['createGroup', 'groupSettings', 'groupInvites', 'groupArchive'])
   // 23 Dec (tester rows 1–2): Create Circle and My Invitations joined this menu.
-  assert.deepStrictEqual(tabMenuItems('communities'), ['createCircle', 'myInvitations', 'circleSettings', 'circleArchive'])
+  assert.deepStrictEqual(tabMenuItems('communities'), ['myInvitations', 'circleSettings', 'circleArchive']) // 24 Dec: Create circle left the ⋮
   assert.strictEqual(tabMenuRoute('statusPrivacy'), '/status/privacy')
   assert.strictEqual(tabMenuRoute('statusArchive'), '/status/archive')
   assert.strictEqual(tabMenuRoute('statusSettings'), '/settings/status')

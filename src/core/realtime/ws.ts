@@ -5,6 +5,7 @@ import { APP_CONFIG } from '../config'
 import { useAuthStore } from '../auth/authStore'
 import { ensureFreshToken } from '../auth/session'
 import { networkRegained } from './catchUpModel'
+import { ACK_FRAME, ackChunks } from './ackChunks'
 
 /**
  * STOMP over the backend's native `/ws` endpoint (com.exiwave.realtime.WebSocketConfig).
@@ -16,6 +17,8 @@ import { networkRegained } from './catchUpModel'
  *   call.answered-elsewhere, call.signal, call.ended, status.new, circle.event,
  *   list.changed, reminder.changed, reminder.due, policy.changed
  */
+export { ACK_FRAME, ackChunks }
+
 export type RealtimeFrame = { type: string; data: Record<string, unknown>; ts: string }
 type Listener = (frame: RealtimeFrame) => void
 /** Socket state for the connectivity strip: started = signed in and trying; downSince = when it last dropped (ms). */
@@ -23,6 +26,8 @@ export type ConnectionState = { started: boolean; connected: boolean; downSince:
 type ConnectionListener = (s: ConnectionState) => void
 
 const USER_QUEUE = '/user/queue/events'
+/** How long the socket stays open after the app leaves the screen (a quick app switch keeps it). */
+export const BACKGROUND_PAUSE_MS = 5000
 
 class RealtimeClient {
   private client: Client | null = null
@@ -35,6 +40,10 @@ class RealtimeClient {
   private failures = 0
   private conn: ConnectionState = { started: false, connected: false, downSince: null }
   private connListeners = new Set<ConnectionListener>()
+  /** 28 Dec: the socket was closed because the app went to the background (see pauseInBackground). */
+  private paused = false
+  private pauseTimer: ReturnType<typeof setTimeout> | null = null
+  private keepAlive = new Map<string, () => boolean>()
 
   private setConn(patch: Partial<ConnectionState>) {
     const next = { ...this.conn, ...patch }
@@ -96,8 +105,12 @@ class RealtimeClient {
     this.setConn({ started: true, connected: false, downSince: Date.now() })
     client.activate()
     this.appStateSub = AppState.addEventListener('change', (s: AppStateStatus) => {
-      if (s === 'active' && this.client && !this.client.connected) {
-        this.reconnectNow()
+      if (s === 'active') {
+        this.cancelPause()
+        if (this.paused) { this.paused = false; if (this.client && !this.client.connected) this.client.activate() }
+        else if (this.client && !this.client.connected) this.reconnectNow()
+      } else if (s === 'background') {
+        this.schedulePause()
       }
     })
     // Network back after an outage: the old socket is dead (often a new IP), but STOMP may still think
@@ -108,7 +121,7 @@ class RealtimeClient {
       this.netSub = Network.addNetworkStateListener((st) => {
         const regained = networkRegained(this.lastNet, st.isConnected)
         if (st.isConnected !== null && st.isConnected !== undefined) this.lastNet = st.isConnected
-        if (!regained || !this.client) return
+        if (!regained || !this.client || this.paused) return
         this.emitLocal({ type: 'realtime.network-restored', data: {}, ts: new Date().toISOString() })
         this.reconnectNow()
       })
@@ -126,7 +139,45 @@ class RealtimeClient {
     })
   }
 
+  /**
+   * 28 Dec (owner: "push notifications are not working properly for messages or any kind of activities", mobile).
+   * With the app in the background its socket stayed open, so the server counted the phone as online and sent NO
+   * notification for activities (group invites, likes, channel posts…) and only a silent wake-up for messages -
+   * relying on the app to raise its own banner. Once Android froze or vivo's battery manager stopped the app, the
+   * socket still looked open for a while and nothing at all appeared. Like WhatsApp, the socket now closes a few
+   * seconds after the app leaves the screen: the server sees the phone offline at once and sends real pushes, and
+   * coming back to the app reconnects (and catches up). Not during a call or a voice chat, which talk over it.
+   */
+  setKeepAlive(name: string, active: (() => boolean) | null) {
+    if (active) this.keepAlive.set(name, active)
+    else this.keepAlive.delete(name)
+  }
+
+  private busy(): boolean {
+    for (const f of this.keepAlive.values()) { try { if (f()) return true } catch { /* ignore */ } }
+    return false
+  }
+
+  private schedulePause() {
+    this.cancelPause()
+    this.pauseTimer = setTimeout(() => {
+      this.pauseTimer = null
+      if (AppState.currentState === 'active' || !this.client) return
+      if (this.busy()) { this.schedulePause(); return } // a call is going on: look again later
+      this.paused = true
+      this.stopPing()
+      void this.client.deactivate().catch(() => {})
+    }, BACKGROUND_PAUSE_MS)
+  }
+
+  private cancelPause() {
+    if (this.pauseTimer) clearTimeout(this.pauseTimer)
+    this.pauseTimer = null
+  }
+
   async stop() {
+    this.cancelPause()
+    this.paused = false
     this.appStateSub?.remove()
     this.appStateSub = null
     this.netSub?.remove()
@@ -145,9 +196,15 @@ class RealtimeClient {
   }
 
   /** Acknowledge delivery over the socket (same semantics as POST /api/v1/messages/ack). */
+  // 28 Dec (owner: "not receiving the notifications and messages properly"): one frame with every ack — e.g. marking a
+  // chat with a few hundred unread messages as read — went past the server's 8 KB WebSocket text-frame limit, and the
+  // server closed the socket (1009). Realtime messages, receipts and calls were missed until it reconnected. Frames of
+  // at most ACK_FRAME acks (~4 KB) — same as the web since 27 Dec.
   ack(acks: { envelopeId: string; state: 'DELIVERED' | 'PERSISTED' | 'READ' }[]) {
     if (!this.client?.connected || acks.length === 0) return
-    this.client.publish({ destination: '/app/messages/ack', body: JSON.stringify({ acks }) })
+    for (const part of ackChunks(acks, ACK_FRAME)) {
+      try { this.client.publish({ destination: '/app/messages/ack', body: JSON.stringify({ acks: part }) }) } catch { return }
+    }
   }
 
   /** Ephemeral typing / recording indicator (server applies group + personal policy and a TTL). */

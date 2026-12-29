@@ -5,7 +5,7 @@ import DateTimePicker from '@react-native-community/datetimepicker'
 import { useRouter, useLocalSearchParams } from 'expo-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Ionicons } from '@expo/vector-icons'
-import { Screen, Txt, Row, Card, Header, Button, Empty, Field, IconButton } from '../../ui/components'
+import { Screen, Txt, Row, Card, Header, Button, Empty, Field, IconButton, SettingTile } from '../../ui/components'
 import { useTheme, FEATURE } from '../../ui/theme'
 import { assistantApi, type ImportantDateBody } from '../../modules/assistant'
 import { useExiT, type ExiKey } from '../../core/i18n/extra/exi'
@@ -59,7 +59,7 @@ export default function ImportantDates() {
           return (
             <Card key={d.id} onPress={() => setEditor({ open: true, date: d })}>
               <Row>
-                <View style={{ width: 40, height: 40, borderRadius: 12, backgroundColor: FEATURE.share, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="gift" size={20} color="#fff" /></View>
+                <SettingTile icon="gift" size={40} iconSize={20} />
                 <View style={{ flex: 1 }}>
                   <Txt weight="700">{d.label}</Txt>
                   <Txt size="sm" muted>{x(MONTHS[Math.max(0, Math.min(11, d.month - 1))])} {d.day}{d.year ? `, ${d.year}` : ''}{d.nextOccurrence ? ` · ${x('exi.dates.next')} ${d.nextOccurrence}` : ''}</Txt>

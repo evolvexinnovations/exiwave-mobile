@@ -1,10 +1,19 @@
-import { QueryClient, onlineManager } from '@tanstack/react-query'
+import { QueryClient, onlineManager, focusManager } from '@tanstack/react-query'
+import { AppState, Platform } from 'react-native'
 import { ApiError } from '../shared/errors'
 import { isOfflineNow, onConnectivityChange } from './network/connectivity'
 
 // React Query follows the one connectivity manager (TC-09): when the connection comes back, every screen's
 // stale or failed data refetches on its own (refetchOnReconnect) — no pull-to-refresh, no restart.
 onlineManager.setEventListener((setOnline) => onConnectivityChange((s) => setOnline(s === 'online')))
+
+// 29 Dec (two-phone test: a missed call didn't show in the chat until Calls was opened): React Native has no
+// window focus, so coming back to ExiWave never refreshed stale data. Coming to the foreground now counts as focus.
+focusManager.setEventListener((setFocused) => {
+  if (Platform.OS === 'web') return undefined
+  const sub = AppState.addEventListener('change', (s) => setFocused(s === 'active'))
+  return () => sub.remove()
+})
 
 export const queryClient = new QueryClient({
   defaultOptions: {

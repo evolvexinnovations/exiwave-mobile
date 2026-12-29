@@ -63,7 +63,7 @@ const classicLight: Palette = {
   text: '#141A33', textMuted: '#646B8A', textFaint: '#9AA0BF', primary: '#7C5CFF', primaryText: '#FFFFFF',
   danger: '#E5484D', success: '#22C55E', bubbleOut: '#7C5CFF', bubbleOutText: '#FFFFFF', bubbleIn: '#FFFFFF', bubbleInText: '#141A33',
   overlay: 'rgba(20,16,60,0.5)', bubbleMine: BRANDS.classic.gradient, bubbleTheirs: '#FFFFFF', accentGradient: BRANDS.classic.gradient,
-  accentSoft: 'rgba(124,92,255,0.12)', glass: 'rgba(255,255,255,0.88)', tickRead: '#06B6D4', glassCard: 'rgba(255,255,255,0.78)', glassBorder: 'rgba(124,92,255,0.16)'
+  accentSoft: 'rgba(124,92,255,0.12)', glass: 'rgba(255,255,255,0.88)', tickRead: '#1D8CF8', glassCard: 'rgba(255,255,255,0.78)', glassBorder: 'rgba(124,92,255,0.16)'
 }
 
 const classicDark: Palette = {
@@ -71,7 +71,7 @@ const classicDark: Palette = {
   text: '#F4F6FF', textMuted: '#9AA3C7', textFaint: '#6B7399', primary: '#8B6CFF', primaryText: '#FFFFFF',
   danger: '#FF5C7A', success: '#34D399', bubbleOut: '#7C5CFF', bubbleOutText: '#FFFFFF', bubbleIn: '#1A2140', bubbleInText: '#F4F6FF',
   overlay: 'rgba(0,0,0,0.6)', bubbleMine: BRANDS.classic.gradient, bubbleTheirs: '#1A2140', accentGradient: BRANDS.classic.gradient,
-  accentSoft: 'rgba(124,92,255,0.18)', glass: 'rgba(16,14,46,0.72)', tickRead: '#67E8F9', glassCard: 'rgba(32,28,84,0.42)', glassBorder: 'rgba(167,139,250,0.24)'
+  accentSoft: 'rgba(124,92,255,0.18)', glass: 'rgba(16,14,46,0.72)', tickRead: '#4DA8FF', glassCard: 'rgba(32,28,84,0.42)', glassBorder: 'rgba(167,139,250,0.24)'
 }
 
 /**
@@ -83,7 +83,7 @@ const neonDark: Palette = {
   text: '#FFFFFF', textMuted: '#B3ACD6', textFaint: '#7A7399', primary: '#8B5CF6', primaryText: '#FFFFFF',
   danger: '#FF4D6D', success: '#22C55E', bubbleOut: '#7C3AED', bubbleOutText: '#FFFFFF', bubbleIn: '#161130', bubbleInText: '#FFFFFF',
   overlay: 'rgba(3,0,12,0.75)', bubbleMine: ['#6D28D9', '#9333EA'], bubbleTheirs: '#161130', accentGradient: BRANDS.neon.gradient,
-  accentSoft: 'rgba(139,92,246,0.20)', glass: 'rgba(11,8,26,0.94)', tickRead: '#38BDF8', glassCard: 'rgba(18,13,40,0.82)', glassBorder: 'rgba(139,92,246,0.42)'
+  accentSoft: 'rgba(139,92,246,0.20)', glass: 'rgba(11,8,26,0.94)', tickRead: '#4DA8FF', glassCard: 'rgba(18,13,40,0.82)', glassBorder: 'rgba(139,92,246,0.42)'
 }
 
 /** Switch BRAND / FEATURE to a colour style in place, so every render-time read follows. */

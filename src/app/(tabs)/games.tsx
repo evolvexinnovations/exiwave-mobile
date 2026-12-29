@@ -327,7 +327,7 @@ function GameCard({ game, title, tag, players, minutes, columns, onPress, locked
             </View>
           )}
         </View>
-        <View style={{ padding: 10, gap: 4, flex: 1, opacity: locked ? 0.6 : 1 }}>
+        <View collapsable={false} style={{ padding: 10, gap: 4, flex: 1, opacity: locked ? 0.6 : 1 }}>
           <Txt weight="800" numberOfLines={1}>{title}</Txt>
           <Txt size="xs" muted numberOfLines={3} style={{ minHeight: 34 }}>{tag}</Txt>
           <Row gap={10} style={{ marginTop: 'auto', flexWrap: 'wrap' }}>

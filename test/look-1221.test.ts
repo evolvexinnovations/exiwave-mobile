@@ -27,7 +27,7 @@ const read = (p: string) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8
 {
   const list = [{ key: 'direct:a', kind: 'direct' }, { key: 'group:g', kind: 'group' }, { key: 'direct:p', kind: 'direct' }, { key: 'group:h', kind: 'group' }]
   const s = chatSections(list, ['direct:p'])
-  assert.deepStrictEqual(s.map((i) => (i.kind === 'header' ? `#${i.section}` : i.key)), ['#pinned', 'direct:p', '#recent', 'direct:a', '#groups', 'group:g', 'group:h'])
+  assert.deepStrictEqual(s.map((i) => (i.kind === 'header' ? `#${i.section}` : i.key)), ['#pinned', 'direct:p', 'direct:a', '#groups', 'group:g', 'group:h']) // 28 Dec: no "Recent Chats" heading
   assert.deepStrictEqual(chatSections([{ key: 'group:g', kind: 'group' }], []).map((i) => i.key), ['h:groups', 'group:g'], 'empty parts have no header')
   ok('Chats: Pinned, Recent Chats and Groups parts (empty parts left out)')
 }

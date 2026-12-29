@@ -1,7 +1,7 @@
 import { View, ScrollView, Pressable, FlatList, Alert } from 'react-native'
 import { Modal } from '../../ui/SheetModal'
 import { PeerAvatar } from '../../ui/PhotoAvatar'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useLocalSearchParams, useRouter } from 'expo-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Ionicons } from '@expo/vector-icons'
@@ -75,6 +75,7 @@ export default function ChannelPolicy() {
     // 18 Dec (crash report, Quiet hours & DND): close the picker FIRST - changing its list while it slides away
     // crashed Android ("addViewAt: failed to insert view").
     setPicker(false)
+    await afterSheetClosed() // 29 Dec: and wait until it has finished closing
     await guarded(() => privacyApi.setPerson(userId, { channel: ch, allow: true, bypassSchedule: false, bypassQuietHours: false }))
   }
   async function removePerson(userId: string) {
@@ -192,12 +193,14 @@ export function ContactPicker({ visible, exclude, onClose, onPick }: { visible: 
   const { contacts } = useContacts()
   // 18 Dec (crash report): the list is fixed while the sheet is open or closing - rows disappearing under a closing
   // Modal crashed Android's renderer ("The specified child already has a parent"). It refreshes on the next open.
-  const frozen = useRef<typeof contacts | null>(null)
-  if (!visible) frozen.current = null
-  else if (!frozen.current) frozen.current = contacts.filter((c) => !exclude.includes(c.userId))
+  // 29 Dec (crash reports 1.1.29, Quiet hours & DND, 18:33 / 18:34): that list was still emptied on the FIRST closing
+  // frame (the frozen copy was reset when `visible` turned false), i.e. exactly while the sheet slid away. It now stays as it was until
+  // the next open, and is taken fresh when the sheet opens again.
+  const [list, setList] = useState<typeof contacts>([])
+  const [shownFor, setShownFor] = useState(false)
+  if (visible !== shownFor) { setShownFor(visible); if (visible) setList(contacts.filter((c) => !exclude.includes(c.userId))) }
   const picked = useRef(false)
-  if (!visible) picked.current = false
-  const list = frozen.current ?? []
+  useEffect(() => { if (visible) picked.current = false }, [visible])
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       <Screen>
@@ -220,3 +223,12 @@ export function ContactPicker({ visible, exclude, onClose, onPick }: { visible: 
   )
 }
 
+
+/**
+ * 29 Dec (crash reports 1.1.29, Quiet hours & DND): wait for the picker sheet to finish sliding away before anything on
+ * the screen behind it changes (a new person row appearing under a closing Modal is the move Android's renderer
+ * crashed on). The slide animation is about 300 ms.
+ */
+export function afterSheetClosed(ms = 450): Promise<void> {
+  return new Promise((ok) => setTimeout(ok, ms))
+}

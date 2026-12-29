@@ -1,4 +1,5 @@
-import { AppState } from 'react-native'
+import { AppState, Platform } from 'react-native'
+import { ExiCalls } from '../../../modules/exi-calls'
 import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio'
 import { useAppPrefs } from '../../core/prefs/appPrefs'
 
@@ -15,6 +16,12 @@ let lastReceived = 0
 async function play(kind: keyof typeof FILES) {
   if (!useAppPrefs.getState().chatTones) return
   if (AppState.currentState !== 'active') return
+  // 29 Dec (tester row 46: "notification sounds play even when the phone is in Silent mode"): these in-app tones go
+  // through the media volume, which Silent mode doesn't mute - so they follow the phone's sound mode themselves.
+  if (Platform.OS === 'android') {
+    const mode = ExiCalls.ringerMode?.()
+    if (mode === 'silent' || mode === 'vibrate') return
+  }
   try {
     // 10 Dec (owner): "notification sound should not come when phone is in silent mode" - voice-note and
     // video playback elsewhere put expo-audio's GLOBAL session into playsInSilentMode:true and leave it

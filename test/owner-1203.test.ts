@@ -37,7 +37,9 @@ const read = (p: string) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8
   assert.ok(!layout.includes('CreateMenu') && !layout.includes('name="add"'))
   const home = read('src/app/(tabs)/index.tsx')
   // 21 Dec (tester row 4): Channels left the ⋮ menu — it is a bottom tab.
-  for (const r of ["'/broadcasts'", "'/call-links'"]) assert.ok(home.slice(home.indexOf('function HomeMenu')).includes(r), r)
+  assert.ok(home.slice(home.indexOf('function HomeMenu')).includes("'/broadcasts'"))
+  // 24 Dec (owner): "Create call link" is removed from the app.
+  assert.ok(!home.slice(home.indexOf('function HomeMenu')).includes("'/call-links'"))
   ok('bottom bar has no "+"; Channels, Broadcasts, Call links are in the ⋮ menu')
 }
 

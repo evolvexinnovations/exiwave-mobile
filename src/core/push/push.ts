@@ -321,11 +321,22 @@ export type PushData = {
 }
 
 /** Where a tapped push goes. */
+function pointHomeAt(kind: 'direct' | 'group', id: string) {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { useSegmentRequest, segmentForChat } = require('../../features/home/homeTab') as typeof import('../../features/home/homeTab')
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { useSpacePrefs } = require('../../features/spaces/spacePrefs') as typeof import('../../features/spaces/spacePrefs')
+    useSegmentRequest.getState().request(segmentForChat(kind, id, useSpacePrefs.getState().circleChatIds))
+  } catch { /* the chat still opens */ }
+}
+
 export function openFromPush(data: PushData | undefined) {
   if (!data?.type) return
   switch (data.type) {
     case 'message.new':
-      if (data.groupId) router.push({ pathname: '/chat/[id]', params: { id: data.groupId, kind: 'group' } })
+      // 28 Dec (tester row 2): Back from a group opened here returns to Groups (Circles for a circle's chat).
+      if (data.groupId) { pointHomeAt('group', data.groupId); router.push({ pathname: '/chat/[id]', params: { id: data.groupId, kind: 'group' } }) }
       else if (data.senderId) router.push({ pathname: '/chat/[id]', params: { id: data.senderId, kind: 'direct' } })
       return
     case 'message.reminder': {
@@ -334,6 +345,7 @@ export function openFromPush(data: PushData | undefined) {
       const i = key ? key.indexOf(':') : -1
       if (!key || i <= 0) return
       const kind = key.slice(0, i) === 'group' ? 'group' : 'direct'
+      if (kind === 'group') pointHomeAt('group', key.slice(i + 1))
       router.push({ pathname: '/chat/[id]', params: { id: key.slice(i + 1), kind, ...(messageId ? { msg: messageId } : {}) } })
       return
     }

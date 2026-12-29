@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { useSec1228T } from '../../core/i18n/extra/sec1228'
 import { View, ScrollView, Pressable, Switch, Modal } from 'react-native'
 import { LinearGradient } from 'expo-linear-gradient'
 import { useRouter } from 'expo-router'
@@ -65,7 +66,11 @@ export default function TwoStepSettings() {
     return () => clearInterval(id)
   }, [mode])
 
-  const reset = () => { setMode('idle'); setSetup(setupStart()); setPin(''); setSent(null); setCode(''); setRecoveryCode(null) }
+  // 29 Dec (tester row 37): Change PIN first asks for the CURRENT PIN (with "Forgot PIN?" → code by SMS / email).
+  const [changing, setChanging] = useState(false)
+  const s28 = useSec1228T()
+  const reset = () => { setMode('idle'); setSetup(setupStart()); setPin(''); setSent(null); setCode(''); setRecoveryCode(null); setChanging(false) }
+  function startChange() { setNote(null); setPin(''); setChanging(true); setMode('check') }
   function startSetup() { setNote(null); setSetup(setupStart()); setPin(''); setMode('setup') }
 
   async function onPin(v: string) {
@@ -102,6 +107,7 @@ export default function TwoStepSettings() {
       try {
         const out = await checkTwoStepPin(userId, v)
         setPin('')
+        if (out === 'ok' && changing) { setChanging(false); startSetup(); return } // the right PIN: now the new one
         if (out === 'ok') { setNote({ ok: true, text: rs('rset.2sv.checkOk') }); reset(); return }
         const wait = cooldownLeft(recordFor(userId), Date.now())
         setNote({ ok: false, text: out === 'offline' ? rs('rset.gate.offline') : out === 'rateLimited' ? rs('rset.gate.rate')
@@ -290,11 +296,12 @@ export default function TwoStepSettings() {
               ? <Txt weight="600" color={t.colors.primary} style={{ textAlign: 'center' }}>{u('u22.2sv.resendIn', { time: `00:${String(wait).padStart(2, '0')}` })}</Txt>
               : <Pressable onPress={() => void sendCode(sent.via)} disabled={busy} accessibilityRole="button" style={{ alignSelf: 'center', padding: 6 }}><Txt weight="700" color={t.colors.primary}>{u('u22.2sv.resend')}</Txt></Pressable>}
             {noteView}
-            {primary(u('u22.2sv.verify'), () => void recoverOff(), !codeOk)}
+            {/* 29 Dec (row 37): from Change PIN → Forgot PIN?, the code leads straight to a new PIN (two-step stays on). */}
+            {primary(u('u22.2sv.verify'), () => (changing ? recoverNewPin() : void recoverOff()), !codeOk)}
             {/* Keeping two-step on with a new PIN is still possible from here. */}
-            <Pressable onPress={recoverNewPin} disabled={!codeOk || busy} accessibilityRole="button" style={{ alignSelf: 'center', padding: 8, opacity: codeOk ? 1 : 0.5 }}>
+            {!changing && <Pressable onPress={recoverNewPin} disabled={!codeOk || busy} accessibilityRole="button" style={{ alignSelf: 'center', padding: 8, opacity: codeOk ? 1 : 0.5 }}>
               <Txt weight="700" color={t.colors.textMuted}>{u('u22.2sv.newPinInstead')}</Txt>
-            </Pressable>
+            </Pressable>}
           </View>
         ) : mode === 'off' ? (
           <View style={{ flex: 1, gap: 16, alignItems: 'center', paddingTop: 12 }}>
@@ -316,7 +323,8 @@ export default function TwoStepSettings() {
           <Card style={{ gap: 14 }}>
             {noteView}
             {mode === 'setup' && <Txt size="xs" muted weight="700">{rs(confirming ? 'rset.2sv.step2' : 'rset.2sv.step1').toUpperCase()}</Txt>}
-            <Txt weight="700">{mode === 'check' ? par('par.2sv.enterPin') : confirming ? par('par.2sv.confirm') : par('par.2sv.create')}</Txt>
+            <Txt weight="700">{mode === 'check' ? (changing ? s28('tsv.current') : par('par.2sv.enterPin')) : confirming ? par('par.2sv.confirm') : par('par.2sv.create')}</Txt>
+            {mode === 'check' && changing && <Txt size="sm" muted>{s28('tsv.currentHint')}</Txt>}
             {mode === 'setup' && <Txt size="sm" muted>{rs(confirming ? 'rset.2sv.confirmHint' : 'rset.2sv.createHint')}</Txt>}
             {/* One input for both steps (not remounted), so the keyboard stays up for the confirmation. */}
             <PinInput value={pin} onChange={(v) => { void onPin(v) }} label={confirming ? par('par.2sv.confirm') : par('par.2sv.enterPin')} />
@@ -346,7 +354,7 @@ export default function TwoStepSettings() {
               <Switch value={on} onValueChange={(v) => (v ? startSetup() : turnOff())} trackColor={{ true: t.colors.primary }} accessibilityLabel={u('u22.2sv.enable')} />
             </View>
             {on && <>
-              {row('key-outline', par('par.2sv.change'), startSetup)}
+              {row('key-outline', par('par.2sv.change'), startChange)}
               {/* 22 Dec (owner mockup + decision 3 = B): the recovery email. */}
               {row('mail-outline', u(recEmail ? 'u22.2sv.changeEmail' : 'u22.2sv.addEmail'), startEmail, false, recEmail ?? u('u22.2sv.noEmail'))}
               {row('shield-checkmark-outline', par('par.2sv.reminder'), () => { setNote(null); setPin(''); setMode('check') })}

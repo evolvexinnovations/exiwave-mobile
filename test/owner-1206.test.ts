@@ -101,7 +101,8 @@ const has = (keys: string[]) => { for (const l of ['en', 'te', 'ta', 'hi']) for 
   assert.match(home, /if \(!q && filter === 'Mentions' && !mentionKeys\.has\(c\.key\)\) return false/)
   // 14 Dec (owner): Mentions / Unknown moved from the chips to the bottom bar.
   // 17 Dec (TC19): Unknown is back as a chip beside Favorites.
-  assert.match(home, /\['All', 'Unread', 'Favorites', 'Unknown'\] as Filter\[\]/)
+  // 28 Dec (owner's mockup): Unknown lives in the Lists ▾ menu.
+  assert.ok(home.includes("(['All', 'Unread', 'Favorites'] as Filter[]).map((f) =>") && home.includes("label: t28h('t28.chip.unknown'), count: unreadUnknown"))
   assert.ok(read('src/features/home/homeTab.ts').includes("tab === 'mentions' ? 'Mentions'"))
   has(['r5.mentions'])
   ok('the “@ Mentions” chip filters the list and shows the unread count')

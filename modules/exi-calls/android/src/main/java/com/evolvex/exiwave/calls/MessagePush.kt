@@ -33,6 +33,27 @@ object MessagePush {
         val token = f["ackToken"].orEmpty()
         if (deliveryId.isNotEmpty() && token.isNotEmpty()) ackDelivery(ctx, deliveryId, token)
         if (type == "message.new") renameTitle(ctx, data, f)
+        if (type == "message.sync" && f["fallback"] == "1" && f["shown"] != "1" && !AppVisibility.visible) showFallback(ctx, data, f)
+    }
+
+    /**
+     * 29 Dec (two-phone test): the server counted the phone as online (its socket hadn't timed out yet right after
+     * ExiWave went to the background) and sent only the silent wake-up - so no banner until the app was opened
+     * again. With ExiWave not on screen, that wake-up becomes the normal chat banner (name + "New message"): the push's
+     * own title / text / channel, which expo-notifications then shows; the app replaces it with the preview when it
+     * runs, exactly as for a normal chat push. A muted chat's wake-up has no fallback flag and stays silent.
+     */
+    private fun showFallback(ctx: Context, data: Map<String, String>, f: Map<String, String>) {
+        try {
+            @Suppress("UNCHECKED_CAST")
+            val m = data as? MutableMap<String, String> ?: return
+            val group = f["conversationType"] == "GROUP"
+            val name = if (group) nameIn(ctx, "groupNames", f["groupId"].orEmpty()) else nameIn(ctx, "names", f["senderId"].orEmpty())
+            m["title"] = name.ifEmpty { "ExiWave" }
+            m["message"] = "New message"
+            m["channelId"] = if (group) "groups-v2" else "messages-v2"
+            Log.i(TAG, "silent wake-up shown as a banner (app not on screen)")
+        } catch (t: Throwable) { Log.w(TAG, "fallback banner failed: ${t.message}") }
     }
 
     /** Swap the banner title for the saved name, in the push's own data (what expo-notifications reads). */

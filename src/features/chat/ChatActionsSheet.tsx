@@ -1,3 +1,4 @@
+import { BroomIcon } from '../../ui/BroomIcon'
 import { useState } from 'react'
 import { optionsAlert } from '../../ui/OptionsAlert'
 import { leaveGroup } from '../groups/leaveGroup'
@@ -82,7 +83,7 @@ export function ChatActionsSheet({ conv, title, onClose }: { conv: Conversation 
     }
   ])
 
-  const items: { icon: keyof typeof Ionicons.glyphMap; label: string; danger?: boolean; onPress: () => void }[] = [
+  const items: { icon: keyof typeof Ionicons.glyphMap | 'broom'; label: string; danger?: boolean; onPress: () => void }[] = [
     { icon: pinned ? 'pin' : 'pin-outline', label: tr(pinned ? 'chat.menu.unpin' : 'chat.menu.pin'), onPress: run(pin) },
     ...(conv.unread > 0 || extras.markedUnread.includes(key)
       ? [{ icon: 'checkmark-done-outline' as const, label: u('ui.markRead'), onPress: run(() => { markRead(key); extras.clearUnreadMark(key) }) }]
@@ -98,7 +99,7 @@ export function ChatActionsSheet({ conv, title, onClose }: { conv: Conversation 
         { text: tr('common.cancel'), style: 'cancel' as const }
       ])
     }) },
-    { icon: 'remove-circle-outline', label: tr('chat.menu.clear'), onPress: run(clear) },
+    { icon: 'broom', label: tr('chat.menu.clear'), onPress: run(clear) }, // 28 Dec (owner's picture)
     { icon: isGroup ? 'exit-outline' : 'trash-outline', label: u('ui.deleteChat'), danger: true, onPress: run(() => { void remove() }) }
   ]
 
@@ -112,7 +113,7 @@ export function ChatActionsSheet({ conv, title, onClose }: { conv: Conversation 
           {items.map((it) => (
             <Pressable key={it.label} onPress={it.onPress} accessibilityRole="button" style={({ pressed }) => [{ paddingHorizontal: 20, paddingVertical: 14 }, pressed && { backgroundColor: t.colors.surfaceAlt }]}>
               <Row gap={16}>
-                <Ionicons name={it.icon} size={22} color={it.danger ? t.colors.danger : t.colors.textMuted} />
+                {it.icon === 'broom' ? <BroomIcon size={22} color={it.danger ? t.colors.danger : t.colors.textMuted} /> : <Ionicons name={it.icon} size={22} color={it.danger ? t.colors.danger : t.colors.textMuted} />}
                 <Txt weight="600" color={it.danger ? t.colors.danger : undefined}>{it.label}</Txt>
               </Row>
             </Pressable>

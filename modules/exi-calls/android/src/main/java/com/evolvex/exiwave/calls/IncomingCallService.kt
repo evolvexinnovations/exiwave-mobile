@@ -45,6 +45,9 @@ class IncomingCallService : Service() {
         }
         if (current != callId) {
             current = callId
+            // 29 Dec (two-phone test: locked phone flickering between the call and the lock screen): from the first
+            // ring, tell exi-wake that a call owns the lock-screen flags (see AppVisibility).
+            try { System.setProperty("exiwave.callOverLock", "true") } catch (_: Throwable) {}
             if (intent.getBooleanExtra(EXTRA_RING, true)) {
                 Ringer.start(this, CallPush.RING_MS, intent.getStringExtra(EXTRA_TONE) ?: "bundled", intent.getBooleanExtra(EXTRA_VIBRATE, true))
             }
@@ -91,6 +94,7 @@ class IncomingCallService : Service() {
 
     private fun finish() {
         current = null
+        try { System.setProperty("exiwave.callOverLock", AppVisibility.callOverLock.toString()) } catch (_: Throwable) {}
         main.removeCallbacksAndMessages(null)
         try { if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE) else @Suppress("DEPRECATION") stopForeground(true) } catch (_: Throwable) {}
         stopSelf()
@@ -99,6 +103,7 @@ class IncomingCallService : Service() {
     override fun onDestroy() {
         main.removeCallbacksAndMessages(null)
         current = null
+        try { System.setProperty("exiwave.callOverLock", AppVisibility.callOverLock.toString()) } catch (_: Throwable) {}
         // (No Ringer.stop() here: destruction comes later than stop(), which already silenced it — by then the app
         // may be ringing the same call itself, and that must not be cut off.)
         super.onDestroy()
@@ -142,6 +147,7 @@ class IncomingCallService : Service() {
             val now = current
             if (callId != null && now != null && now != callId) return
             current = null
+            try { System.setProperty("exiwave.callOverLock", AppVisibility.callOverLock.toString()) } catch (_: Throwable) {}
             try { Ringer.stop() } catch (_: Throwable) {}
             try { ctx.stopService(Intent(ctx, IncomingCallService::class.java)) } catch (_: Throwable) {}
         }

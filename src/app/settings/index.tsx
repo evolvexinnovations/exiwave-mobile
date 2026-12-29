@@ -19,6 +19,7 @@ import { SETTINGS_SECTIONS } from '../../features/settings/SettingsSections'
 import { VerifiedMark, BADGE_SIZE } from '../../features/verified/VerifiedBadge'
 import { usePhotoUi } from '../../features/contacts/ProfilePhoto'
 import { useProfile1215T } from '../../core/i18n/extra/profile1215'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 /**
  * Settings → Settings (2 Dec): profile, then the categories as one card like the Settings tab — tile, title,
@@ -26,6 +27,7 @@ import { useProfile1215T } from '../../core/i18n/extra/profile1215'
  */
 export default function Settings() {
   const t = useTheme()
+  const insets = useSafeAreaInsets()
   const router = useRouter()
   const tr = useT()
   const sh = useSettingsHubT()
@@ -90,8 +92,11 @@ export default function Settings() {
 
         <Txt faint size="xs" style={{ textAlign: 'center' }}>{tr('settings.footer')}</Txt>
         <Txt faint size="xs" style={{ textAlign: 'center' }} selectable>{versionLine(APP_CONFIG.appVersion, APP_CONFIG.buildTime)}</Txt>
-        <MadeInIndiaStrip color={t.colors.text} faint={t.colors.textMuted} />
       </ScrollView>
+      {/* 29 Dec (tester row 60): the branding is the screen's footer, just above the system navigation bar. */}
+      <View style={{ paddingTop: 8, paddingBottom: Math.max(insets.bottom, 10) }}>
+        <MadeInIndiaStrip color={t.colors.text} faint={t.colors.textMuted} />
+      </View>
     </Screen>
   )
 }

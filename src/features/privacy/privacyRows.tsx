@@ -2,7 +2,7 @@ import { View, Pressable } from 'react-native'
 import { useRouter } from 'expo-router'
 import { useQuery } from '@tanstack/react-query'
 import { Ionicons } from '@expo/vector-icons'
-import { Txt, Row, Card, Divider } from '../../ui/components'
+import { Txt, Row, Card, Divider, SettingTile } from '../../ui/components'
 import { useTheme, FEATURE } from '../../ui/theme'
 import { privacyApi } from '../../modules/privacy'
 import type { BasePolicy } from '../../modules/types'
@@ -93,15 +93,15 @@ export function PrivacyRowsCard({ rows }: { rows: PrivacyRow[] }) {
   return (
     <Card style={{ padding: 0, overflow: 'hidden' }}>
       {rows.map((r, i) => (
-        <View key={r.key}>
+        <View key={r.key} collapsable={false}>
           {i > 0 && <Divider />}
-          <Pressable onPress={() => router.push(r.route as never)} accessibilityRole="button" accessibilityLabel={r.value ? `${r.label}, ${r.value}` : r.label}
+          {/* 29 Dec (crash reports 1.1.29 on opening Quiet hours & DND): the tapped row gains a background while pressed;
+              collapsable={false} keeps it one real view either way, so nothing under it is moved. */}
+          <Pressable collapsable={false} onPress={() => router.push(r.route as never)} accessibilityRole="button" accessibilityLabel={r.value ? `${r.label}, ${r.value}` : r.label}
             style={({ pressed }) => [{ padding: t.spacing.md }, pressed && { backgroundColor: t.colors.surfaceAlt }]}>
             <Row>
-              <View style={{ width: 38, height: 38, borderRadius: 11, backgroundColor: r.color, alignItems: 'center', justifyContent: 'center' }}>
-                <Ionicons name={r.icon} size={19} color="#fff" />
-              </View>
-              <View style={{ flex: 1, marginLeft: 12 }}>
+              <SettingTile icon={r.icon} size={38} iconSize={19} />
+              <View collapsable={false} style={{ flex: 1, marginLeft: 12 }}>
                 <Txt weight="600">{r.label}</Txt>
                 {!!r.hint && <Txt size="xs" muted numberOfLines={2}>{r.hint}</Txt>}
               </View>

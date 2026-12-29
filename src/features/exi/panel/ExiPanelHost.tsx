@@ -16,6 +16,7 @@ import { useCallStore } from '../../../core/calls/callStore'
 import { tNow } from '../../../core/i18n'
 import { useRExiT } from '../../../core/i18n/extra/r1116Exi'
 import { assistantApi } from '../../../modules/assistant'
+import { useExiUsage, useRefreshExiAllowance } from '../useExiAllowance'
 import { hasNewImage, EXI_IMAGE_ACTION } from '../exiImageModel'
 import { keepExiImage } from '../exiImageFile'
 import { deliverToExiChat } from '../exiInbox'
@@ -72,6 +73,8 @@ type Turn = { role: 'user' | 'assistant'; content: string }
 
 function ExiPanel() {
   const t = useTheme()
+  const exiUsage = useExiUsage()
+  const refreshAllowance = useRefreshExiAllowance()
   const r = useRExiT()
   const r23 = useR23MT()
   const x = useX37T()
@@ -525,6 +528,7 @@ function ExiPanel() {
     setPh('thinking')
     try {
       let res = await withTimeout(assistantApi.ask(q, TZ, language, history.current.slice(-10)))
+      refreshAllowance()
       // A created picture goes into the Exi chat (saved on this phone); the panel offers to open it.
       if (hasNewImage(res)) { res = await keepExiImage(res); void deliverToExiChat(q, res) }
       if (my !== seq.current) return
@@ -750,6 +754,8 @@ function ExiPanel() {
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }} accessibilityLiveRegion="polite">
               <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: STATE_COLOR[st] }} />
               <Txt size="sm" muted numberOfLines={1} style={{ flexShrink: 1, color: isError ? STATE_COLOR.error : undefined }}>{x(`x37.st.${st}` as X37Key)}</Txt>
+              {/* 28 Dec: today's questions, e.g. "8/20 today" (amber when the limit is reached). */}
+              {!!exiUsage.label && <Txt size="sm" numberOfLines={1} style={{ flexShrink: 1, color: exiUsage.usage.kind === 'reached' ? '#F59E0B' : t.colors.textMuted }}>{`· ${exiUsage.label}`}</Txt>}
             </View>
           </View>
           <RoundBtn icon="chevron-down" label={r('rexi.a11y.minimise')} onPress={minimiseExiPanel} />

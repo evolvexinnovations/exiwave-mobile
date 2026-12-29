@@ -3,7 +3,7 @@ import { AppVersionCard } from '../../ui/AppVersionCard'
 import { useRouter } from 'expo-router'
 import { Ionicons } from '@expo/vector-icons'
 import { LinearGradient } from 'expo-linear-gradient'
-import { Screen, Txt, Row, Card, Divider } from '../../ui/components'
+import { Screen, Txt, Row, Card, Divider, SettingTile } from '../../ui/components'
 import { PhotoAvatar } from '../../ui/PhotoAvatar'
 import { useTheme, FEATURE, BRAND } from '../../ui/theme'
 import { useMe } from '../../hooks/useMe'
@@ -62,9 +62,8 @@ export default function MoreScreen() {
               <Pressable onPress={() => router.push(item.route as never)} accessibilityRole="button" accessibilityLabel={tr(item.label)}
                 style={({ pressed }) => [{ paddingHorizontal: t.spacing.md, minHeight: 66, justifyContent: 'center', paddingVertical: 12 }, pressed && { backgroundColor: t.colors.surfaceAlt }]}>
                 <Row gap={14}>
-                  <LinearGradient colors={[item.color, `${item.color}AA`]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ width: 42, height: 42, borderRadius: 13, alignItems: 'center', justifyContent: 'center' }}>
-                    <Ionicons name={item.icon} size={21} color="#fff" />
-                  </LinearGradient>
+                  {/* 29 Dec (tester rows 34-35): one purple for every Settings icon, light and dark. */}
+                  <SettingTile icon={item.icon} size={42} iconSize={21} />
                   <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
                     <Txt weight="700" numberOfLines={1}>{tr(item.label)}</Txt>
                     <Txt size="sm" muted numberOfLines={1}>{tr(item.sub)}</Txt>

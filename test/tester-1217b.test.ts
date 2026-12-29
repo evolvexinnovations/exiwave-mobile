@@ -24,7 +24,7 @@ ok('TC18 mention count')
 assert.deepEqual(BOTTOM_TABS.map((t) => [t.key, t.route]), [['home', 'index'], ['calls', 'calls'], ['channels', 'updates'], ['settings', 'more']])
 assert.ok(bottomTabActive('channels', 'updates', 'home') && bottomTabActive('settings', 'more', 'home') && !bottomTabActive('home', 'more', 'home'))
 const home = src('app/(tabs)/index.tsx')
-assert.ok(home.includes("['All', 'Unread', 'Favorites', 'Unknown'] as Filter[]"))
+assert.ok(home.includes("(['All', 'Unread', 'Favorites'] as Filter[]).map((f) =>") && home.includes("label: t28h('t28.chip.unknown'), count: unreadUnknown")) // 28 Dec mockup: Unknown moved into Lists ▾
 assert.ok(!home.includes("go('/more'"), 'Settings not in the ⋮ menu')
 assert.ok(!src('features/status/StatusList.tsx').includes('<ChannelsUnderStatus />'))
 assert.ok(src('app/(tabs)/updates.tsx').includes('<ChannelsScreen asTab />'))

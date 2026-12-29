@@ -38,7 +38,7 @@ const read = (p: string) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8
   // 4 Dec: "Invite a friend" (QR) added before Settings (owner-1204).
   // 21 Dec (tester row 4): New Circle and Channels left the menu (they have their own tabs).
   // 23 Dec (tester row 9): New group only from the Groups tab (⋮ → Create Group).
-  assert.deepEqual(routes, ['/broadcasts', '/call-links', '/contacts', '/settings/linked-devices', '/starred', '/invite'])
+  assert.deepEqual(routes, ['/broadcasts', '/contacts', '/settings/linked-devices', '/starred', '/invite'])
   // 17 Dec (TC22): Settings left the ⋮ menu for the bottom bar, so its page has no back arrow.
   assert.ok(!read('src/app/(tabs)/more.tsx').includes("router.navigate('/(tabs)' as never)"))
   // What left the menu is still reachable elsewhere.

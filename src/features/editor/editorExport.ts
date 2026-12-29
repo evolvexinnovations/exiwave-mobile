@@ -71,6 +71,7 @@ export async function renderPhoto(media: EditorMedia, doc: EditorDoc, q: PhotoQu
   const turned = rotatedSize(media.width, media.height, doc.edit.rotation)
   let ctx = ImageManipulator.manipulate(media.uri)
   if (doc.edit.rotation) ctx = ctx.rotate(doc.edit.rotation)
+  if (doc.edit.flipH) ctx = ctx.flip('horizontal') // 28 Dec (tester row 14): after rotating, as the native renderer
   const c = doc.edit.crop
   if (!isFullCrop(c)) {
     ctx = ctx.crop({ originX: Math.round(c.x * turned.w), originY: Math.round(c.y * turned.h), width: Math.max(1, Math.round(c.w * turned.w)), height: Math.max(1, Math.round(c.h * turned.h)) })

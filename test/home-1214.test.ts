@@ -29,7 +29,8 @@ assert.ok(layout.includes("const badge = tab.key === 'home' ? unread : 0") && !l
 ok('Games and Exi are no longer in the bar (still openable); Mentions/Unknown show unread badges')
 
 const home = read('src/app/(tabs)/index.tsx')
-assert.ok(home.includes("{([...(['All', 'Unread', 'Favorites', 'Unknown'] as Filter[])"), 'chips: Unknown beside Favorites (17 Dec TC19)')
+// 28 Dec (owner's mockup): All · Unread · Favorites · Lists ▾ — Unknown is in the Lists menu now.
+assert.ok(home.includes("(['All', 'Unread', 'Favorites'] as Filter[]).map((f) =>") && home.includes("label: t28h('t28.chip.unknown'), count: unreadUnknown"), 'chips: Unknown in the Lists menu (28 Dec mockup; was beside Favorites, 17 Dec TC19)')
 assert.ok(home.includes('const filter: Filter = fixed ?? chipFilter') && home.includes("const segment: Segment = fixed ? 'chats' : segmentState"))
 assert.ok(home.includes('{!fixed && !searching && segmentPill}') && home.includes('{!fixed && !searching && fixedFilters}'))
 assert.ok(home.includes("swipeRef.current.enabled = !showSearch && !fixed"), 'no section swiping on Mentions/Unknown')

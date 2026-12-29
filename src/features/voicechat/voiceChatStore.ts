@@ -146,7 +146,8 @@ export function installVoiceChatListener(): () => void {
           await Notifications.scheduleNotificationAsync({
             identifier: `vchat-${b.groupId}`,
             content: { title: r8Now('r8.vc.title'), body: r8Now('r8.vc.started', { group: name || r8Now('r8.vc.title') }), data: { type: VOICE_CHAT_STARTED, groupId: b.groupId }, ...(Platform.OS === 'android' ? { channelId: styledChannel(CHANNELS.group, useAppPrefs.getState().notifStyle) } : {}) },
-            trigger: null
+            // 28 Dec: Android reads the channel from the trigger (see notifier.immediate).
+            trigger: Platform.OS === 'android' ? { channelId: styledChannel(CHANNELS.group, useAppPrefs.getState().notifStyle) } : null
           })
         } catch { /* notifications off */ }
       }
@@ -154,3 +155,6 @@ export function installVoiceChatListener(): () => void {
   })
   return () => { off() }
 }
+
+// 28 Dec: keep the socket open in the background while in a voice chat.
+realtime.setKeepAlive('voicechat', () => useVoiceChat.getState().phase !== 'idle')

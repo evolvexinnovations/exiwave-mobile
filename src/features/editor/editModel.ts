@@ -24,6 +24,8 @@ export type Overlay = StrokeOverlay | TextOverlay | EmojiOverlay | ImageOverlay
 export type FilterId = 'original' | 'vivid' | 'warm' | 'cool' | 'mono' | 'sepia' | 'fade' | 'drama' | 'noir' | 'pop'
 export interface EditState {
   rotation: Rotation
+  /** 28 Dec (tester row 14): mirror left↔right, applied after the rotation (before the crop). */
+  flipH?: boolean
   crop: CropRect
   filter: FilterId
   overlays: Overlay[]
@@ -166,7 +168,17 @@ export function recropOverlays(list: Overlay[], from: CropRect, to: CropRect): O
 /** Turn 90° clockwise, keeping the crop and the overlays on the same part of the picture. */
 export function rotateEdit(s: EditState, srcW: number, srcH: number): EditState {
   const f = frameSize(srcW, srcH, s)
-  return { ...s, rotation: nextRotation(s.rotation), crop: rotateCropCW(s.crop), overlays: rotateOverlaysCW(s.overlays, f.w, f.h) }
+  // A mirrored picture turned clockwise on screen = the photo turned anticlockwise, then mirrored.
+  const rotation = s.flipH ? ((((s.rotation + 270) % 360) as Rotation)) : nextRotation(s.rotation)
+  return { ...s, rotation, crop: rotateCropCW(s.crop), overlays: rotateOverlaysCW(s.overlays, f.w, f.h) }
+}
+
+/** 28 Dec (tester row 14): Flip — mirror the picture; the crop box mirrors with it (same part of the photo). */
+export function flipEdit(s: EditState): EditState {
+  return { ...s, flipH: !s.flipH, crop: flipCropH(s.crop) }
+}
+export function flipCropH(c: CropRect): CropRect {
+  return { ...c, x: round4(1 - c.x - c.w) }
 }
 
 /** New crop, overlays kept in place. */
@@ -229,7 +241,7 @@ export function cropForAspect(aspect: number, turnedW: number, turnedH: number):
   return { x: round4((1 - w) / 2), y: 0, w: round4(w), h: 1 }
 }
 
-export type CropHandle = 'tl' | 'tr' | 'bl' | 'br' | 'move'
+export type CropHandle = 'tl' | 'tr' | 'bl' | 'br' | 'move' | 't' | 'b' | 'l' | 'r'
 export const MIN_CROP = 0.08
 
 /**
@@ -239,6 +251,26 @@ export const MIN_CROP = 0.08
 export function dragCrop(c: CropRect, handle: CropHandle, dx: number, dy: number, aspect: number | null, turnedW: number, turnedH: number): CropRect {
   if (handle === 'move') {
     return { ...c, x: round4(clamp(c.x + dx, 0, 1 - c.w)), y: round4(clamp(c.y + dy, 0, 1 - c.h)) }
+  }
+  // 28 Dec (tester row 14): side handles move one edge; with a fixed shape the other side follows, centred.
+  if (handle === 't' || handle === 'b' || handle === 'l' || handle === 'r') {
+    const k = aspect ? aspect * (turnedH / Math.max(1, turnedW)) : null
+    if (handle === 'l' || handle === 'r') {
+      const right = c.x + c.w
+      let w = clamp(handle === 'l' ? c.w - dx : c.w + dx, MIN_CROP, handle === 'l' ? right : 1 - c.x)
+      let h = c.h
+      let y = c.y
+      if (k) { h = w / k; if (h > 1) { h = 1; w = h * k } const cyMid = c.y + c.h / 2; y = clamp(cyMid - h / 2, 0, 1 - h) }
+      const x = handle === 'l' ? clamp(right - w, 0, 1 - w) : clamp(c.x, 0, 1 - w)
+      return { x: round4(x), y: round4(y), w: round4(w), h: round4(h) }
+    }
+    const bottom = c.y + c.h
+    let h = clamp(handle === 't' ? c.h - dy : c.h + dy, MIN_CROP, handle === 't' ? bottom : 1 - c.y)
+    let w = c.w
+    let x = c.x
+    if (k) { w = h * k; if (w > 1) { w = 1; h = w / k } const cxMid = c.x + c.w / 2; x = clamp(cxMid - w / 2, 0, 1 - w) }
+    const y = handle === 't' ? clamp(bottom - h, 0, 1 - h) : clamp(c.y, 0, 1 - h)
+    return { x: round4(x), y: round4(y), w: round4(w), h: round4(h) }
   }
   const left = handle === 'tl' || handle === 'bl'
   const top = handle === 'tl' || handle === 'tr'
@@ -375,7 +407,7 @@ function overlaySpec(list: Overlay[]): object[] {
 export function imageRenderSpec(uri: string, s: EditState, q: PhotoQualityKind) {
   const out = photoOutput(q)
   return {
-    uri, rotation: s.rotation, crop: s.crop,
+    uri, rotation: s.rotation, ...(s.flipH ? { flipH: true } : {}), crop: s.crop,
     matrix: s.filter === 'original' ? null : colorMatrix20(s.filter),
     overlays: overlaySpec(s.overlays), maxSide: out.maxSide, quality: out.quality
   }

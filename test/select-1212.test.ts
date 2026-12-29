@@ -28,7 +28,8 @@ ok('delete choices for a selection follow WhatsApp: for everyone only if every m
 const chat = read('src/app/chat/[id].tsx')
 // 15 Dec: a sticker opens the sticker sheet (it has "Select message"); every other message is selected.
 assert.ok(chat.includes("if (canSelect(item)) { Keyboard.dismiss(); setSelected([item.id]) }") && chat.includes('void openStickerSheet(item); return'), 'long press = select')
-assert.ok(chat.includes('<Pressable disabled={!selectMode} onPress={() => toggleSelected(item.id)}'), 'tap adds / removes while selecting')
+// 28 Dec (tester row 31): an album is selected as a whole; every other message as before.
+assert.ok(chat.includes('<Pressable disabled={!selectMode} onPress={() => (albums.byHead.has(item.id) ? toggleMany(albums.byHead.get(item.id)!) : toggleSelected(item.id))}'), 'tap adds / removes while selecting')
 assert.ok(chat.includes('for (const m of ms) { try { await deleteMessage(key, m.id) } catch { failed++ } }'), 'deleted one by one, failures counted')
 assert.ok(chat.includes("s12('sel12.someFailed')"), 'failures reported, not silent')
 assert.ok(chat.includes('hideForMe(key, ms.map((m) => m.id))'), 'delete for me: all selected at once (with Undo)')

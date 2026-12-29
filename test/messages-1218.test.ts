@@ -42,8 +42,9 @@ t('Quiet hours & DND: no crash from the contact picker or the time fields', () =
   // 21 Dec (tester row 20): no display toggle at all now — the time rows are always there, faded when off.
   assert.ok(!q.includes("display: quiet") && q.includes("opacity: quiet ? 1 : 0.4") && q.includes("pointerEvents={quiet ? 'auto' : 'none'}"), 'time fields always mounted')
   const c = readFileSync('src/app/privacy/[channel].tsx', 'utf8')
-  assert.ok(c.includes('frozen.current'), 'picker list fixed while open/closing')
+  // 29 Dec: kept in state now (it used to be reset on the first closing frame)
+  assert.ok(c.includes('if (visible !== shownFor) { setShownFor(visible); if (visible) setList('), 'picker list fixed while open/closing')
   assert.ok(c.includes('picked.current = true'), 'one pick per opening')
-  assert.ok(/addPerson\(userId: string\) \{[\s\S]{0,200}setPicker\(false\)\n\s+await guarded/.test(c))
+  assert.ok(/addPerson\(userId: string\) \{[\s\S]{0,200}setPicker\(false\)\n\s+await afterSheetClosed\(\)[^\n]*\n\s+await guarded/.test(c)) // 29 Dec: + wait for the sheet to close
 })
 console.log(`messages-1218: ${n} groups passed`)

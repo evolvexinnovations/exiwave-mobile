@@ -121,8 +121,10 @@ object ImageRenderer {
 
         val oriented = decodeOriented(context, uri, maxSide, max(cw, ch))
         // The person's rotation (clockwise), on top of EXIF.
-        val turned = if (rotation == 0) oriented else {
-            val m = Matrix().apply { setRotate(rotation.toFloat()) }
+        // 28 Dec (tester row 14): Flip = mirror left↔right after the rotation (the crop is in that mirrored picture).
+        val flipH = spec.optBoolean("flipH", false)
+        val turned = if (rotation == 0 && !flipH) oriented else {
+            val m = Matrix().apply { setRotate(rotation.toFloat()); if (flipH) postScale(-1f, 1f) }
             try {
                 Bitmap.createBitmap(oriented, 0, 0, oriented.width, oriented.height, m, true).also { if (it != oriented) oriented.recycle() }
             } catch (e: OutOfMemoryError) { oriented.recycle(); throw e }
@@ -159,6 +161,7 @@ object ImageRenderer {
         canvas.drawColor(OverlayPainter.parseColor(spec.optString("bg"), Color.BLACK))
         val cells = spec.optJSONArray("cells") ?: JSONArray()
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        var drawn = 0
         for (i in 0 until cells.length()) {
             val c = cells.optJSONObject(i) ?: continue
             val dst = RectF((c.optDouble("x") * w).toFloat(), (c.optDouble("y") * h).toFloat(),
@@ -177,7 +180,10 @@ object ImageRenderer {
             }
             canvas.drawBitmap(bmp, src, dst, paint)
             bmp.recycle()
+            drawn++
         }
+        // 28 Dec (tester row 17): no photo could be read → say so, instead of returning an all-black picture.
+        if (cells.length() > 0 && drawn == 0) { out.recycle(); throw IllegalStateException("No photo could be read") }
         val file = MediaIo.newFile(context, "layout", "jpg")
         MediaIo.writeJpeg(out, file, spec.optInt("quality", 88))
         out.recycle()

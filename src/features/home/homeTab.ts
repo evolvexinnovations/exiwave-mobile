@@ -46,3 +46,19 @@ export function bottomTabActive(key: (typeof BOTTOM_TABS)[number]['key'], routeN
   void homeTab
   return BOTTOM_TABS.some((b) => b.key === key && b.route === routeName)
 }
+
+/**
+ * 28 Dec (tester row 2): opening a group from a notification and pressing Back must land on the Groups tab (Circles
+ * for a circle's own chat), not Chats. The home screen stays mounted under the chat, so it follows this request.
+ */
+export type SegmentRequest = 'chats' | 'groups' | 'communities' | 'status'
+export const useSegmentRequest = create<{ want: SegmentRequest | null; request: (s: SegmentRequest) => void; clear: () => void }>((set) => ({
+  want: null,
+  request: (want) => set({ want }),
+  clear: () => set({ want: null })
+}))
+/** Which home tab a chat belongs to (circle chat ids from Circles). */
+export function segmentForChat(kind: 'direct' | 'group', id: string, circleChatIds: readonly string[]): SegmentRequest {
+  if (kind === 'direct') return 'chats'
+  return circleChatIds.some((c) => c.toLowerCase() === id.toLowerCase()) ? 'communities' : 'groups'
+}

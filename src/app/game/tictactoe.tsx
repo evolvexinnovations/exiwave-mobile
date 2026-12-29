@@ -74,7 +74,7 @@ function Board({ board, line, onPress, disabled, size = 300 }: { board: Cell[]; 
   const t = useTheme()
   const cell = (size - 16) / 3
   return (
-    <View style={{ width: size, height: size, flexDirection: 'row', flexWrap: 'wrap', gap: 8, opacity: disabled ? 0.85 : 1 }}>
+    <View collapsable={false} style={{ width: size, height: size, flexDirection: 'row', flexWrap: 'wrap', gap: 8, opacity: disabled ? 0.85 : 1 }}>
       {board.map((c, i) => {
         const isWin = line?.includes(i)
         return (

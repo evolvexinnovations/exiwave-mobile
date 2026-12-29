@@ -53,9 +53,11 @@ const read = (p: string) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8
 }
 {
   const home = read('src/app/(tabs)/index.tsx')
+  // 29 Dec (row 38 + owner mockup): the code shows a search RESULT, which asks for the lock before opening the folder.
   const sec = home.slice(home.indexOf('function onSearchText'), home.indexOf('const par = useParT()', home.indexOf('function onSearchText')))
-  assert.ok(sec.includes('showEntry()') && !sec.includes('setShowLocked(true)') && !sec.includes('.reveal('), 'code shows the entry only, opens nothing')
-  assert.ok(home.includes('(!hasSecret || secretEntry) && lockedCount > 0'))
+  assert.ok(sec.includes('if (ok) setSecretMatch(true)') && !sec.includes('showEntry()'), 'code shows a search result only')
+  assert.ok(sec.includes('async function unlockFromSearch() {\n    if (!(await authenticateForChat('), 'the result asks for the lock')
+  assert.ok(home.includes('!hasSecret && lockedCount > 0'))
   assert.ok(home.includes('async function openLockedFolder() {\n    if (!(await authenticateForChat('), 'entry still asks for the lock')
   ok('row 24: secret code only shows the Locked chats entry')
 }

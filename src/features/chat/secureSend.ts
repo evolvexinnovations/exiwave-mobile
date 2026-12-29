@@ -82,6 +82,15 @@ export async function recipientHasDevices(userId: string): Promise<boolean> {
 /** Drop a user's cached key bundle so the next seal fetches their current keys (e.g. just-published). */
 export function forgetDevices(userId: string): void { cache.delete(userId) }
 
+/**
+ * 28 Dec: fetch someone's CURRENT device keys from the server now (ignoring the cache) and remember them - which records
+ * a key change ("security code changed") the way WhatsApp does. Resolves false if they couldn't be fetched.
+ */
+export async function refreshKeys(userId: string): Promise<boolean> {
+  cache.delete(userId)
+  try { await devicesFor(userId); return true } catch { return false }
+}
+
 /** Encrypt `plaintext` to every published device of every user in `userIds`. */
 export async function sealForUsers(userIds: string[], plaintext: string): Promise<Record<string, string>> {
   const out = await sealOnce(userIds, plaintext)

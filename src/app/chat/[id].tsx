@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useClearedCalls } from '../../features/chat/clearedCalls'
 import { InstagramCard } from '../../features/chat/InstagramCard'
 import { instagramCardOf } from '../../features/chat/instagramCardModel'
 import { useBubbleColors } from '../../features/chat/chatThemes'
@@ -49,7 +50,7 @@ import { isUnknownNumber } from '../../features/contacts/contactInfoModel'
 import type { PublicProfile } from '../../modules/types'
 import { useContacts, useMe, OFFICIAL_ACCOUNT_ID } from '../../hooks/useMe'
 import { OfficialOnlyNotice } from '../../features/official/OfficialOnlyNotice'
-import { VerifiedMark, BADGE_SIZE } from '../../features/verified/VerifiedBadge'
+import { VerifiedMark, VerifiedBadge, BADGE_SIZE } from '../../features/verified/VerifiedBadge'
 import { OfficialMediaBlock } from '../../features/official/OfficialMediaBlock'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { contactsApi } from '../../modules/contacts'
@@ -64,7 +65,7 @@ import { ChallengePicker } from '../../features/games/ChallengePicker'
 import { authenticateForChat } from '../../core/chatLock'
 import { useAuthStore } from '../../core/auth/authStore'
 import { useCallStore } from '../../core/calls/callStore'
-import { useGamesVisible } from '../../core/prefs/appPrefs'
+import { useGamesVisible, useAppPrefs } from '../../core/prefs/appPrefs'
 import { useT, useLocale, currentLocale } from '../../core/i18n'
 import { useRListT, rListNow } from '../../core/i18n/extra/r1116List'
 import { useWallpaperT } from '../../core/i18n/extra/wallpaper'
@@ -110,6 +111,14 @@ import { isEventBody } from '../../features/chat/events'
 import type { EventBody } from '../../core/crypto/envelope'
 import { canKeep, firstOnOrAfter, shouldOfferSummary } from '../../features/chat/round8Model'
 import { useR8T as useR8MoreT } from '../../core/i18n/extra/round8more'
+import { AddToListSheet } from '../../features/chat/AddToListSheet'
+import { BroomIcon } from '../../ui/BroomIcon'
+import { useT28 } from '../../core/i18n/extra/tester1228'
+import { albumCaption, groupAlbums, albumKindOf, albumTiles, albumLabelOf, type AlbumItemKind } from '../../features/chat/albumModel'
+import { findCommunityForGroup, leaveCommunity } from '../../features/groups/communityLeave'
+import { leaveGroup, isLeaving } from '../../features/groups/leaveGroup'
+import { useLeaveT } from '../../core/i18n/extra/leave1130'
+import { useQGroupT } from '../../core/i18n/extra/qa1109Group'
 import { useMembershipMessages, isMembershipMessage } from '../../features/groups/membershipEvents'
 import { MembershipLine } from '../../features/groups/MembershipLine'
 import { mergeByTime } from '../../features/groups/groupModel'
@@ -181,6 +190,7 @@ export default function ChatThread() {
   const router = useRouter()
   const { id, kind, compose, search: openSearch } = useLocalSearchParams<{ id: string; kind: 'direct' | 'group'; compose?: 'voice' | 'videonote'; search?: string }>()
   const isGroup = kind === 'group'
+  const messagesLoaded = useMessageStore((st) => st.loaded)
   const key = isGroup ? groupKey(id!) : directKey(id!)
   // A business account (ExiWave Connect): its assistant answers; it can't be called.
   const business = useBusinessOf(isGroup ? null : id)
@@ -198,7 +208,10 @@ export default function ChatThread() {
     return callCards.rows.length ? mergeByTime(withMembers, callCards.rows) : withMembers
   }, [messages, memberLines, callCards.rows])
   // TC-141: the list is inverted (newest first, drawn at the bottom) — see chatScrollModel.
-  const listData = useMemo(() => rows.slice().reverse(), [rows])
+  // 28 Dec (tester row 31 + owner's mockup): photos / GIFs / videos sent together are drawn as one album (its newest
+  // message); the other items are left out of the list and shown inside it.
+  const albums = useMemo(() => groupAlbums(rows as ChatMessage[]), [rows])
+  const listData = useMemo(() => rows.filter((m) => !albums.hidden.has(m.id)).reverse(), [rows, albums])
   // 23 Dec (owner): "Seen by …" under my newest message in a group / circle chat.
   const t7 = useT7()
   const lastOwnId = useMemo(() => lastOwnMessageId(listData as ChatMessage[]), [listData])
@@ -242,6 +255,8 @@ export default function ChatThread() {
   const [selected, setSelected] = useState<string[]>([])
   const selectMode = selected.length > 0
   const toggleSelected = (mid: string) => setSelected((cur) => cur.includes(mid) ? cur.filter((x) => x !== mid) : [...cur, mid])
+  /** An album is selected as a whole: all of its items, or none. */
+  const toggleMany = (ids: string[]) => setSelected((cur) => ids.every((x) => cur.includes(x)) ? cur.filter((x) => !ids.includes(x)) : [...cur, ...ids.filter((x) => !cur.includes(x))])
   // 5 Dec: Contact info → Search opens the chat with search already open.
   const [searchOpen, setSearchOpen] = useState(openSearch === '1')
   const [searchQ, setSearchQ] = useState('')
@@ -278,6 +293,8 @@ export default function ChatThread() {
   const [eventForm, setEventForm] = useState<{ editing: ChatMessage | null } | null>(null)
   const [reminderFor, setReminderFor] = useState<ChatMessage | null>(null)
   const [remindersOpen, setRemindersOpen] = useState(false)
+  const [listsOpen, setListsOpen] = useState(false)
+  const [reportMsg, setReportMsg] = useState<ChatMessage | null>(null)
   const [datePickOpen, setDatePickOpen] = useState(false)
   const [videoNoteOpen, setVideoNoteOpen] = useState(false)
   const [summaryHidden, setSummaryHidden] = useState(false)
@@ -457,6 +474,15 @@ export default function ChatThread() {
   const w8 = useW8T()
   const locale = useLocale()
   const [menuOpen, setMenuOpen] = useState(false)
+  // 29 Dec (tester row 48): the ⋮ menu opens right under the ⋮ (measured), compact, never over half the screen.
+  const menuBtnRef = useRef<View>(null)
+  const { height: menuWinH } = useWindowDimensions()
+  const [menuTop, setMenuTop] = useState(56)
+  function openMenu() {
+    const btn = menuBtnRef.current
+    if (!btn) { setMenuOpen(true); return }
+    btn.measureInWindow((_x, y, _w, h) => { if (Number.isFinite(y) && h > 0) setMenuTop(Math.round(y + h + 2)); setMenuOpen(true) })
+  }
   const { byId: contactById } = useContacts()
   const clearConversation = useMessageStore((s) => s.clearConversation)
   const chatPrefs = useChatPrefs()
@@ -488,6 +514,9 @@ export default function ChatThread() {
   const [unlockedFor, setUnlockedFor] = useState<string | null>(isLocked ? null : key)
   const unlocked = !isLocked || unlockedFor === key
   const wt = useWallpaperT()
+  const t28 = useT28()
+  const lv = useLeaveT()
+  const qg = useQGroupT()
   const wallpaper = useWallpaper(key, t.dark ? 'dark' : 'light')
   const onWallpaper = wallpaper.kind !== 'none'
   const pill = pillColors(wallpaper, t.dark ? 'dark' : 'light')
@@ -520,7 +549,8 @@ export default function ChatThread() {
   function menuClear() {
     Alert.alert(tr('chat.menu.clear') + '?', tr('chat.clearHint'), [
       { text: tr('common.cancel'), style: 'cancel' },
-      { text: tr('chat.menu.clear'), style: 'destructive', onPress: () => { void clearConversation(key) } }
+      // 29 Dec (tester row 74): the chat's call cards go too.
+      { text: tr('chat.menu.clear'), style: 'destructive', onPress: () => { useClearedCalls.getState().markCleared(key); void clearConversation(key) } }
     ])
   }
   function menuBlock() {
@@ -535,10 +565,36 @@ export default function ChatThread() {
   function deleteThisChat() {
     Alert.alert(`${u('ui.deleteChat')}?`, u('ui.deleteChatHint'), [
       { text: tr('common.cancel'), style: 'cancel' },
-      { text: u('ui.deleteChat'), style: 'destructive', onPress: () => { chatPrefs.forget(key); extras.forget(key); router.replace('/(tabs)'); void clearConversation(key) } }
+      { text: u('ui.deleteChat'), style: 'destructive', onPress: () => { chatPrefs.forget(key); extras.forget(key); useClearedCalls.getState().markCleared(key); router.replace('/(tabs)'); void clearConversation(key) } }
     ])
   }
-  const menuItems: { icon: keyof typeof Ionicons.glyphMap; label: string; color?: string; onPress: () => void }[] = [
+  // 28 Dec (tester row 8): Leave group from the ⋮ menu — the same confirmation and flow as Group info's Exit group
+  // (a circle's own chat is left by leaving the circle; the server refuses leaving it alone).
+  const leaveAskedMenu = useRef(false)
+  async function menuLeave() {
+    if (!id || leaveAskedMenu.current || isLeaving(id)) return
+    leaveAskedMenu.current = true
+    try {
+      const community = await findCommunityForGroup(id)
+      if (community) {
+        Alert.alert(qg('qgroup.comm.exitTitle'), qg('qgroup.comm.exitBody', { name: community.name }), [
+          { text: qg('qgroup.cancel'), style: 'cancel' },
+          { text: qg('qgroup.comm.exit'), style: 'destructive', onPress: async () => {
+            try { await leaveCommunity(community); router.dismissAll?.(); router.replace('/(tabs)') } catch (e) { Alert.alert(qg('qgroup.comm.exitFailed'), errorMessage(e)) }
+          } }
+        ], { cancelable: true })
+        return
+      }
+      Alert.alert(lv('leave.title'), `${lv('leave.body')} ${par('par.exitSilently')}`, [
+        { text: lv('leave.cancel'), style: 'cancel' },
+        { text: lv('leave.confirm'), style: 'destructive', onPress: async () => {
+          try { await leaveGroup(id); router.dismissAll?.(); router.replace('/(tabs)') }
+          catch (e) { Alert.alert(tr('group.couldNotLeave'), errorMessage(e)) }
+        } }
+      ], { cancelable: true })
+    } finally { leaveAskedMenu.current = false }
+  }
+  const menuItems: { icon: keyof typeof Ionicons.glyphMap | 'broom'; label: string; color?: string; onPress: () => void }[] = [
     // 5 Dec (owner mockup): the ⋮ menu keeps only what is about using the chat. Contact info / Group info (tap the
     // name or photo) has View contact, Media, Mute, Pin, Favourites, Lock chat, Disappearing messages, Encryption,
     // Starred, Export, Block, Report and Exit group.
@@ -554,16 +610,24 @@ export default function ChatThread() {
       ]) }] : []),
     { icon: 'search-outline', label: par('par.searchInChat'), onPress: () => { setSearchQ(''); setSearchOpen(true) } },
     ...(!isGroup && !isSelf ? [{ icon: 'shield-half-outline' as const, label: tr('chat.menu.restrict'), onPress: () => router.push({ pathname: '/restrict/[id]', params: { id: id! } }) }] : []),
-    ...(!isGroup && !isSelf && gamesVisible ? [{ icon: 'game-controller-outline' as const, label: tr('chat.menu.challenge'), onPress: () => setChallengeOpen(true) }] : []),
-    { icon: 'color-palette-outline', label: wt('wallpaper.menu'), onPress: () => router.push({ pathname: '/wallpaper', params: { key } } as never) },
+    // 29 Dec (tester row 63): a business chat has Shop, End chat, Updates, Search, Restrict, Reminders, Clear chat, Block — no game or wallpaper.
+    ...(!isGroup && !isSelf && gamesVisible && !business ? [{ icon: 'game-controller-outline' as const, label: tr('chat.menu.challenge'), onPress: () => setChallengeOpen(true) }] : []),
+    // 28 Dec (tester rows 3–4): groups get Disappearing messages and Chat theme (themes + wallpaper, one screen).
+    ...(isGroup ? [{ icon: 'timer-outline' as const, label: t28('t28.menu.disappearing'), onPress: menuDisappearing }] : []),
+    ...(!business ? [{ icon: 'color-palette-outline' as const, label: isGroup ? t28('t28.menu.theme') : wt('wallpaper.menu'), onPress: () => router.push({ pathname: '/wallpaper', params: { key } } as never) }] : []),
+    // 28 Dec (tester rows 5–7): Add to list (Favourites, my lists, New list).
+    ...(isGroup ? [{ icon: 'list-outline' as const, label: t28('t28.menu.addToList'), onPress: () => setListsOpen(true) }] : []),
     ...(!business ? [{ icon: (privacyOn ? 'shield-checkmark' : 'shield-checkmark-outline') as keyof typeof Ionicons.glyphMap, label: r8(privacyOn ? 'r8.acp.menuOn' : 'r8.acp.menuOff'), onPress: menuChatPrivacy }] : []),
     { icon: 'alarm-outline', label: r8('r8.rem.list'), onPress: () => setRemindersOpen(true) },
     // Your own notes have no Contact info: keep Starred and Export here.
-    ...(isSelf ? [{ icon: 'star-outline' as const, label: par('par.starred'), onPress: () => router.push({ pathname: '/starred', params: { key } } as never) },
-      { icon: 'share-outline' as const, label: par('par.export'), onPress: () => { void exportChat() } }] : []),
-    { icon: 'trash-outline', label: tr('chat.menu.clear'), onPress: menuClear },
+    ...(isSelf ? [{ icon: 'star-outline' as const, label: par('par.starred'), onPress: () => router.push({ pathname: '/starred', params: { key } } as never) }] : []),
+    // 29 Dec (tester rows 48–49): Export chat in every one-to-one chat's ⋮ (it was only in Contact info), after Reminders.
+    ...(!isGroup && !business ? [{ icon: 'share-outline' as const, label: par('par.export'), onPress: () => { void exportChat() } }] : []),
+    { icon: 'broom', label: tr('chat.menu.clear'), onPress: menuClear }, // 28 Dec (owner's picture)
     // 12 Dec (owner): Block (or Unblock) right in the ⋮ menu of a one-to-one chat.
     ...(!isGroup && !isSelf && !isOfficial ? [{ icon: 'ban-outline' as const, label: isBlocked ? tr('chat.menu.unblock') : tr('chat.menu.block'), color: isBlocked ? undefined : t.colors.danger, onPress: menuBlock }] : []),
+    // 28 Dec (tester row 8)
+    ...(isGroup && group.data ? [{ icon: 'exit-outline' as const, label: t28('t28.menu.leave'), color: t.colors.danger, onPress: () => { void menuLeave() } }] : []),
   ]
 
   const peerKeyId = isGroup ? null : id
@@ -1108,6 +1172,7 @@ export default function ChatThread() {
   /** Scroll to a message and flash it (reply quotes, pinned bar, search, starred list). */
   function jumpTo(mid: string) {
     if (mid.startsWith('status:')) return // a reply to a status quotes it; the status itself isn't in the chat
+    mid = albums.headOf.get(mid) ?? mid // an item inside an album: go to the album
     const idx = listData.findIndex((m) => m.id === mid)
     if (idx === -1) { toast(par('par.messageGone')); if (Platform.OS !== 'android') Alert.alert(par('par.messageGone')); return }
     atLatest.current = false
@@ -1212,7 +1277,9 @@ export default function ChatThread() {
     return () => { alive = false; clearTimeout(h) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [firstUrl, linkDismissed])
-  const keyChangedAt = useKeyChangedAt(isGroup ? null : id)
+  // 28 Dec (owner: "it feels like a bug"): only for people who turned on Show security notifications (WhatsApp: off by default).
+  const showSecurity = useAppPrefs((s) => s.showSecurityNotices)
+  const keyChangedAt = useKeyChangedAt(isGroup || !showSecurity ? null : id)
 
   return (
     <Screen edges={['top', 'bottom']}>
@@ -1252,7 +1319,7 @@ export default function ChatThread() {
             ? <GroupAvatar groupId={id!} size={40} avatarUpdatedAt={group.data?.avatarUpdatedAt} />
             : <PeerAvatar name={name} id={id!} size={40} />}
           <View style={{ flex: 1 }}>
-            <Row gap={4}><Txt weight="700" size="lg" numberOfLines={1} style={{ flexShrink: 1 }}>{name}</Txt>{!isGroup && <VerifiedMark userId={id} size={BADGE_SIZE.header} />}</Row>
+            <Row gap={4}><Txt weight="700" size="lg" numberOfLines={1} style={{ flexShrink: 1 }}>{name}</Txt>{!isGroup && (business?.verified ? <VerifiedBadge size={BADGE_SIZE.header} /> : <VerifiedMark userId={id} size={BADGE_SIZE.header} />)}</Row>
             {typingText
               ? <Txt size="xs" weight="600" color={t.colors.primary} numberOfLines={1}>{typingText}</Txt>
               : <Txt size="xs" muted numberOfLines={1}>{isGroup ? (onlineMembersLine(groupPresence.data, nameOfUser, px('px.online')) || memberLine || (group.data ? `${group.data.memberCount} ${u('ui.members')}` : tr('chat.groupInfo'))) : (presenceText ?? tr('chat.contactInfo'))}</Txt>}
@@ -1266,7 +1333,7 @@ export default function ChatThread() {
           <IconButton name="call-outline" size={22} color={t.colors.primary} onPress={() => startGroupCall(id!, 'AUDIO')} />
           {FEATURES.videoCalls && <IconButton name="videocam-outline" size={23} color={t.colors.primary} onPress={() => startGroupCall(id!, 'VIDEO')} />}
         </>}
-        <IconButton name="ellipsis-vertical" size={22} onPress={() => setMenuOpen(true)} />
+        <View ref={menuBtnRef} collapsable={false}><IconButton name="ellipsis-vertical" size={22} onPress={openMenu} /></View>
       </Row>
       )}
       {isGroup && !!ongoingCall.data?.id && ongoingCall.data.state === 'ACTIVE' && callPhase === 'idle' && (
@@ -1277,17 +1344,19 @@ export default function ChatThread() {
         </Pressable>
       )}
 
-      <Modal visible={menuOpen} transparent animationType="fade" onRequestClose={() => setMenuOpen(false)}>
-        <Pressable onPress={() => setMenuOpen(false)} style={{ flex: 1, backgroundColor: t.colors.overlay }}>
-          <View style={{ position: 'absolute', top: 52, right: 10, minWidth: 240, backgroundColor: t.colors.card, borderRadius: 16, borderWidth: 1, borderColor: t.colors.border, paddingVertical: 6, shadowColor: '#000', shadowOpacity: 0.3, shadowRadius: 16, shadowOffset: { width: 0, height: 6 }, elevation: 8 }}>
-            {menuItems.map((it) => (
-              <Pressable key={it.label} onPress={() => { setMenuOpen(false); setTimeout(it.onPress, 80) }} style={({ pressed }) => [{ paddingHorizontal: 16, paddingVertical: 12 }, pressed && { backgroundColor: t.colors.surfaceAlt }]}>
-                <Row gap={14}>
-                  <Ionicons name={it.icon} size={20} color={it.color ?? t.colors.text} />
-                  <Txt weight="600" color={it.color}>{it.label}</Txt>
-                </Row>
-              </Pressable>
-            ))}
+      <Modal visible={menuOpen} transparent animationType="fade" statusBarTranslucent onRequestClose={() => setMenuOpen(false)}>
+        <Pressable onPress={() => setMenuOpen(false)} style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.08)' }}>
+          <View style={{ position: 'absolute', top: menuTop, right: 8, width: 228, maxHeight: Math.round(menuWinH * 0.5), backgroundColor: t.colors.card, borderRadius: 14, borderWidth: 1, borderColor: t.colors.border, paddingVertical: 4, shadowColor: '#000', shadowOpacity: 0.25, shadowRadius: 12, shadowOffset: { width: 0, height: 4 }, elevation: 8, overflow: 'hidden' }}>
+            <ScrollView bounces={false} showsVerticalScrollIndicator={menuItems.length > 9}>
+              {menuItems.map((it) => (
+                <Pressable key={it.label} onPress={() => { setMenuOpen(false); setTimeout(it.onPress, 80) }} style={({ pressed }) => [{ paddingHorizontal: 14, paddingVertical: 9 }, pressed && { backgroundColor: t.colors.surfaceAlt }]}>
+                  <Row gap={12}>
+                    {it.icon === 'broom' ? <BroomIcon size={18} color={it.color ?? t.colors.text} /> : <Ionicons name={it.icon} size={18} color={it.color ?? t.colors.text} />}
+                    <Txt size="sm" weight="600" color={it.color} numberOfLines={1} style={{ flexShrink: 1 }}>{it.label}</Txt>
+                  </Row>
+                </Pressable>
+              ))}
+            </ScrollView>
           </View>
         </Pressable>
       </Modal>
@@ -1341,26 +1410,37 @@ export default function ChatThread() {
             // swallowed the first touch just to close the keyboard, so long-press / swipe-to-reply did nothing).
             keyboardShouldPersistTaps="handled"
             renderItem={({ item, index }) => (
-              <View>
+              <View collapsable={false}>
               {/* Date chip ("Today", "Yesterday", "24 Oct") whenever the calendar day changes. */}
               {dayKey(item.sentAt) !== dayKey(previousOf(listData, index)?.sentAt) && !!dayKey(item.sentAt) && (
                 <View style={{ alignSelf: 'center', marginVertical: 8, paddingHorizontal: 12, paddingVertical: 5, borderRadius: 12, backgroundColor: onWallpaper ? pill.bg : t.colors.surface, borderWidth: onWallpaper ? 0 : 1, borderColor: t.colors.border }}>
                   <Txt size="xs" weight="600" color={onWallpaper ? pill.text : t.colors.textMuted}>{dayChipLabel(item.sentAt, u, locale)}</Txt>
                 </View>
               )}
-              {unreadStart?.id === item.id && unreadAtOpen.size > 0 && (
+              {!!unreadStart && (albums.headOf.get(unreadStart.id) ?? unreadStart.id) === item.id && unreadAtOpen.size > 0 && (
                 <View accessibilityRole="header" style={{ alignSelf: 'stretch', alignItems: 'center', marginVertical: 8, paddingVertical: 5, borderRadius: 8, backgroundColor: onWallpaper ? pill.bg : t.colors.surface }}>
                   <Txt size="xs" weight="700" color={onWallpaper ? pill.text : t.colors.primary}>{unreadAtOpen.size === 1 ? o4('o4.unread.one') : o4('o4.unread.many', { n: unreadAtOpen.size })}</Txt>
                 </View>
               )}
-              {isCallCardId(item.id) ? (callCards.byId.get(item.id) ? <CallCardRow card={callCards.byId.get(item.id)!} onWallpaper={onWallpaper} onPress={() => { const cc = callCards.byId.get(item.id)!; if (isGroup) startGroupCall(id!, cc.media); else if (!business && !isSelf) startCall(id!, cc.media) }} /> : null) : isMembershipMessage(item) ? <MembershipLine msg={item} nameOf={nameOfUser} bg={onWallpaper ? pill.bg : undefined} color={onWallpaper ? pill.text : undefined} /> : item.body.kind === 'system' ? (isTimerSystem(item.body.system)
+              {isCallCardId(item.id) ? (callCards.byId.get(item.id) ? <CallCardRow card={callCards.byId.get(item.id)!} onWallpaper={onWallpaper} onPress={() => { const cc = callCards.byId.get(item.id)!; if (isGroup) startGroupCall(id!, cc.media); else if (!business && !isSelf) startCall(id!, cc.media) }}
+                onRecord={isGroup || business || isSelf ? undefined : (mode) => { if (mode === 'videonote') setVideoNoteOpen(true); else void startRecording().then((ok) => { if (ok) setRecLocked(true) }) }} /> : null) : isMembershipMessage(item) ? <MembershipLine msg={item} nameOf={nameOfUser} bg={onWallpaper ? pill.bg : undefined} color={onWallpaper ? pill.text : undefined} /> : item.body.kind === 'system' ? (isTimerSystem(item.body.system)
                 ? <TimerSystemLine msg={item} nameOf={nameOfUser} bg={onWallpaper ? pill.bg : undefined} color={onWallpaper ? pill.text : undefined} onPress={business ? undefined : menuDisappearing} />
                 : <SystemLine msg={item} nameOf={nameOfUser} bg={onWallpaper ? pill.bg : undefined} color={onWallpaper ? pill.text : undefined} />) : (
-              <Pressable disabled={!selectMode} onPress={() => toggleSelected(item.id)} onLongPress={() => toggleSelected(item.id)}
+              <Pressable disabled={!selectMode} onPress={() => (albums.byHead.has(item.id) ? toggleMany(albums.byHead.get(item.id)!) : toggleSelected(item.id))} onLongPress={() => (albums.byHead.has(item.id) ? toggleMany(albums.byHead.get(item.id)!) : toggleSelected(item.id))}
                 accessibilityState={selectMode ? { selected: selected.includes(item.id) } : undefined}
                 style={{ marginHorizontal: -t.spacing.md, paddingHorizontal: t.spacing.md, backgroundColor: selected.includes(item.id) || highlightId === item.id ? t.colors.accentSoft : undefined, borderRadius: 4 }}>
               <View pointerEvents={selectMode ? 'none' : 'auto'}>
               <SwipeToReply enabled={!item.deleted && !item.undecryptable && !selectMode} onReply={() => startReply(item)}>
+              {albums.byHead.has(item.id) ? (
+                <AlbumBubble
+                  items={albums.byHead.get(item.id)!.map((mid) => rows.find((r) => r.id === mid)).filter((m): m is ChatMessage => !!m)}
+                  showSender={isGroup && !item.fromMe}
+                  onWallpaper={onWallpaper}
+                  who={item.fromMe ? undefined : nameOfUser(item.senderId)}
+                  onLongPress={() => { const ids = albums.byHead.get(item.id)!; if (canSelect(item)) { Keyboard.dismiss(); setSelected(ids) } }}
+                  onForward={() => setForwarding(albums.byHead.get(item.id)!.map((mid) => rows.find((r) => r.id === mid)).filter((m): m is ChatMessage => !!m && !m.deleted && !m.undecryptable))}
+                />
+              ) : (
               <Bubble
                 msg={item}
                 convKey={key}
@@ -1387,8 +1467,9 @@ export default function ChatThread() {
                 pillText={pill.text}
                 nameOf={nameOfUser}
                 onEditEvent={(m) => setEventForm({ editing: m })}
-                onReport={!business && !isSelf ? () => setReportOpen(true) : undefined}
+                onReport={!business && !isSelf ? () => { if (isGroup && !item.fromMe && item.senderId) setReportMsg(item); else setReportOpen(true) } : undefined}
               />
+              )}
               </SwipeToReply>
               </View>
               </Pressable>
@@ -1422,8 +1503,12 @@ export default function ChatThread() {
             }</>}
             ListEmptyComponent={
               // 2 Dec: React Native already turns an inverted list's empty view the right way up (our own flip made it upside down).
-              <View style={{ paddingTop: 40, alignItems: 'center' }}>
-                {onWallpaper
+              // 28 Dec (tester row 11): still loading (e.g. opened from a notification at launch) → a spinner, never a
+              // flash of "No messages yet" before the conversation appears.
+              <View collapsable={false} style={{ paddingTop: 40, alignItems: 'center' }}>
+                {!messagesLoaded
+                  ? <ActivityIndicator color={onWallpaper ? pill.text : t.colors.primary}accessibilityRole="progressbar" />
+                  : onWallpaper
                   ? <View style={{ backgroundColor: pill.bg, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 6 }}><Txt size="sm" color={pill.text}>{tr('chat.sayHello')}</Txt></View>
                   : <Txt faint>{tr('chat.sayHello')}</Txt>}
               </View>
@@ -1548,7 +1633,8 @@ export default function ChatThread() {
       {scheduledListOpen && <ScheduledListSheet chatKey={key} onClose={() => setScheduledListOpen(false)} />}
       <MultiForwardPicker visible={!!forwarding} limit={forwarding?.some((m) => isForwardedMany(m.body)) ? 1 : Math.max(1, Math.min(MAX_FORWARD_CHATS, cachedPolicy().maxChatsPerForward || MAX_FORWARD_CHATS))} onClose={() => setForwarding(null)} onSend={(targets) => { void onForwardTargets(targets) }} />
       <EmojiReactionPicker visible={!!emojiPickerFor} onClose={() => setEmojiPickerFor(null)} onPick={(e) => { const m = emojiPickerFor; setEmojiPickerFor(null); if (m) void addReaction(key, m.id, e).catch((err) => Alert.alert(fx('fxc.reactFailed'), errorMessage(err, tr('common.tryAgainLater')))) }} />
-      <ReportSheet target={reportOpen ? (isGroup ? { kind: 'group', groupId: id!, name } : { kind: 'user', userId: id!, name }) : null} onClose={() => setReportOpen(false)}
+      {/* 28 Dec (tester row 15): a message in a group is reported as that message (sender + id); you stay in the group. */}
+      <ReportSheet target={reportMsg && isGroup ? { kind: 'message', groupId: id!, senderId: reportMsg.senderId!, messageId: reportMsg.id, name } : reportOpen ? (isGroup ? { kind: 'group', groupId: id!, name } : { kind: 'user', userId: id!, name }) : null} onClose={() => { setReportOpen(false); setReportMsg(null) }}
         evidence={reportOpen && !isGroup ? reportEvidence(messages, id!) : undefined}
         onDone={({ blocked, exited }) => { if (blocked) { void qc.invalidateQueries({ queryKey: ['contacts'] }); void qc.invalidateQueries({ queryKey: ['blocks'] }) } if (exited) { chatPrefs.forget(key); extras.forget(key); router.replace('/(tabs)'); void clearConversation(key) } }} />
       <AttachSheet
@@ -1592,6 +1678,7 @@ export default function ChatThread() {
       {!!eventForm && <EventComposer editing={eventForm.editing?.body.event ?? null} onClose={() => setEventForm(null)} onSubmit={onEventSubmit} />}
       {!!reminderFor && <ReminderSheet onClose={() => setReminderFor(null)} onPick={(at) => { void onRemindAt(reminderFor, at) }} />}
       {remindersOpen && <RemindersListSheet chatKey={key} onJump={jumpTo} onClose={() => setRemindersOpen(false)} />}
+      {listsOpen && <AddToListSheet chatKey={key} onClose={() => setListsOpen(false)} />}
       {datePickOpen && <DatePickerSheet onClose={() => setDatePickOpen(false)} onPick={jumpToDate} />}
       {videoNoteOpen && <VideoNoteRecorder onClose={() => setVideoNoteOpen(false)} onRecorded={(v) => { void sendVideoNote(v) }} />}
     </Screen>
@@ -1962,6 +2049,11 @@ function SwipeToReply({ enabled, onReply, children }: { enabled: boolean; onRepl
 function Bubble({ msg, convKey, fromContact, showSender, onLongPress, onToggleReaction, onShowReactions, onRetry, onMessageUser, myId, onWallpaper, pillBg, pillText, starred, mentionNames, mentionText, highlight, onReplyJump, nameOf, onEditEvent, onReport }:
   { msg: ChatMessage; convKey: string; fromContact: boolean; showSender: boolean; onLongPress: () => void; onToggleReaction: (emoji: string) => void; onShowReactions: () => void; onRetry: () => void; onMessageUser: (userId: string) => void; myId: string | null; onWallpaper?: boolean; pillBg?: string; pillText?: string; starred?: boolean; mentionNames?: string[]; mentionText?: string; highlight?: string; onReplyJump?: (id: string) => void; nameOf: (userId: string) => string; onEditEvent: (m: ChatMessage) => void; onReport?: () => void }) {
   const previewsOn = useChatPrefs((st) => st.linkPreviews !== false)
+  // 29 Dec (two-phone test): with a percentage max width Android measured the text against a narrower box — short
+  // messages wrapped early and a wrapped last word could be cut off ("Test 1 delivery" without "check"). A fixed
+  // pixel width gives the text a definite box to measure in.
+  const { width: winW } = useWindowDimensions()
+  const bubbleMax = Math.round(winW * 0.8)
   const t = useTheme()
   const tr = useT()
   const par = useParT()
@@ -2001,7 +2093,7 @@ function Bubble({ msg, convKey, fromContact, showSender, onLongPress, onToggleRe
   )
   if (isVideoNote) {
     return (
-      <View style={{ alignSelf: mine ? 'flex-end' : 'flex-start', maxWidth: '82%' }}>
+      <View style={{ alignSelf: mine ? 'flex-end' : 'flex-start', maxWidth: bubbleMax }}>
         <Pressable onLongPress={onLongPress} delayLongPress={250} style={{ alignItems: mine ? 'flex-end' : 'flex-start' }}>
           {showSender && <Row gap={3} style={{ marginBottom: 2 }}><Txt size="xs" weight="700" color={t.colors.primary} style={{ flexShrink: 1 }} numberOfLines={1}>{senderName}</Txt><VerifiedMark userId={msg.senderId} size={BADGE_SIZE.small} /></Row>}
           <VideoNoteBubble msg={msg} onLongPress={onLongPress} />
@@ -2018,7 +2110,7 @@ function Bubble({ msg, convKey, fromContact, showSender, onLongPress, onToggleRe
   }
   if (isSticker) {
     return (
-      <View style={{ alignSelf: mine ? 'flex-end' : 'flex-start', maxWidth: '82%' }}>
+      <View style={{ alignSelf: mine ? 'flex-end' : 'flex-start', maxWidth: bubbleMax }}>
         <Pressable onLongPress={onLongPress} delayLongPress={250} onPress={onTap} style={{ alignItems: mine ? 'flex-end' : 'flex-start' }}>
           {showSender && <Row gap={3} style={{ marginBottom: 2 }}><Txt size="xs" weight="700" color={t.colors.primary} style={{ flexShrink: 1 }} numberOfLines={1}>{senderName}</Txt><VerifiedMark userId={msg.senderId} size={BADGE_SIZE.small} /></Row>}
           {msg.body.mimeType && (msg.body.transferId || msg.localUri)
@@ -2041,7 +2133,7 @@ function Bubble({ msg, convKey, fromContact, showSender, onLongPress, onToggleRe
     && !!(msg.body.transferId || msg.localUri) && !msg.body.text && !msg.body.replyTo
   if (isOncePill) {
     return (
-      <View style={{ alignSelf: mine ? 'flex-end' : 'flex-start', maxWidth: '82%' }}>
+      <View style={{ alignSelf: mine ? 'flex-end' : 'flex-start', maxWidth: bubbleMax }}>
         {showSender && <Row gap={3} style={{ marginBottom: 2 }}><Txt size="xs" weight="700" color={t.colors.primary} style={{ flexShrink: 1 }} numberOfLines={1}>{senderName}</Txt><VerifiedMark userId={msg.senderId} size={BADGE_SIZE.small} /></Row>}
         <ViewOncePill msg={msg} mine={mine} onLongPress={onLongPress}
           meta={<>
@@ -2125,7 +2217,7 @@ function Bubble({ msg, convKey, fromContact, showSender, onLongPress, onToggleRe
     </>
   )
   return (
-    <View style={{ alignSelf: mine ? 'flex-end' : 'flex-start', maxWidth: '82%' }}>
+    <View style={{ alignSelf: mine ? 'flex-end' : 'flex-start', maxWidth: bubbleMax }}>
       <Pressable onLongPress={onLongPress} delayLongPress={250} onPress={onTap}>
         {mine ? (
           <LinearGradient colors={mineColors} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={[shape, { paddingHorizontal: 14, paddingVertical: 9 }, onWallpaper && bubbleShadow]}>
@@ -2141,6 +2233,93 @@ function Bubble({ msg, convKey, fromContact, showSender, onLongPress, onToggleRe
       {!mine && !msg.deleted && !msg.undecryptable && !!msg.body.text && <SipNotes text={msg.body.text} forwarded={!!msg.body.forwarded} fromContact={fromContact} />}
       {reactionChips}
     </View>
+  )
+}
+
+/**
+ * 28 Dec (tester row 31 + owner's mockup): photos / GIFs / videos sent together as ONE message — a 2×2 grid (2 items:
+ * one row; 3: two + one wide), "+N" on the fourth tile, "11 photos & GIFs" with the time and ticks underneath, and
+ * a round Forward button beside it. A tap opens every item in order (/media/album); a long press selects them all.
+ */
+function AlbumBubble({ items, showSender, onWallpaper, who, onLongPress, onForward }: {
+  items: ChatMessage[]; showSender: boolean; onWallpaper: boolean; who?: string; onLongPress: () => void; onForward: () => void
+}) {
+  const t = useTheme()
+  const t28 = useT28()
+  const router = useRouter()
+  const head = items[items.length - 1]
+  const mine = !!head.fromMe
+  const senderName = useDisplayName(showSender ? head.senderId : null)
+  const { shown, more } = albumTiles(items)
+  const kinds = items.map((m) => albumKindOf(m, true)).filter((k): k is AlbumItemKind => !!k)
+  const label = t28(`t28.album.${albumLabelOf(kinds)}` as never, { n: items.length })
+  const caption = albumCaption(items)
+  const failed = mine && items.some((m) => m.state === 'failed')
+  const W = 252, GAP = 6
+  const cell = (W - GAP) / 2
+  const open = (index: number) => router.push({ pathname: '/media/album', params: { ck: head.conversationKey, ids: JSON.stringify(items.map((m) => m.id)), index: String(index), who: who ?? '' } } as never)
+  const tileStyle = (i: number) => {
+    const wide = shown.length === 3 && i === 2
+    return { width: wide ? W : cell, height: cell * 0.62 }
+  }
+  const fwd = (
+    <Pressable onPress={onForward} accessibilityRole="button" accessibilityLabel={t28('t28.album.forward')} hitSlop={8}
+      style={{ width: 40, height: 40, borderRadius: 20, alignSelf: 'center', alignItems: 'center', justifyContent: 'center', backgroundColor: onWallpaper ? 'rgba(30,20,60,0.85)' : t.colors.surfaceAlt }}>
+      <Ionicons name="arrow-redo" size={19} color={t.dark || onWallpaper ? '#fff' : t.colors.text} />
+    </Pressable>
+  )
+  return (
+    <View style={{ alignSelf: mine ? 'flex-end' : 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+      {mine && fwd}
+      <View collapsable={false}>
+        {showSender && <Txt size="xs" weight="700" color={t.colors.primary} numberOfLines={1} style={{ marginBottom: 2, marginLeft: 4 }}>{senderName}</Txt>}
+        <Pressable onLongPress={onLongPress} delayLongPress={250} onPress={() => open(0)}
+          style={{ padding: GAP, borderRadius: 18, borderWidth: 1.5, borderColor: mine ? '#8B5CF6' : t.colors.border,
+            backgroundColor: mine ? (t.dark ? '#2A1758' : '#EDE7FF') : t.colors.bubbleTheirs }}>
+          <View collapsable={false} style={{ width: W, flexDirection: 'row', flexWrap: 'wrap', gap: GAP }}>
+            {shown.map((m, i) => (
+              <AlbumTile key={m.id} msg={m} style={tileStyle(i)} more={i === 3 ? more : 0} onPress={() => open(i)} onLongPress={onLongPress} />
+            ))}
+          </View>
+          <View collapsable={false} style={caption ? { paddingHorizontal: 6, paddingTop: 8, maxWidth: W } : { height: 0, overflow: 'hidden' }}>
+            <Txt color={mine && !t.dark ? '#2A1F6E' : t.colors.text}>{caption}</Txt>
+          </View>
+          <Row gap={6} style={{ paddingHorizontal: 6, paddingTop: 8, paddingBottom: 2 }}>
+            <Ionicons name={kinds.every((k) => k === 'video') ? 'videocam-outline' : 'image-outline'} size={17} color={mine && !t.dark ? '#4C3BB3' : t.colors.textMuted} />
+            <Txt size="sm" color={mine && !t.dark ? '#4C3BB3' : t.colors.text} style={{ flex: 1 }} numberOfLines={1}>{label}</Txt>
+            {failed && <Ionicons name="alert-circle" size={15} color="#F87171" />}
+            <Txt size="xs" color={t.colors.textMuted} style={{ fontSize: 11 }}>{clockTime(head.sentAt)}</Txt>
+            {mine && <Ticks state={selfChatState(head.conversationKey, useAuthStore.getState().userId, head.state)} onDark={t.dark || onWallpaper} />}
+          </Row>
+        </Pressable>
+      </View>
+      {!mine && fwd}
+    </View>
+  )
+}
+
+/** One album tile: the picture (or a dark tile with ▶ for a video, "GIF" for a GIF); "+N" over the fourth. */
+function AlbumTile({ msg, style, more, onPress, onLongPress }: { msg: ChatMessage; style: { width: number; height: number }; more: number; onPress: () => void; onLongPress: () => void }) {
+  const t = useTheme()
+  const b = msg.body
+  const { uri, loading, error, needsTap, download } = useTransferMedia(b.transferId, b.mimeType, msg.localUri, b.fileName, msg.conversationKey)
+  const isVideo = (b.mimeType ?? '').startsWith('video/')
+  const isGif = b.mimeType === 'image/gif'
+  return (
+    <Pressable collapsable={false} onPress={needsTap && !uri ? download : onPress} onLongPress={onLongPress} delayLongPress={250}
+      style={[style, { borderRadius: 12, overflow: 'hidden', backgroundColor: isVideo ? '#111' : t.colors.surfaceAlt, alignItems: 'center', justifyContent: 'center' }]}>
+      {uri && !error && !isVideo ? <Image source={{ uri }} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }} resizeMode="cover" /> : null}
+      {isVideo && <View style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: 'rgba(255,255,255,0.9)', alignItems: 'center', justifyContent: 'center' }}><Ionicons name="play" size={20} color="#111" style={{ marginLeft: 2 }} /></View>}
+      {isGif && !more && <View style={{ position: 'absolute', left: 6, bottom: 6, paddingHorizontal: 5, borderRadius: 4, backgroundColor: 'rgba(0,0,0,0.55)' }}><Txt size="xs" weight="800" color="#fff">GIF</Txt></View>}
+      {!uri && loading && !isVideo ? <ActivityIndicator color={t.colors.textMuted} /> : null}
+      {needsTap && !uri ? <Ionicons name="download-outline" size={24} color={t.colors.textMuted} /> : null}
+      {error && !isVideo ? <Ionicons name="image-outline" size={26} color={t.colors.textFaint} /> : null}
+      {msg.state === 'sending' && <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.25)', alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color="#fff" /></View>}
+      {/* Always mounted (Fabric: children that come and go crash Android): hidden unless there are more items. */}
+      <View pointerEvents="none" style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.5)', alignItems: 'center', justifyContent: 'center', opacity: more > 0 ? 1 : 0 }}>
+        <Txt weight="800" color="#fff" style={{ fontSize: 30 }}>{`+${more}`}</Txt>
+      </View>
+    </Pressable>
   )
 }
 
@@ -2269,7 +2448,7 @@ function Ticks({ state, onDark = true }: { state: ChatMessage['state']; onDark?:
   const label = rl(`rlist.tick.${state === 'sending' || state === 'failed' || state === 'read' || state === 'delivered' ? state : 'sent'}`)
   if (state === 'sending') return <Ionicons name="time-outline" size={12} color={base} accessibilityLabel={label} />
   if (state === 'failed') return <Ionicons name="alert-circle" size={12} color="#FECACA" accessibilityLabel={label} />
-  if (state === 'read') return <Ionicons name="checkmark-done" size={14} color={t.colors.tickRead} accessibilityLabel={label} />
+  if (state === 'read') return <Ionicons name="checkmark-done" size={16} color={t.colors.tickRead} accessibilityLabel={label} />
   if (state === 'delivered') return <Ionicons name="checkmark-done" size={14} color={base} accessibilityLabel={label} />
   return <Ionicons name="checkmark" size={14} color={base} accessibilityLabel={label} />
 }
@@ -2380,6 +2559,7 @@ function StickerPicker({ visible, section, height, onClose, onPick, onPickWeb, o
               nestedScrollEnabled
               keyExtractor={(x) => x.id}
               numColumns={4}
+              initialNumToRender={12} maxToRenderPerBatch={8} windowSize={5} removeClippedSubviews
               contentContainerStyle={{ padding: 8 }}
               ListEmptyComponent={<Txt muted style={{ textAlign: 'center', marginTop: 40, paddingHorizontal: 24 }}>{par('par.st.mineEmpty')}</Txt>}
               renderItem={({ item }) => (
@@ -2409,6 +2589,7 @@ function StickerPicker({ visible, section, height, onClose, onPick, onPickWeb, o
                   keyExtractor={(x) => x.id}
                   key={kind}
                   numColumns={kind === 'gifs' ? 2 : 3}
+                  initialNumToRender={9} maxToRenderPerBatch={6} windowSize={5} removeClippedSubviews
                   contentContainerStyle={{ paddingHorizontal: 8, paddingBottom: 6 }}
                   ListEmptyComponent={loading ? <ActivityIndicator color={t.colors.primary} style={{ marginTop: 40 }} /> : <Txt muted style={{ textAlign: 'center', marginTop: 40 }}>{tr('stickers.none')}</Txt>}
                   ListFooterComponent={<Txt size="xs" faint style={{ textAlign: 'center', paddingVertical: 8 }}>{tr('stickers.powered')}</Txt>}
@@ -2424,18 +2605,26 @@ function StickerPicker({ visible, section, height, onClose, onPick, onPickWeb, o
             </View>
           ) : p && (
             // 5 Dec (owner): the pack scrolls up and down inside the panel (it was a fixed block cut off at the bottom).
-            <ScrollView style={{ flex: 1 }} nestedScrollEnabled keyboardShouldPersistTaps="always" showsVerticalScrollIndicator
-              contentContainerStyle={{ flexDirection: 'row', flexWrap: 'wrap', padding: 12, justifyContent: 'space-between', rowGap: 8 }}>
-              {p.emojis.map((e) => (
-                <Pressable key={e} onPress={() => onPick(e)} style={({ pressed }) => [{ width: '23%', aspectRatio: 1, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: t.colors.surfaceAlt }, pressed && { opacity: 0.6 }]}>
-                  <AnimatedEmoji emoji={e} size={58} />
-                </Pressable>
-              ))}
-            </ScrollView>
+            // 29 Dec (tester row 55): a virtualised grid (only the rows on screen are drawn and animate), so it scrolls smoothly.
+            <FlatList data={p.emojis} key={`pack-${p.key}`} keyExtractor={(e) => e} numColumns={4} style={{ flex: 1 }} nestedScrollEnabled keyboardShouldPersistTaps="always"
+              initialNumToRender={12} maxToRenderPerBatch={8} windowSize={5} removeClippedSubviews
+              contentContainerStyle={{ padding: 8 }}
+              renderItem={({ item: e }) => <PackCell emoji={e} onPick={onPick} bg={t.colors.surfaceAlt} />} />
           )}
         </View>
   )
 }
+
+/** One sticker of a pack (row 55): memoised so scrolling never re-draws the cells already on screen. */
+const PackCell = memo(function PackCell({ emoji, onPick, bg }: { emoji: string; onPick: (e: string) => void; bg: string }) {
+  return (
+    <Pressable onPress={() => onPick(emoji)} style={({ pressed }) => [{ flex: 1 / 4, aspectRatio: 1, padding: 4 }, pressed && { opacity: 0.6 }]}>
+      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: bg }}>
+        <AnimatedEmoji emoji={emoji} size={56} thumb />
+      </View>
+    </Pressable>
+  )
+})
 
 /** An emoji at full size: plain Text with a line box that fits the glyph (the themed Txt line height clips large emoji). */
 function EmojiGlyph({ children, size }: { children: string; size: number }) {

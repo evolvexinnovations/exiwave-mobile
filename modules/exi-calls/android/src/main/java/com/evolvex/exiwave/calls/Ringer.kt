@@ -66,7 +66,7 @@ object Ringer {
                 takeFocus(am)
                 if (tone == "bundled") playBundled(ctx) else playSystem(ctx)
                 silentChecks = 0
-                main.postDelayed(keepRinging(ctx), 1500)
+                keeper = keepRinging(ctx).also { main.postDelayed(it, 1500) }
             }
             main.postDelayed(autoStop, maxMs)
         }
@@ -75,6 +75,8 @@ object Ringer {
     fun stop() { main.post { stopNow() } }
 
     private val autoStop = Runnable { stopNow() }
+    /** The running "keep ringing" check (so a stop removes only the ringer's own timers). */
+    private var keeper: Runnable? = null
 
     /** Pre-Android 9 ringtones don't loop: replay. If the system ringtone never sounds, use ours. */
     private fun keepRinging(ctx: Context): Runnable = object : Runnable {
@@ -184,7 +186,12 @@ object Ringer {
     private fun stopNow() {
         releaseFocus(appCtx)
         ringing = false
-        main.removeCallbacksAndMessages(null)
+        // 28 Dec (owner: "tapped the ringing call, ExiWave opened and the ringtone stopped"): only the ringer's own
+        // timers. Clearing the whole queue (as before) also threw away a start() queued right after this stop — exactly
+        // what tapping the call notification does (stop the notification's ringer, then ring again in the app).
+        main.removeCallbacks(autoStop)
+        keeper?.let { main.removeCallbacks(it) }
+        keeper = null
         try { ringtone?.stop() } catch (_: Throwable) {}
         ringtone = null
         try { player?.stop() } catch (_: Throwable) {}

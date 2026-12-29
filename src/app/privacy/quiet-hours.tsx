@@ -5,10 +5,10 @@ import { View, ScrollView, Switch, Alert } from 'react-native'
 import { useRouter } from 'expo-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Ionicons } from '@expo/vector-icons'
-import { Screen, Txt, Row, Card, Header, Button, Divider, IconButton } from '../../ui/components'
+import { Screen, Txt, Row, Card, Header, Button, Divider, IconButton, SettingTile } from '../../ui/components'
 import { useTheme, FEATURE } from '../../ui/theme'
 import { TimeField } from '../../features/privacy/TimePicker'
-import { ContactPicker } from './[channel]'
+import { ContactPicker, afterSheetClosed } from './[channel]'
 import { privacyApi } from '../../modules/privacy'
 import type { PolicyView } from '../../modules/types'
 import { useContacts } from '../../hooks/useMe'
@@ -22,17 +22,18 @@ export default function QuietHours() {
   const qc = useQueryClient()
   const { data: p } = useQuery({ queryKey: ['policy'], queryFn: privacyApi.policy })
   const { nameOf } = useContacts()
-  const [quiet, setQuiet] = useState(false)
-  const [start, setStart] = useState('22:00')
-  const [end, setEnd] = useState('07:00')
-  const [dnd, setDnd] = useState(false)
+  // 24 Dec: start from the saved policy when it is already loaded, so nothing changes right after the screen opens.
+  const [quiet, setQuiet] = useState(() => p?.quietHoursEnabled ?? false)
+  const [start, setStart] = useState(() => p?.quietStart?.slice(0, 5) ?? '22:00')
+  const [end, setEnd] = useState(() => p?.quietEnd?.slice(0, 5) ?? '07:00')
+  const [dnd, setDnd] = useState(() => p?.dndEnabled ?? false)
   const [saving, setSaving] = useState(false)
   const [picker, setPicker] = useState(false)
   // 8 Dec (owner): "fix entire privacy & control" - same bug as Time Rules: adding/removing an
   // exception on this screen calls invalidateQueries(['policy']), which refetches `p` and re-ran this
   // effect, silently overwriting the Quiet hours switch and times with the still-unsaved server value
   // mid-edit. Hydrate from the server once, not on every refetch.
-  const hydrated = useRef(false)
+  const hydrated = useRef(!!p)
   useEffect(() => {
     if (!p || hydrated.current) return
     hydrated.current = true
@@ -46,10 +47,15 @@ export default function QuietHours() {
   async function save(versionOverride?: number) {
     if (!p) return
     setSaving(true)
+    let done = false
     try {
       await privacyApi.update({ quietHoursEnabled: quiet, quietStart: start, quietEnd: end, dndEnabled: dnd, expectedVersion: versionOverride ?? p.version })
-      qc.invalidateQueries({ queryKey: ['policy'] })
-      router.back()
+      // 29 Dec (crash reports 1.1.29): this screen used to go back and THEN change itself (saving → false in `finally`,
+      // the policy refetch re-rendering it) while it was being taken off screen. Now it settles first, goes back on the
+      // next frame, and the refetch runs after that.
+      done = true
+      setSaving(false)
+      requestAnimationFrame(() => { router.back(); void qc.invalidateQueries({ queryKey: ['policy'] }) })
     } catch (e) {
       // 8 Dec (owner): same "changed on another device" false alarm as Time Rules, from this same
       // device's own stale policy version - refetch and retry once, using the version the refetch
@@ -62,11 +68,12 @@ export default function QuietHours() {
         return
       }
       Alert.alert(tr('common.error'), errorMessage(e))
-    } finally { setSaving(false) }
+    } finally { if (!done) setSaving(false) }
   }
   // 17 Dec (TC25/TC26): guarded — a refused change says so instead of becoming an unhandled error.
   async function addException(userId: string) {
     setPicker(false) // 18 Dec crash report: close first, then save (see ContactPicker)
+    await afterSheetClosed() // 29 Dec: and let the sheet finish closing before the list behind it changes
     try { for (const channel of ['CALL', 'MESSAGE'] as const) await privacyApi.setPerson(userId, { channel, allow: true, bypassSchedule: true, bypassQuietHours: true }) }
     catch (e) { Alert.alert(tr('common.error'), errorMessage(e)) }
     void qc.invalidateQueries({ queryKey: ['policy'] })
@@ -83,7 +90,7 @@ export default function QuietHours() {
       <ScrollView contentContainerStyle={{ padding: t.spacing.lg, gap: t.spacing.md }}>
         <Card>
           <Row>
-            <View style={{ width: 38, height: 38, borderRadius: 11, backgroundColor: FEATURE.circles, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="moon" size={19} color="#fff" /></View>
+            <SettingTile icon="moon" size={38} iconSize={19} />
             <View style={{ flex: 1 }}>
               <Txt weight="700">{tr('quiet.enable')}</Txt>
               <Txt size="sm" muted>{tr('quiet.enableHint')}</Txt>
@@ -93,8 +100,11 @@ export default function QuietHours() {
           {/* 21 Dec (tester row 20: turning Quiet hours on still crashed): the start/end rows were hidden with
               display:none and shown on the switch — the only display toggle in the app, and the step that crashed.
               They are now always on screen; when Quiet hours is off they are just faded and can't be tapped
-              (a plain style change, nothing is added, removed or re-laid out). */}
-          <View style={{ marginTop: 12, gap: 8, opacity: quiet ? 1 : 0.4 }} pointerEvents={quiet ? 'auto' : 'none'}>
+              (a plain style change, nothing is added, removed or re-laid out).
+              24 Dec (still crashing on 1.1.24 when Quiet hours was turned on, and on Save): at opacity 1 this view had
+              nothing else that keeps it, so the new renderer flattened it away and moved the time rows up one level —
+              the same move that crashed the Save button on 23 Dec. collapsable={false} keeps it a real view always. */}
+          <View collapsable={false} style={{ marginTop: 12, gap: 8, opacity: quiet ? 1 : 0.4 }} pointerEvents={quiet ? 'auto' : 'none'}>
             <Divider />
             <Row style={{ marginTop: 8 }}><Txt weight="600" style={{ flex: 1 }}>{tr('time.start')}</Txt><TimeField value={start} onChange={setStart} /></Row>
             <Row><Txt weight="600" style={{ flex: 1 }}>{tr('time.end')}</Txt><TimeField value={end} onChange={setEnd} /></Row>
@@ -103,7 +113,7 @@ export default function QuietHours() {
 
         <Card>
           <Row>
-            <View style={{ width: 38, height: 38, borderRadius: 11, backgroundColor: t.colors.danger, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="notifications-off" size={19} color="#fff" /></View>
+            <SettingTile icon="notifications-off" size={38} iconSize={19} />
             <View style={{ flex: 1 }}>
               <Txt weight="700">{tr('quiet.dnd')}</Txt>
               <Txt size="sm" muted>{tr('quiet.dndHint')}</Txt>
@@ -120,13 +130,17 @@ export default function QuietHours() {
             </View>
             <Button title={tr('common.add')} icon="add" color={FEATURE.circles} style={{ height: 34, paddingHorizontal: 14 }} onPress={() => setPicker(true)} />
           </Row>
-          {exceptions.map((id) => (
-            <Row key={id} style={{ paddingVertical: 8 }}>
-              <PeerAvatar name={nameOf(id)} id={id} size={40} />
-              <Txt weight="600" style={{ flex: 1 }}>{nameOf(id)}</Txt>
-              <IconButton name="close-circle" color={t.colors.textFaint} onPress={() => removeException(id)} />
-            </Row>
-          ))}
+          {/* 29 Dec (crash in Quiet hours & DND): the people are inside their own always-present list view, so adding or
+              removing one never inserts views next to the header row of the card. */}
+          <View collapsable={false}>
+            {exceptions.map((id) => (
+              <Row key={id} style={{ paddingVertical: 8 }}>
+                <PeerAvatar name={nameOf(id)} id={id} size={40} />
+                <Txt weight="600" style={{ flex: 1 }}>{nameOf(id)}</Txt>
+                <IconButton name="close-circle" color={t.colors.textFaint} onPress={() => removeException(id)} />
+              </Row>
+            ))}
+          </View>
         </Card>
 
         <Button title={tr('common.save')} variant="gradient" onPress={() => void save()} loading={saving} />

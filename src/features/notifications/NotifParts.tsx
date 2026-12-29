@@ -29,8 +29,34 @@ export const SOUNDS = [
 ] as const
 export type SoundSpec = typeof SOUNDS[number]
 
+/**
+ * 28 Dec (tester row 30): a fresh player played before its sound had loaded stayed silent on some phones. One
+ * reusable player per file; if it isn't loaded yet it starts the moment it is (1.5 s at the latest).
+ */
+const filePlayers = new Map<number, ReturnType<typeof createAudioPlayer>>()
 export function playFile(file: number) {
-  try { const p = createAudioPlayer(file); p.play(); setTimeout(() => p.remove(), 3000) } catch { /* ignore */ }
+  try {
+    let p = filePlayers.get(file)
+    if (!p) { p = createAudioPlayer(file); filePlayers.set(file, p) }
+    const player = p
+    const start = () => { try { void player.seekTo(0); player.play() } catch { /* ignore */ } }
+    if (player.isLoaded) { start(); return }
+    let done = false
+    const go = () => { if (done) return; done = true; sub.remove(); clearTimeout(t); start() }
+    const sub = player.addListener('playbackStatusUpdate', (st) => { if (st.isLoaded) go() })
+    const t = setTimeout(go, 1500)
+  } catch { /* ignore */ }
+}
+
+/**
+ * 29 Dec (tester row 40: "no sound when selecting a tone"): previews play through the phone's NOTIFICATION volume
+ * (ringtone volume for ringtones) using the same bundled file the notification uses — expo-audio played them on the
+ * media volume, which is often at zero. Falls back to playFile where the native helper is missing (older APK) or the
+ * sound isn't bundled for notifications (the soft chime).
+ */
+export function previewTone(raw: 'personal' | 'group' | 'community' | 'ringtone' | null, file?: number, ring = false): void {
+  if (Platform.OS === 'android' && raw && ExiCalls.previewSound?.(raw, ring) === true) return
+  if (file) playFile(file)
 }
 
 /** Android owns a channel's sound/vibration after creation: open the phone's page for the channel actually in use. */
@@ -53,7 +79,8 @@ export function SoundRow({ s }: { s: SoundSpec }) {
     try {
       await Notifications.scheduleNotificationAsync({
         content: { title: `${tr(s.label)} ${tr('notif.test')}`, body: tr('notif.testBody'), sound: `${s.key}.wav`, data: { type: 'test' }, ...(Platform.OS === 'android' ? { channelId: styledChannel(s.channel, useAppPrefs.getState().notifStyle) } : {}) },
-        trigger: null
+        // 28 Dec: Android reads the channel from the trigger, so the test now plays the channel's real sound.
+        trigger: Platform.OS === 'android' ? { channelId: styledChannel(s.channel, useAppPrefs.getState().notifStyle) } : null
       })
     } catch { /* notifications off */ } finally { setTimeout(() => setTesting(false), 800) }
   }
@@ -61,7 +88,7 @@ export function SoundRow({ s }: { s: SoundSpec }) {
     <Row style={{ padding: t.spacing.md }} gap={10}>
       <Ionicons name={s.key === 'personal' ? 'person-outline' : s.key === 'group' ? 'people-outline' : 'planet-outline'} size={20} color={t.colors.textMuted} />
       <View style={{ flex: 1 }}><Txt weight="600">{tr(s.label)}</Txt><Txt size="sm" muted>{tr(s.hint)}</Txt></View>
-      <Pressable onPress={() => playFile(s.file)} hitSlop={8} accessibilityRole="button" accessibilityLabel={tr(s.label)}><Ionicons name="play-circle" size={28} color={FEATURE.chats} /></Pressable>
+      <Pressable onPress={() => previewTone(s.key, s.file)} hitSlop={8} accessibilityRole="button" accessibilityLabel={tr(s.label)}><Ionicons name="play-circle" size={28} color={FEATURE.chats} /></Pressable>
       <Pressable onPress={() => void testLocal()} disabled={testing} hitSlop={8} accessibilityRole="button" accessibilityLabel={nu('nu.testA11y')}><Ionicons name="notifications-outline" size={24} color={t.colors.textMuted} /></Pressable>
       {Platform.OS === 'android' && <Pressable onPress={() => void openChannelSettings(s.channel)} hitSlop={8} accessibilityRole="button" accessibilityLabel={tr('notif.systemSettings')}><Ionicons name="settings-outline" size={22} color={t.colors.textMuted} /></Pressable>}
     </Row>
@@ -82,7 +109,7 @@ export function PushStatusCard() {
           <Txt weight="600" style={{ flex: 1 }}>{status.token ? tr('notif.pushOk') : tr('notif.pushBad')}</Txt>
         </Row>
         <Txt size="sm" muted>{tr('notif.permission')}: {status.permission}</Txt>
-        {status.token && <Txt size="xs" muted numberOfLines={2}>{tr('notif.token')}: {status.token}</Txt>}
+        {/* 29 Dec (tester row 39): the push token is never shown - only whether notifications are set up. */}
         {status.error && <Txt size="sm" color={t.colors.danger}>{status.error}</Txt>}
         <Row gap={8}>
           <Button title={tr('notif.reregister')} style={{ flex: 1 }} onPress={async () => { await registerForPush().catch(() => {}); setStatus(await pushStatus()) }} />
@@ -129,7 +156,7 @@ export function RingtoneCard() {
         {GLOBAL_TONES.map((k, i) => (
           <View key={k}>
             {i > 0 && <Divider />}
-            <Pressable onPress={() => setTone(k)} accessibilityRole="radio" accessibilityState={{ selected: tone === k }} accessibilityLabel={label[k].title}
+            <Pressable onPress={() => { setTone(k); if (k === 'silent') { callAudio.previewRingtone(false); setPlaying(null) } else if (playing !== k) play(k) }} accessibilityRole="radio" accessibilityState={{ selected: tone === k }} accessibilityLabel={label[k].title}
               style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14 }, pressed && { opacity: 0.7 }]}>
               <Ionicons name={tone === k ? 'radio-button-on' : 'radio-button-off'} size={22} color={tone === k ? FEATURE.calls : t.colors.textFaint} />
               <Ionicons name={label[k].icon} size={18} color={t.colors.textMuted} />

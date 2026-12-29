@@ -1,6 +1,4 @@
-import { useEffect } from 'react'
-import { AppState } from 'react-native'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { apiGet } from '../../core/http/client'
 import { toVerifiedSet, isVerifiedIn } from './verifiedModel'
 
@@ -14,7 +12,6 @@ export const VERIFIED_QUERY_KEY = ['verified-accounts'] as const
 const EMPTY: ReadonlySet<string> = new Set()
 
 export function useVerifiedIds(): ReadonlySet<string> {
-  const qc = useQueryClient()
   const q = useQuery({
     queryKey: VERIFIED_QUERY_KEY,
     queryFn: async () => toVerifiedSet(await apiGet<{ ids: string[]; version: string }>('/verified-accounts')),
@@ -23,10 +20,10 @@ export function useVerifiedIds(): ReadonlySet<string> {
     gcTime: Infinity,
     retry: 1,
   })
-  useEffect(() => {
-    const sub = AppState.addEventListener('change', (s) => { if (s === 'active') void qc.invalidateQueries({ queryKey: VERIFIED_QUERY_KEY }) })
-    return () => sub.remove()
-  }, [qc])
+  // 29 Dec (two-phone test: the firewall blocked the testers' IP): every badge on screen used to add its own
+  // "came to the foreground" listener that restarted this request, so 50 rows × each return to the app = 50
+  // requests (hundreds while the incoming-call screen flickered). Coming back to the app is now one refetch for
+  // the whole app (focusManager in core/query.ts), and only once the list is older than staleTime.
   return q.data ?? EMPTY
 }
 

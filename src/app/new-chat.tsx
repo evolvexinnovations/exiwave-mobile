@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { PeerAvatar } from '../ui/PhotoAvatar'
 import { View, SectionList, Pressable, TextInput, RefreshControl, ActivityIndicator, Share } from 'react-native'
-import { useRouter } from 'expo-router'
+import { useRouter, useLocalSearchParams } from 'expo-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { Screen, Txt, Row, Header, Divider, Button } from '../ui/components'
 import { useTheme, FEATURE } from '../ui/theme'
@@ -39,7 +39,9 @@ export default function NewChat() {
   const t = useTheme()
   const tr = useT()
   const biz = useBizT()
-  const bizOn = useBusinessesOn()   // 13 Dec: hidden while the "Businesses in the app" switch is off
+  // 28 Dec (tester row 27): New call (opened from Calls) has no business option.
+  const { from } = useLocalSearchParams<{ from?: string }>()
+  const bizOn = useBusinessesOn() && from !== 'calls'   // 13 Dec: hidden while the "Businesses in the app" switch is off
   const par = useParT()
   const rl = useRListT()
   const rc = useRConT()
@@ -89,7 +91,7 @@ export default function NewChat() {
   )
 
   const header = (
-    <View>
+    <View collapsable={false}>
       <View style={{ paddingHorizontal: t.spacing.lg, paddingBottom: t.spacing.sm }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, height: 44, borderRadius: 22, paddingHorizontal: 14, backgroundColor: t.colors.surface, borderWidth: 1, borderColor: t.colors.border }}>
           <Ionicons name="search" size={18} color={t.colors.textFaint} />

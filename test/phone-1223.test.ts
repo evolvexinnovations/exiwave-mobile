@@ -13,7 +13,8 @@ const home = read('src/app/(tabs)/index.tsx')
 assert.ok(home.includes("const chipUnread = useMemo(() => allConversations.filter((c) => showsInSegment(c.kind, segment, 'All', false)"))
 assert.ok(home.includes("{f === 'Unread' && chipUnread > 0 &&") && !home.includes('unreadChats'))
 // 2. "Unknown" (unsaved numbers) isn't offered on the Groups tab.
-assert.ok(home.includes("['All', 'Unread', 'Favorites', 'Unknown'] as Filter[]).filter((f) => segment !== 'groups' || f !== 'Unknown')"))
+// 28 Dec (owner's mockup): Unknown is in the Lists ▾ menu, still not on the Groups tab.
+assert.ok(home.includes("...(segment !== 'groups' ? [{ icon: 'help-circle-outline' as const, label: t28h('t28.chip.unknown')"))
 // 3. Create Group button clear of the floating buttons — 23 Dec (tester row 7): the button is gone (⋮ → Create Group).
 assert.ok(!home.includes("lk('lk.gr.create')"))
 // 4. Own notes chat / groups: no "X keeps their own" line.

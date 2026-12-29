@@ -586,9 +586,9 @@ export function ComposeStatus({ visible, onClose, onPosted, initialMode = 'text'
                   </View>
                   <TextInput
                     value={text} onChangeText={onTextChange} placeholder={st('statusx.typeHere')} placeholderTextColor="rgba(255,255,255,0.6)"
-                    multiline autoFocus scrollEnabled textAlignVertical={text.length > 0 ? 'top' : 'center'}
+                    multiline autoFocus scrollEnabled textAlignVertical="center" /* 28 Dec (tester row 18): stays centred while typing (it jumped to the top) */
                     onSelectionChange={(e) => { textBox.current.caret = e.nativeEvent.selection.end }}
-                    style={{ flex: 1, color: '#fff', ...textSize, ...statusFontStyle(font), textAlign: align, paddingHorizontal: 18, paddingVertical: 10 }}
+                    style={{ flex: 1, color: '#fff', ...textSize, ...statusFontStyle(font), textAlign: align, paddingHorizontal: 18, paddingVertical: 10, includeFontPadding: false }}
                   />
                 </View>
               ) : mode === 'voice' ? (
@@ -667,7 +667,7 @@ export function ComposeStatus({ visible, onClose, onPosted, initialMode = 'text'
       <InAppCamera visible={cameraOpen} initialKind={mode === 'video' ? 'video' : 'image'} maxVideoSeconds={MAX_VIDEO_SECONDS}
         onCaptured={onCaptured} onClose={() => setCameraOpen(false)} />
       <MentionPicker visible={mentionOpen} initial={mentions} onClose={() => setMentionOpen(false)} onDone={(ids) => { setMentions(ids); setMentionOpen(false); setCaption((c) => c.replace(/@$/, '')) }} />
-      <StatusLayoutSheet visible={layoutOpen} onClose={() => setLayoutOpen(false)} onDone={(r) => { setLayoutOpen(false); openEditor({ kind: 'image', uri: r.uri, width: r.width, height: r.height, mimeType: 'image/jpeg' }) }} />
+      <StatusLayoutSheet visible={layoutOpen} onClose={() => setLayoutOpen(false)} onDone={(r) => { setLayoutOpen(false); /* 28 Dec (row 17): after the sheet has gone (two windows changing at once showed black) */ setTimeout(() => openEditor({ kind: 'image', uri: r.uri, width: r.width, height: r.height, mimeType: 'image/jpeg' }), 350) }} />
       <MusicStatusSheet visible={musicOpen} onClose={() => setMusicOpen(false)} onDone={onMusic} />
       <Modal visible={privacyOpen} animationType="slide" presentationStyle="fullScreen" onRequestClose={() => setPrivacyOpen(false)}>
         <StatusPrivacyPanel onBack={() => setPrivacyOpen(false)} />

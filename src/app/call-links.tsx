@@ -21,12 +21,11 @@ export default function CallLinks() {
   const par = useParT()
   const router = useRouter()
   const q = useQuery({ queryKey: ['call-links'], queryFn: callLinksApi.mine })
-  const [creating, setCreating] = useState(false)
   const [acting, setActing] = useState<CallLink | null>(null)
   const items = sortLinks(q.data ?? [])
   return (
     <Screen>
-      <Header title={par('par.cl.title')} onBack={() => router.back()} right={<IconButton name="add" label={par('par.cl.create')} onPress={() => setCreating(true)} />} />
+      <Header title={par('par.cl.title')} onBack={() => router.back()} />
       <Txt size="sm" muted style={{ paddingHorizontal: t.spacing.lg, paddingBottom: 8 }}>{par('par.cl.hint')}</Txt>
       {q.isLoading ? <Loader /> : (
         <FlatList
@@ -34,10 +33,10 @@ export default function CallLinks() {
           keyExtractor={(l) => l.id}
           contentContainerStyle={items.length === 0 ? { flex: 1 } : { paddingHorizontal: t.spacing.lg }}
           renderItem={({ item }) => <LinkRow l={item} onPress={() => setActing(item)} />}
-          ListEmptyComponent={<Empty icon="link-outline" title={par('par.cl.empty')} actionTitle={par('par.cl.create')} onAction={() => setCreating(true)} />}
+          ListEmptyComponent={<Empty icon="link-outline" title={par('par.cl.empty')} />}
         />
       )}
-      <CreateLink visible={creating} onClose={() => setCreating(false)} onCreated={(l) => { setCreating(false); setActing(l) }} />
+      {/* 24 Dec (owner): new call links can't be made any more; links made earlier are listed (open, share, delete). */}
       <LinkActions link={acting} onClose={() => setActing(null)} />
     </Screen>
   )
@@ -113,57 +112,6 @@ function LinkActions({ link, onClose }: { link: CallLink | null; onClose: () => 
           }, true)}
         </View>
       </Pressable>
-    </Modal>
-  )
-}
-
-function CreateLink({ visible, onClose, onCreated }: { visible: boolean; onClose: () => void; onCreated: (l: CallLink) => void }) {
-  const t = useTheme()
-  const par = useParT()
-  const qc = useQueryClient()
-  const [media, setMedia] = useState<'video' | 'voice'>('video')
-  const [title, setTitle] = useState('')
-  const [scheduled, setScheduled] = useState(false)
-  const [when, setWhen] = useState(() => { const d = new Date(Date.now() + 60 * 60_000); d.setMinutes(0, 0, 0); return d })
-  const [picker, setPicker] = useState<'date' | 'time' | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState<string | null>(null)
-  async function create() {
-    setBusy(true); setErr(null)
-    try {
-      const l = await callLinksApi.create(media, title.trim(), scheduled ? when.toISOString() : null)
-      if (l.scheduledAt) await scheduleCallReminders(l)
-      await qc.invalidateQueries({ queryKey: ['call-links'] })
-      setTitle(''); setScheduled(false)
-      onCreated(l)
-    } catch (e) { setErr(errorMessage(e)) } finally { setBusy(false) }
-  }
-  return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: t.colors.overlay }}>
-        <View style={{ backgroundColor: t.colors.card, borderTopLeftRadius: 22, borderTopRightRadius: 22, padding: t.spacing.lg, gap: 12 }}>
-          <Row><Txt weight="800" size="lg" style={{ flex: 1 }}>{par('par.cl.create')}</Txt><IconButton name="close" onPress={onClose} /></Row>
-          <Row gap={8}>
-            <Chip label={par('par.cl.video')} active={media === 'video'} onPress={() => setMedia('video')} />
-            <Chip label={par('par.cl.voice')} active={media === 'voice'} onPress={() => setMedia('voice')} />
-          </Row>
-          <Field label={par('par.cl.name')} value={title} onChangeText={setTitle} maxLength={120} placeholder={par('par.cl.namePh')} />
-          <Row style={{ justifyContent: 'space-between' }}>
-            <Txt style={{ flex: 1 }}>{par('par.cl.schedule')}</Txt>
-            <Switch value={scheduled} onValueChange={setScheduled} accessibilityLabel={par('par.cl.schedule')} />
-          </Row>
-          {scheduled && (
-            <Row gap={8}>
-              <Button title={shortDate(when.toISOString())} variant="secondary" icon="calendar-outline" style={{ flex: 1 }} onPress={() => setPicker('date')} />
-              <Button title={clockTime(when.toISOString())} variant="secondary" icon="time-outline" style={{ flex: 1 }} onPress={() => setPicker('time')} />
-            </Row>
-          )}
-          {picker && <DateTimePicker value={when} mode={picker} minimumDate={picker === 'date' ? new Date() : undefined} display={Platform.OS === 'ios' ? 'spinner' : 'default'}
-            onChange={(_, d) => { setPicker(Platform.OS === 'ios' ? picker : null); if (d) setWhen(d) }} />}
-          {err && <Txt size="sm" color={t.colors.danger}>{err}</Txt>}
-          <Button title={par('par.cl.createBtn')} onPress={create} loading={busy} disabled={scheduled && isPast(when)} />
-        </View>
-      </KeyboardAvoidingView>
     </Modal>
   )
 }

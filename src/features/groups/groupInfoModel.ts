@@ -4,14 +4,15 @@
  */
 
 /** The round buttons under the group photo. Add only when I may add people; Video only when video calls are on. */
-export type QuickAction = 'audio' | 'video' | 'add' | 'search'
+// 28 Dec (tester row 12): Audio, Video, Message — Message opens the group chat (search is in the chat's ⋮ menu).
+export type QuickAction = 'audio' | 'video' | 'add' | 'message'
 export function quickActions(o: { canAdd: boolean; video: boolean; member: boolean }): QuickAction[] {
-  if (!o.member) return ['search']
+  if (!o.member) return ['message']
   return [
     'audio',
     ...(o.video ? (['video'] as const) : []),
     ...(o.canAdd ? (['add'] as const) : []),
-    'search',
+    'message',
   ]
 }
 

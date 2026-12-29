@@ -134,7 +134,7 @@ export default function CommunitiesScreen() {
           keyExtractor={(c) => c.id}
           contentContainerStyle={{ paddingBottom: 110 }}
           ListHeaderComponent={
-            <View>
+            <View collapsable={false}>
               {/* 17 Dec (TC36): "Create circle" is the floating + button now. */}
               {!filtering && invites.length > 0 && (
                 <>

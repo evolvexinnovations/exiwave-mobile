@@ -73,5 +73,8 @@ export function keepPending(pending: ReceiptItem[], now: number, max = 500): Rec
 export function forwardState(current: ChatMessage['state'], patch: ChatMessage['state'] | undefined): ChatMessage['state'] | undefined {
   if (!patch) return patch
   if (patch === 'sent' && rank[current] > rank.sent) return current
+  // 29 Dec (owner: "sent and received by the user but still Tap to retry"): the other phone's receipt can arrive
+  // while our send request is still waiting; when that request then times out, "failed" must not undo the ticks.
+  if ((patch === 'failed' || patch === 'sending') && rank[current] >= rank.delivered) return current
   return patch
 }
