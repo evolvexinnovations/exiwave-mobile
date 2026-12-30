@@ -24,3 +24,6 @@ dump.rdb
 *.bundle
 enable-gifs-and-deploy.ps1
 _to_delete*
+
+# Claude delivery / scratch files (never commit)
+_claude*

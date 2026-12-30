@@ -25,5 +25,5 @@ resource "aws_cloudwatch_metric_alarm" "chat_reply_slow" {
   threshold           = 20
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
-  alarm_actions       = var.alarm_sns_topic_arn == "" ? [] : [var.alarm_sns_topic_arn]
+  alarm_actions       = local.alarm_actions
 }

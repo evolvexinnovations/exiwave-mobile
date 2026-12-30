@@ -44,6 +44,7 @@ public class SupportService {
     private final RateLimiter rateLimiter;
     private final AuditService audit;
     private final Clock clock;
+    @org.springframework.beans.factory.annotation.Autowired private PersonPlaces places;
 
     public SupportService(JdbcTemplate jdbc, AbuseService abuse, ConnectAccess access, MessagingService messaging, RateLimiter rateLimiter, AuditService audit, Clock clock) {
         this.jdbc = jdbc;
@@ -62,7 +63,15 @@ public class SupportService {
     public record MyRequest(UUID id, String kind, String about, String targetName, String category, String message, String state, String reply, Instant answeredAt, Instant createdAt) {}
     /** What staff see. The full phone number only for super administrators. */
     public record AdminRequest(UUID id, String kind, String about, UUID targetId, String targetName, String targetNow, String category, String message, String state,
-                               String reply, Instant handledAt, String handledBy, Instant createdAt, UUID userId, String userName, String username, String phone) {}
+                               String reply, Instant handledAt, String handledBy, Instant createdAt, UUID userId, String userName, String username, String phone,
+                               PersonPlaces.Person person, PersonPlaces.Person reported) {
+        // 30 Dec (owner): person = who sent it, reported = the other person of a CHAT request; full number, profile
+        // place, last sign-in place or IP, phone GPS when they allowed it. Super admins only (null for others).
+        AdminRequest with(PersonPlaces.Person p, PersonPlaces.Person r) {
+            return new AdminRequest(id, kind, about, targetId, targetName, targetNow, category, message, state, reply, handledAt, handledBy, createdAt,
+                    userId, userName, username, phone, p, r);
+        }
+    }
 
     @Transactional
     public MyRequest create(AuthenticatedUser me, NewRequest req) {
@@ -120,6 +129,7 @@ public class SupportService {
         a.add(sz); a.add(pg * sz);
         List<AdminRequest> rows = jdbc.query(ADMIN_SELECT + where + " order by case r.state when 'OPEN' then 0 else 1 end, r.created_at desc limit ? offset ?",
                 (rs, i) -> admin(rs, superAdmin), a.toArray());
+        if (superAdmin) rows = withPlaces(rows);
         if (superAdmin && !rows.isEmpty()) audit.record(me.userId(), me.deviceId(), "ADMIN_VIEWED_SUPPORT_REQUESTS", "support_request", "list", "SUCCESS", "page " + pg);
         int pages = (int) Math.ceil(total / (double) sz);
         return new PageResponse<>(rows, pg, sz, total, pages, pg + 1 < pages);
@@ -158,8 +168,9 @@ public class SupportService {
     public AdminRequest get(AuthenticatedUser me, UUID id) {
         access.requirePlatform(me);
         boolean superAdmin = isSuper(me);
-        return jdbc.query(ADMIN_SELECT + " where r.id = ?", (rs, i) -> admin(rs, superAdmin), id).stream().findFirst()
-                .orElseThrow(() -> ApiException.notFound("Request"));
+        List<AdminRequest> one = jdbc.query(ADMIN_SELECT + " where r.id = ?", (rs, i) -> admin(rs, superAdmin), id);
+        if (one.isEmpty()) throw ApiException.notFound("Request");
+        return superAdmin ? withPlaces(one).get(0) : one.get(0);
     }
 
     // ------------------------------------------------------------------ helpers
@@ -178,7 +189,15 @@ public class SupportService {
         String phone = rs.getString(17);
         return new AdminRequest(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3), rs.getObject(4, UUID.class), rs.getString(5), rs.getString(6),
                 rs.getString(7), rs.getString(8), rs.getString(9), rs.getString(10), ts(rs, 11), rs.getString(12), ts(rs, 13), rs.getObject(14, UUID.class),
-                rs.getString(15), rs.getString(16), superAdmin ? phone : mask(phone));
+                rs.getString(15), rs.getString(16), superAdmin ? phone : mask(phone), null, null);
+    }
+
+    private List<AdminRequest> withPlaces(List<AdminRequest> rows) {
+        if (rows.isEmpty() || places == null) return rows;
+        List<UUID> people = new ArrayList<>();
+        rows.forEach(r -> { people.add(r.userId()); if ("CHAT".equals(r.about())) people.add(r.targetId()); });
+        Map<UUID, PersonPlaces.Person> who = places.of(people);
+        return rows.stream().map(r -> r.with(who.get(r.userId()), "CHAT".equals(r.about()) && r.targetId() != null ? who.get(r.targetId()) : null)).toList();
     }
 
     private record Row(UUID userId, String kind, String targetName, UUID abuseReportId) {}

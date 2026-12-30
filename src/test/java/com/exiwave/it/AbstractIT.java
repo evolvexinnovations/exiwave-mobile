@@ -64,7 +64,12 @@ public abstract class AbstractIT {
             r.add("spring.datasource.password", postgres::getPassword);
         }
         String redisHost = System.getenv("EXIWAVE_TEST_REDIS_HOST");
-        if (redisHost != null) {
+        // 29 Dec: production moves to ElastiCache Serverless (cluster mode). EXIWAVE_TEST_REDIS_CLUSTER=host:port,...
+        // runs the same tests against a Redis cluster.
+        String redisCluster = System.getenv("EXIWAVE_TEST_REDIS_CLUSTER");
+        if (redisCluster != null && !redisCluster.isBlank()) {
+            r.add("spring.data.redis.cluster.nodes", () -> redisCluster);
+        } else if (redisHost != null) {
             r.add("spring.data.redis.host", () -> redisHost);
             r.add("spring.data.redis.port", () -> System.getenv().getOrDefault("EXIWAVE_TEST_REDIS_PORT", "6379"));
         } else {

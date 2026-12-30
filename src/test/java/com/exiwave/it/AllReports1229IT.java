@@ -52,12 +52,58 @@ class AllReports1229IT extends AbstractIT {
         assertThat(grp.get("target").asText()).isEqualTo("Spam group 1229");
         assertThat(grp.get("description").asText()).isEqualTo("Selling fake documents");
         assertThat(grp.get("status").asText()).isEqualTo("OPEN");
-        assertThat(grp.get("reporterPhone").asText()).contains("••••");
+        // 30 Dec (owner): a super admin sees the reporter's FULL number (it was masked for them by mistake)
+        assertThat(grp.get("reporterPhone").asText()).isEqualTo(asha.phone());
+        assertThat(grp.get("reporter").get("phone").asText()).isEqualTo(asha.phone());
 
         // dismiss the group report; filter by status / module
         ok(postJson("/api/v1/admin/reports/all/" + grp.get("source").asText() + "/" + grp.get("id").asText() + "/status", staff, Map.of("status", "DISMISSED")));
         JsonNode dismissed = ok(getAs("/api/v1/admin/reports/all?status=DISMISSED&module=GROUP&size=100", staff)).get("items");
         assertThat(dismissed.toString()).contains(grp.get("id").asText());
         assertThat(jdbc.queryForObject("select state from abuse_report where id = ?", String.class, UUID.fromString(grp.get("id").asText()))).isEqualTo("DISMISSED");
+    }
+
+    @Test
+    void superAdminSeesFullNumbersAndWhereReporterAndReportedAre() throws Exception {
+        Session asha = signUp(), bad = signUp(), staff = signUp(), helper = signUp();
+        platformAdmins.save(new PlatformAdmin(staff.userId(), PlatformRole.SUPER_ADMIN, null, Instant.now()));
+        platformAdmins.save(new PlatformAdmin(helper.userId(), PlatformRole.PLATFORM_ADMIN, null, Instant.now()));
+        // Asha's phone sent its location at sign-in (she allowed it); the other person's last sign-in only has an IP.
+        jdbc.update("update login_event set latitude = 17.3850, longitude = 78.4867, accuracy_m = 25, located_at = now() where user_id = ?", asha.userId());
+        jdbc.update("update login_event set ip = '49.205.100.7', city = null, region = null, country = null where user_id = ?", bad.userId());
+        jdbc.update("update app_user set city = 'Hyderabad', state_region = 'Telangana', country = 'India' where id = ?", asha.userId());
+
+        ok(postJson("/api/v1/reports", asha, Map.of("reportedUserId", bad.userId().toString(), "category", "HARASSMENT", "note", "Threats 1230")));
+        ok(postJson("/api/v1/support/requests", asha, Map.of("kind", "HELP", "about", "OTHER", "message", "How do I export a chat? 1230")));
+
+        JsonNode row = null;
+        for (JsonNode r : ok(getAs("/api/v1/admin/reports/all?size=100", staff)).get("items"))
+            if (r.get("description").asText().equals("Threats 1230")) row = r;
+        assertThat(row).isNotNull();
+        assertThat(row.get("reporterPhone").asText()).isEqualTo(asha.phone());
+        JsonNode reporter = row.get("reporter"), reported = row.get("reported");
+        assertThat(reporter.get("phone").asText()).isEqualTo(asha.phone());
+        assertThat(reporter.get("profilePlace").asText()).isEqualTo("Hyderabad, Telangana, India");
+        assertThat(reporter.get("gpsLatitude").asDouble()).isEqualTo(17.385);
+        assertThat(reported.get("phone").asText()).isEqualTo(bad.phone());
+        assertThat(reported.get("lastSignInIp").asText()).isEqualTo("49.205.100.7");
+
+        // help requests: the sender's number and places
+        JsonNode help = null;
+        for (JsonNode r : ok(getAs("/api/v1/admin/support/requests?size=100", staff)).get("items"))
+            if (r.get("message").asText().equals("How do I export a chat? 1230")) help = r;
+        assertThat(help).isNotNull();
+        assertThat(help.get("person").get("phone").asText()).isEqualTo(asha.phone());
+        assertThat(help.get("person").get("gpsLongitude").asDouble()).isEqualTo(78.4867);
+
+        // a platform admin (not super): masked numbers, no places
+        String pv = ok(getAs("/api/v1/admin/reports/all?size=100", helper)).toString();
+        assertThat(pv).doesNotContain(asha.phone()).doesNotContain(bad.phone()).doesNotContain("49.205.100.7").doesNotContain("17.385");
+        String ph = ok(getAs("/api/v1/admin/support/requests?size=100", helper)).toString();
+        assertThat(ph).doesNotContain(asha.phone()).doesNotContain("78.4867");
+
+        // Users & Roles: last sign-in place falls back to GPS / IP when CloudFront gave no place
+        String dir = ok(getAs("/api/v1/admin/users?q=" + bad.phone().substring(bad.phone().length() - 6) + "&size=20", staff)).toString();
+        assertThat(dir).contains("IP 49.205.100.7");
     }
 }

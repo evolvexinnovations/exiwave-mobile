@@ -344,3 +344,15 @@ variable "ai_big_model" {
   type        = string
   default     = ""
 }
+
+# 29 Dec (auto-scaling)
+variable "scale_cpu_target" {
+  description = "Average CPU % across backend copies that auto-scaling aims for (lower = more headroom, more copies)."
+  type        = number
+  default     = 55
+}
+variable "scale_requests_per_copy_per_minute" {
+  description = "Requests per minute per backend copy before another copy is added."
+  type        = number
+  default     = 1500
+}

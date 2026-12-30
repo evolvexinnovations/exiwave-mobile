@@ -83,11 +83,7 @@ resource "aws_db_instance" "pg" {
   apply_immediately               = false
 }
 
-# Redis runs as a sidecar container inside the ECS task (see aws_ecs_task_definition.app), reached at
-# localhost:6379. This suits a single-task low-cost deploy and removes managed ElastiCache (and its
-# TLS/AUTH wiring). Presence, rate limits and cache are ephemeral, so no persistence is needed. When
-# you scale to multiple tasks that must share presence/fan-out, reintroduce ElastiCache and point
-# EXIWAVE_REDIS_HOST at it (that version is in git history).
+# Redis: one shared ElastiCache Serverless (Valkey) cache for every backend copy — see cache.tf (29 Dec).
 
 # ------------------------------------------------------------------ load balancer
 resource "aws_security_group" "alb" {
@@ -265,8 +261,13 @@ locals {
     { name = "EXIWAVE_DB_URL", value = "jdbc:postgresql://${aws_db_instance.pg.address}:5432/exiwave?sslmode=require" },
     { name = "EXIWAVE_DB_USERNAME", value = "exiwave" },
     { name = "EXIWAVE_DB_POOL_MAX", value = "10" },
-    { name = "EXIWAVE_REDIS_HOST", value = "localhost" },
-    { name = "EXIWAVE_REDIS_SSL", value = "false" },
+    # 29 Dec: shared serverless Valkey (cache.tf), cluster mode + TLS. Spring Boot switches to cluster mode when
+    # cluster nodes are set; adaptive refresh follows the cache as it scales.
+    { name = "SPRING_DATA_REDIS_CLUSTER_NODES", value = "${aws_elasticache_serverless_cache.main.endpoint[0].address}:${aws_elasticache_serverless_cache.main.endpoint[0].port}" },
+    { name = "SPRING_DATA_REDIS_LETTUCE_CLUSTER_REFRESH_ADAPTIVE", value = "true" },
+    { name = "SPRING_DATA_REDIS_LETTUCE_CLUSTER_REFRESH_PERIOD", value = "60s" },
+    { name = "EXIWAVE_REDIS_HOST", value = aws_elasticache_serverless_cache.main.endpoint[0].address },
+    { name = "EXIWAVE_REDIS_SSL", value = "true" },
     { name = "EXIWAVE_ALLOWED_ORIGINS", value = var.allowed_origins },
     { name = "EXIWAVE_PUSH_PROVIDER", value = "expo" },
     { name = "EXIWAVE_FIREBASE_PROJECT_ID", value = var.firebase_project_id },  # Firebase Phone Auth (blank = off)
@@ -380,17 +381,8 @@ resource "aws_ecs_task_definition" "app" {
       environment  = local.container_env
       secrets      = local.container_secrets
       stopTimeout  = 30
-      dependsOn    = [{ containerName = "redis", condition = "HEALTHY" }]
       logConfiguration = { logDriver = "awslogs", options = { awslogs-group = aws_cloudwatch_log_group.app.name, awslogs-region = var.region, awslogs-stream-prefix = "backend" } }
       healthCheck  = { command = ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/actuator/health/liveness || exit 1"], interval = 30, timeout = 5, retries = 3, startPeriod = 150 }
-    },
-    {
-      name         = "redis"
-      image        = "redis:7-alpine"
-      essential    = true
-      portMappings = [{ containerPort = 6379, protocol = "tcp" }]
-      logConfiguration = { logDriver = "awslogs", options = { awslogs-group = aws_cloudwatch_log_group.app.name, awslogs-region = var.region, awslogs-stream-prefix = "redis" } }
-      healthCheck  = { command = ["CMD-SHELL", "redis-cli ping || exit 1"], interval = 10, timeout = 3, retries = 3, startPeriod = 5 }
     }
   ])
 }
@@ -455,6 +447,10 @@ resource "aws_appautoscaling_target" "app" {
   service_namespace  = "ecs"
 }
 
+# 29 Dec (auto-scaling): copies are added quickly when busy and removed slowly when quiet. Three signals, whichever
+# asks for more copies wins: CPU, memory, and requests per copy (reacts to a rush before CPU climbs).
+# Scale-in waits 10 minutes so phones aren't moved between copies on every small dip (each removal re-connects
+# the sockets that were on that copy; the apps reconnect by themselves).
 resource "aws_appautoscaling_policy" "cpu" {
   name               = "${local.name}-cpu"
   policy_type        = "TargetTrackingScaling"
@@ -462,10 +458,41 @@ resource "aws_appautoscaling_policy" "cpu" {
   scalable_dimension = aws_appautoscaling_target.app.scalable_dimension
   service_namespace  = aws_appautoscaling_target.app.service_namespace
   target_tracking_scaling_policy_configuration {
-    target_value       = 60
-    scale_in_cooldown  = 300
+    target_value       = var.scale_cpu_target
+    scale_in_cooldown  = 600
     scale_out_cooldown = 60
     predefined_metric_specification { predefined_metric_type = "ECSServiceAverageCPUUtilization" }
+  }
+}
+
+resource "aws_appautoscaling_policy" "memory" {
+  name               = "${local.name}-memory"
+  policy_type        = "TargetTrackingScaling"
+  resource_id        = aws_appautoscaling_target.app.resource_id
+  scalable_dimension = aws_appautoscaling_target.app.scalable_dimension
+  service_namespace  = aws_appautoscaling_target.app.service_namespace
+  target_tracking_scaling_policy_configuration {
+    target_value       = 75
+    scale_in_cooldown  = 600
+    scale_out_cooldown = 60
+    predefined_metric_specification { predefined_metric_type = "ECSServiceAverageMemoryUtilization" }
+  }
+}
+
+resource "aws_appautoscaling_policy" "requests" {
+  name               = "${local.name}-requests"
+  policy_type        = "TargetTrackingScaling"
+  resource_id        = aws_appautoscaling_target.app.resource_id
+  scalable_dimension = aws_appautoscaling_target.app.scalable_dimension
+  service_namespace  = aws_appautoscaling_target.app.service_namespace
+  target_tracking_scaling_policy_configuration {
+    target_value       = var.scale_requests_per_copy_per_minute
+    scale_in_cooldown  = 600
+    scale_out_cooldown = 60
+    predefined_metric_specification {
+      predefined_metric_type = "ALBRequestCountPerTarget"
+      resource_label         = "${aws_lb.public.arn_suffix}/${aws_lb_target_group.app.arn_suffix}"
+    }
   }
 }
 
@@ -480,7 +507,7 @@ resource "aws_cloudwatch_metric_alarm" "alb_5xx" {
   threshold           = 20
   comparison_operator = "GreaterThanThreshold"
   dimensions          = { LoadBalancer = aws_lb.public.arn_suffix }
-  alarm_actions       = var.alarm_sns_topic_arn == "" ? [] : [var.alarm_sns_topic_arn]
+  alarm_actions       = local.alarm_actions
 }
 
 resource "aws_cloudwatch_metric_alarm" "db_connections" {
@@ -493,7 +520,7 @@ resource "aws_cloudwatch_metric_alarm" "db_connections" {
   threshold           = var.max_count * 10 * 0.8 # tasks x pool size, 80%
   comparison_operator = "GreaterThanThreshold"
   dimensions          = { DBInstanceIdentifier = aws_db_instance.pg.identifier }
-  alarm_actions       = var.alarm_sns_topic_arn == "" ? [] : [var.alarm_sns_topic_arn]
+  alarm_actions       = local.alarm_actions
 }
 
 resource "aws_budgets_budget" "monthly" {
@@ -505,6 +532,17 @@ resource "aws_budgets_budget" "monthly" {
   cost_filter {
     name = "TagKeyValue"
     values = ["user:Project$exiwave"]
+  }
+  # 29 Dec: tell someone. 80% of the month's budget actually spent, and 100% forecast.
+  dynamic "notification" {
+    for_each = var.alarm_email == "" ? [] : [["ACTUAL", 80], ["FORECASTED", 100]]
+    content {
+      comparison_operator        = "GREATER_THAN"
+      notification_type          = notification.value[0]
+      threshold                  = notification.value[1]
+      threshold_type             = "PERCENTAGE"
+      subscriber_email_addresses = [var.alarm_email]
+    }
   }
 }
 

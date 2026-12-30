@@ -71,7 +71,11 @@ public class MessagingService implements AccountDataEraser {
     public static final Set<String> CONTROL_CONTENT_TYPES = Set.of("reaction", "edit", "delete", "timer", "vote", "resend", "pin",
             "liveloc", "rsvp", "event-update", "keep", "chatprivacy",
             // 21 Dec (tester row 18): a chat wallpaper set "for both of you" — applied silently, with a line in the chat.
-            "wallpaper");
+            "wallpaper",
+            // 30 Dec: a linked web asks my phone for files the relay no longer has, and the phone answers (my own devices only).
+            "media-request", "media-reply");
+    /** Sent to myself, these wake my OTHER devices with the silent push (a self message never pushes otherwise). */
+    static final Set<String> WAKES_OWN_DEVICES = Set.of("media-request");
 
     private final MessagingRepositories.Envelopes envelopes;
     private final MessagingRepositories.Deliveries deliveries;
@@ -443,7 +447,8 @@ public class MessagingService implements AccountDataEraser {
             MessageDelivery del = deliveries.save(new MessageDelivery(env.getId(), d.getUserId(), d.getId(), ct, now, expiresAt));
             queued++;
             events.publishEvent(new DomainEvents.RealtimeFrame(d.getUserId(), d.getId(), frameType, inbound(env, del)));
-            boolean notify = !d.getUserId().equals(env.getSenderId()) && notifyByUser.getOrDefault(d.getUserId(), false);
+            boolean notify = !d.getUserId().equals(env.getSenderId()) && notifyByUser.getOrDefault(d.getUserId(), false)
+                    || wakesOwnDevice(env, d);
             if (notify) {
                 // deliveryId + ackToken: the phone confirms receipt straight from the push (TC-290), app open or not.
                 Map<String, String> data = new LinkedHashMap<>(pushData(env, mentioned.contains(d.getUserId())));
@@ -454,6 +459,12 @@ public class MessagingService implements AccountDataEraser {
             }
         }
         return new int[]{queued, skipped};
+    }
+
+    /** 30 Dec: a "media-request" from my web reaches my phone even when the app is closed (silent wake-up only). */
+    static boolean wakesOwnDevice(MessageEnvelope env, Device d) {
+        return env.getContentType() != null && WAKES_OWN_DEVICES.contains(env.getContentType())
+                && d.getUserId().equals(env.getSenderId()) && !d.getId().equals(env.getSenderDeviceId());
     }
 
     /** Push type for a chat envelope: the visible "message.new", or only the silent wake-up for a control envelope. */

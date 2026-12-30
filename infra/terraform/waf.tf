@@ -103,7 +103,7 @@ resource "aws_wafv2_web_acl" "public_alb" {
     }
     statement {
       rate_based_statement {
-        limit                 = 300 # requests / 5 min / IP across all of /api/v1/auth/*
+        limit                 = var.waf_auth_per_ip_limit # requests / 5 min / IP across /api/v1/auth/* (shared carrier IPs: see variable)
         aggregate_key_type    = "IP"
         scope_down_statement {
           byte_match_statement {
@@ -159,9 +159,12 @@ resource "aws_wafv2_web_acl" "public_alb" {
     }
   }
 
-  # Coarse, generic flood backstop across the whole ALB, independent of path. High enough that no
-  # legitimate single client (including the mobile app's own polling/WebSocket reconnect behavior)
-  # should ever reach it; it exists only to blunt a broad volumetric flood from one source.
+  # 29 Dec (two-phone test): the old flood rule counted per IP (3000 / 5 min). Indian mobile networks put
+  # thousands of people behind one shared IP (carrier-grade NAT), so it blocked real users — it blocked our own
+  # two test phones on one hotspot. Now:
+  #  - per signed-in user (the Authorization header; each person's token is its own bucket), and
+  #  - a much higher per-IP ceiling only as a last-resort flood guard.
+  # Requests without a token (sign-in, OTP, link) are still limited per IP by the two rules above.
   rule {
     name     = "rate-limit-overall"
     priority = 12
@@ -170,13 +173,41 @@ resource "aws_wafv2_web_acl" "public_alb" {
     }
     statement {
       rate_based_statement {
-        limit              = 3000 # requests / 5 min / IP, any path
-        aggregate_key_type = "IP"
+        limit              = var.waf_per_user_limit # requests / 5 min / signed-in user (token), any path
+        aggregate_key_type = "CUSTOM_KEYS"
+        custom_key {
+          header {
+            name = "authorization"
+            text_transformation {
+              priority = 0
+              type     = "NONE"
+            }
+          }
+        }
       }
     }
     visibility_config {
       cloudwatch_metrics_enabled = true
       metric_name                = "${local.name}-rate-limit-overall"
+      sampled_requests_enabled   = true
+    }
+  }
+
+  rule {
+    name     = "rate-limit-ip-flood"
+    priority = 13
+    action {
+      block {}
+    }
+    statement {
+      rate_based_statement {
+        limit              = var.waf_per_ip_flood_limit # requests / 5 min / IP: only a real flood reaches this
+        aggregate_key_type = "IP"
+      }
+    }
+    visibility_config {
+      cloudwatch_metrics_enabled = true
+      metric_name                = "${local.name}-rate-limit-ip-flood"
       sampled_requests_enabled   = true
     }
   }
@@ -213,3 +244,21 @@ resource "aws_wafv2_web_acl_association" "public_alb" {
 # here: 3 managed groups + 4 rate-based rules ≈ $7) + $0.60 per million requests inspected. For
 # ExiWave's current traffic this is roughly USD 10-20/month — small, but it is a new recurring AWS
 # charge, which is why this was prepared for review rather than applied directly.
+
+variable "waf_per_user_limit" {
+  description = "Requests per 5 minutes one signed-in user (one token) may make before the firewall blocks them."
+  type        = number
+  default     = 3000
+}
+
+variable "waf_per_ip_flood_limit" {
+  description = "Requests per 5 minutes from one IP before the firewall blocks it. High on purpose: mobile carriers share IPs."
+  type        = number
+  default     = 50000
+}
+
+variable "waf_auth_per_ip_limit" {
+  description = "Sign-in/OTP requests per 5 minutes from one IP. Was 300; at launch many people sign up behind one shared carrier IP. The backend still limits OTPs per phone number."
+  type        = number
+  default     = 1500
+}

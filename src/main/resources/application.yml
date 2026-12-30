@@ -199,7 +199,10 @@ exiwave:
     sync-page-size: 100
   transfer:
     max-bytes: 26214400           # 25 MiB temporary relay limit
-    session-ttl: PT24H
+    # 29 Dec (owner: web photos / stickers "no longer on the server"): a file is kept until every device of the
+    # recipient has it (each says "done"), and at most this long — 72 h so a linked ExiWave Web that was closed for a
+    # day or two can still fetch it. Change with EXIWAVE_TRANSFER_TTL (ISO-8601, e.g. PT24H).
+    session-ttl: ${EXIWAVE_TRANSFER_TTL:PT72H}
     allowed-content-types: image/jpeg,image/png,image/webp,image/gif,video/mp4,video/3gpp,audio/aac,audio/mp4,audio/ogg,audio/mpeg,application/pdf,application/octet-stream,application/zip,text/plain
     # Status videos above the relay limit (TC-151): uploaded straight to this private S3 bucket with
     # presigned multipart URLs. Blank = off (the app keeps compressing videos to the relay limit).
@@ -207,6 +210,11 @@ exiwave:
       bucket: ${EXIWAVE_TRANSFER_BUCKET:}
       max-bytes: ${EXIWAVE_TRANSFER_LARGE_MAX_BYTES:209715200}  # 200 MiB per status video (app encrypts it piece by piece)
       part-size: 8388608                                         # 8 MiB parts
+  # 29 Dec (owner): channel verification eligibility (1,000 followers, complete profile) is switched OFF for now —
+  # any owner can apply (the reviewer still decides). Set EXIWAVE_CHANNEL_VERIFY_REQUIREMENTS=true to turn it back on.
+  # A channel with a policy violation in the last 90 days can never apply.
+  channel-verification:
+    require-eligibility: ${EXIWAVE_CHANNEL_VERIFY_REQUIREMENTS:false}
   status:
     ttl: PT24H
     max-payload-bytes: 1048576

@@ -29,7 +29,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  */
 @TestPropertySource(properties = {
         "exiwave.connect.trust.razorpay.key-id=rzp_test_local", "exiwave.connect.trust.razorpay.key-secret=local-key-secret",
-        "exiwave.connect.trust.razorpay.webhook-secret=local-webhook-secret", "exiwave.connect.engine.enabled=false"})
+        "exiwave.connect.trust.razorpay.webhook-secret=local-webhook-secret", "exiwave.connect.engine.enabled=false",
+        "exiwave.channel-verification.require-eligibility=true"}) // 29 Dec: the rules are off in production for now; tested on here
 class ChannelPlan1223IT extends AbstractIT {
     static HttpServer razorpay;
 

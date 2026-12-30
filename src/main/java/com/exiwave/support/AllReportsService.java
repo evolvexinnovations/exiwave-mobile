@@ -34,17 +34,23 @@ public class AllReportsService {
     private final ConnectAccess access;
     private final AuditService audit;
     private final Clock clock;
+    private final PersonPlaces places;
 
-    public AllReportsService(JdbcTemplate jdbc, ConnectAccess access, AuditService audit, Clock clock) {
+    public AllReportsService(JdbcTemplate jdbc, ConnectAccess access, AuditService audit, Clock clock, PersonPlaces places) {
         this.jdbc = jdbc;
         this.access = access;
         this.audit = audit;
         this.clock = clock;
+        this.places = places;
     }
 
     /** One report, whichever module it came from. status: OPEN | REVIEWED | DISMISSED. */
     public record ReportRow(String source, UUID id, String module, String title, String target, String description,
-                            UUID reporterId, String reporterName, String reporterPhone, Instant createdAt, String status) {}
+                            UUID reporterId, String reporterName, String reporterPhone, Instant createdAt, String status,
+                            UUID reportedUserId, PersonPlaces.Person reporter, PersonPlaces.Person reported) {}
+    // 30 Dec (owner): reporterPhone is the FULL number for super admins (it was masked for them by mistake) and the
+    // masked number for other platform admins. reporter / reported (full number, profile place, last sign-in place or
+    // IP, phone GPS when the person allowed it) are filled for super admins only, and the list is audited.
 
     // module from the abuse report's target columns (most specific first)
     private static final String UNION = """
@@ -57,18 +63,21 @@ public class AllReportsService {
                         when a.group_id is not null then (select g.name from group_chat g where g.id = a.group_id)
                         else (select coalesce(nullif(t.display_name, ''), t.username, '') from app_user t where t.id = a.reported_user_id) end as target,
                    a.note as description,
-                   case a.state when 'OPEN' then 'OPEN' when 'DISMISSED' then 'DISMISSED' else 'REVIEWED' end as status
+                   case a.state when 'OPEN' then 'OPEN' when 'DISMISSED' then 'DISMISSED' else 'REVIEWED' end as status,
+                   a.reported_user_id as reported_id
               from abuse_report a
              where not exists (select 1 from support_request s where s.abuse_report_id = a.id)
             union all
             select 'BUSINESS', b.id, b.created_at, b.reporter_id, 'BUSINESS', b.reason,
                    (select coalesce(nullif(ba.display_name, ''), ba.handle) from business_account ba where ba.id = b.business_account_id),
                    coalesce(b.note, ''),
-                   case b.status when 'OPEN' then 'OPEN' when 'DISMISSED' then 'DISMISSED' else 'REVIEWED' end
+                   case b.status when 'OPEN' then 'OPEN' when 'DISMISSED' then 'DISMISSED' else 'REVIEWED' end,
+                   (select ba.user_id from business_account ba where ba.id = b.business_account_id)
               from business_report b
             union all
             select 'SUPPORT', s.id, s.created_at, s.user_id, s.about, coalesce(s.category, 'OTHER'), s.target_name, s.message,
-                   case s.state when 'OPEN' then 'OPEN' else 'REVIEWED' end
+                   case s.state when 'OPEN' then 'OPEN' else 'REVIEWED' end,
+                   case when s.about = 'CHAT' then s.target_id end
               from support_request s
              where s.kind = 'REPORT'
             """;
@@ -87,15 +96,23 @@ public class AllReportsService {
         List<Object> a = new ArrayList<>(Arrays.asList(args));
         a.add(sz); a.add(pg * sz);
         List<ReportRow> rows = jdbc.query(
-                "select x.source, x.id, x.module, x.title, x.target, x.description, x.reporter_id, u.display_name, u.phone_e164, x.created_at, x.status"
+                "select x.source, x.id, x.module, x.title, x.target, x.description, x.reporter_id, u.display_name, u.phone_e164, x.created_at, x.status, x.reported_id"
                         + " from (" + UNION + ") x left join app_user u on u.id = x.reporter_id" + where
                         + " order by case x.status when 'OPEN' then 0 else 1 end, x.created_at desc limit ? offset ?",
                 (rs, i) -> {
                     Timestamp t = rs.getTimestamp(10);
                     return new ReportRow(rs.getString(1), rs.getObject(2, UUID.class), rs.getString(3), rs.getString(4), nz(rs.getString(5)), nz(rs.getString(6)),
-                            rs.getObject(7, UUID.class), nz(rs.getString(8)), superAdmin ? SupportService.mask(rs.getString(9)) : null,
-                            t == null ? null : t.toInstant(), rs.getString(11));
+                            rs.getObject(7, UUID.class), nz(rs.getString(8)), superAdmin ? rs.getString(9) : SupportService.mask(rs.getString(9)),
+                            t == null ? null : t.toInstant(), rs.getString(11), rs.getObject(12, UUID.class), null, null);
                 }, a.toArray());
+        if (superAdmin && !rows.isEmpty()) {
+            List<UUID> people = new ArrayList<>();
+            rows.forEach(r -> { people.add(r.reporterId()); people.add(r.reportedUserId()); });
+            Map<UUID, PersonPlaces.Person> who = places.of(people);
+            rows = rows.stream().map(r -> new ReportRow(r.source(), r.id(), r.module(), r.title(), r.target(), r.description(), r.reporterId(), r.reporterName(),
+                    r.reporterPhone(), r.createdAt(), r.status(), r.reportedUserId(), who.get(r.reporterId()),
+                    r.reportedUserId() == null ? null : who.get(r.reportedUserId()))).toList();
+        }
         if (superAdmin && !rows.isEmpty()) audit.record(me.userId(), me.deviceId(), "ADMIN_VIEWED_ALL_REPORTS", "report", "list", "SUCCESS", "page " + pg);
         int pages = (int) Math.ceil(total / (double) sz);
         return new PageResponse<>(rows, pg, sz, total, pages, pg + 1 < pages);

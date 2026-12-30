@@ -1,5 +1,7 @@
 package com.exiwave.connect.admin;
 
+import com.exiwave.support.PersonPlaces;
+
 import com.exiwave.common.api.PageResponse;
 import com.exiwave.common.audit.AuditService;
 import com.exiwave.common.error.ApiException;
@@ -202,23 +204,29 @@ public class AdminUserService {
             jdbc.query("select user_id, max(last_seen_at) from device where user_id in (" + in + ") group by user_id",
                     rs -> { if (rs.getTimestamp(2) != null) active.put(rs.getObject(1, UUID.class), rs.getTimestamp(2).toInstant()); }, ids.toArray());
         }
+        Map<UUID, PersonPlaces.Person> placesById = sup && personPlaces != null ? personPlaces.of(ids) : Map.of();
         java.time.Duration grace = lifecycleGrace();
         return users.stream().map(u -> {
             UserRef ref = UserDirectory.ref(u);
             List<MembershipView> ms = mem.getOrDefault(u.getId(), List.of()).stream().filter(m -> orgById.containsKey(m.getOrgId()))
                     .map(m -> MemberService.membership(orgById.get(m.getOrgId()), m.getRole(), null)).toList();
             Object[] si = signIn.get(u.getId());
+            // 30 Dec: app sign-ins reach the API directly, so the CloudFront place is usually empty — use the phone's
+            // GPS (when allowed) or the sign-in's IP instead (super admins only, as before).
+            PersonPlaces.Person pp = sup ? placesById.get(u.getId()) : null;
+            String signInPlace = pp != null && pp.signInPlace() != null ? pp.signInPlace() : si == null ? null : (String) si[0];
             String profile = place(u.getCity(), u.getStateRegion(), u.getCountry());
             if (profile == null && u.getPhoneRegion() != null) profile = "Number from " + u.getPhoneRegion();
             java.time.Instant removal = u.getState() == com.exiwave.identity.UserState.DELETION_REQUESTED && u.getDeletionRequestedAt() != null && grace != null
                     ? u.getDeletionRequestedAt().plus(grace) : null;
             return new AdminUserView(u.getId(), ref.displayName(), ref.phoneHint(), u.getState().name(), roles.get(u.getId()), ms, u.getCreatedAt(),
                     sup ? u.getPhoneE164() : null, u.getUsername(), u.getAccountType().name(), profile,
-                    si == null ? null : (String) si[0], si == null ? null : (java.time.Instant) si[1], active.get(u.getId()), removal);
+                    signInPlace, si == null ? null : (java.time.Instant) si[1], active.get(u.getId()), removal);
         }).toList();
     }
 
     @org.springframework.beans.factory.annotation.Value("${exiwave.retention.deletion-grace:P30D}") private java.time.Duration deletionGrace;
+    @org.springframework.beans.factory.annotation.Autowired(required = false) private PersonPlaces personPlaces;
     private java.time.Duration lifecycleGrace() { return deletionGrace; }
 
     private static String place(String city, String region, String country) {

@@ -64,7 +64,10 @@ class SessionRevocationWebSocketIT {
             r.add("spring.datasource.password", postgres::getPassword);
         }
         String redisHost = System.getenv("EXIWAVE_TEST_REDIS_HOST");
-        if (redisHost != null) {
+        String redisCluster = System.getenv("EXIWAVE_TEST_REDIS_CLUSTER"); // 29 Dec: cluster mode (see AbstractIT)
+        if (redisCluster != null && !redisCluster.isBlank()) {
+            r.add("spring.data.redis.cluster.nodes", () -> redisCluster);
+        } else if (redisHost != null) {
             r.add("spring.data.redis.host", () -> redisHost);
             r.add("spring.data.redis.port", () -> System.getenv().getOrDefault("EXIWAVE_TEST_REDIS_PORT", "6379"));
         } else {

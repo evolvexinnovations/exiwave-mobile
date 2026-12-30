@@ -54,17 +54,22 @@ public class ChannelPlanService {
     private final AuditService audit;
     private final ApplicationEventPublisher events;
     private final Clock clock;
+    /** 29 Dec (owner): off for now — followers and a complete profile are shown but don't block applying. */
+    private final boolean requireEligibility;
 
     public ChannelPlanService(ChannelRepositories.Channels channels, ChannelRepositories.Admins admins, ChannelRepositories.Follows follows,
                               ChannelRepositories.VerificationRequests requests, ChannelRepositories.VerificationPayments payments,
-                              RazorpayGateway razorpay, RateLimiter rateLimiter, AuditService audit, ApplicationEventPublisher events, Clock clock) {
+                              RazorpayGateway razorpay, RateLimiter rateLimiter, AuditService audit, ApplicationEventPublisher events, Clock clock,
+                              @org.springframework.beans.factory.annotation.Value("${exiwave.channel-verification.require-eligibility:false}") boolean requireEligibility) {
         this.channels = channels; this.admins = admins; this.follows = follows; this.requests = requests; this.payments = payments;
         this.razorpay = razorpay; this.rateLimiter = rateLimiter; this.audit = audit; this.events = events; this.clock = clock;
+        this.requireEligibility = requireEligibility;
     }
 
     public record PlanView(String id, long amountPaise, String currency, String period, Integer savePercent) {}
+    /** {@code required}: whether followers / profile block applying right now (false while the owner has it switched off). */
     public record Eligibility(long followers, int minFollowers, boolean hasName, boolean hasDescription, boolean hasLogo, boolean hasBanner,
-                              boolean noRecentViolations, boolean eligible) {}
+                              boolean noRecentViolations, boolean eligible, boolean required) {}
     public record PendingView(UUID requestId, String plan, String status, Instant paidAt, String reviewNote) {}
     public record Overview(UUID channelId, String channelName, boolean verified, String plan, Instant verifiedUntil, List<PlanView> plans,
                            Eligibility eligibility, PendingView latest, boolean paymentsEnabled, boolean isOwner, boolean canRenew) {}
@@ -193,10 +198,13 @@ public class ChannelPlanService {
         boolean logo = c.getAvatarUpdatedAt() != null;
         boolean banner = c.getBannerUpdatedAt() != null;
         boolean clean = !c.isTakenDown() && (c.getTakenDownAt() == null || c.getTakenDownAt().isBefore(clock.instant().minus(VIOLATION_WINDOW)));
-        return new Eligibility(f, MIN_FOLLOWERS, name, desc, logo, banner, clean, f >= MIN_FOLLOWERS && name && desc && logo && banner && clean);
+        boolean allMet = f >= MIN_FOLLOWERS && name && desc && logo && banner;
+        // 29 Dec (owner, temporary): with the requirements off, any owner whose channel has no recent violation may apply.
+        return new Eligibility(f, MIN_FOLLOWERS, name, desc, logo, banner, clean, clean && (!requireEligibility || allMet), requireEligibility);
     }
 
     static String reason(Eligibility e) {
+        if (!e.noRecentViolations()) return "Channels with a policy violation in the last 90 days can't apply yet.";
         if (e.followers() < e.minFollowers()) return "A channel needs at least " + e.minFollowers() + " followers to apply (it has " + e.followers() + ").";
         if (!e.hasDescription()) return "Add a description to the channel first.";
         if (!e.hasLogo()) return "Add a channel photo (logo) first.";
