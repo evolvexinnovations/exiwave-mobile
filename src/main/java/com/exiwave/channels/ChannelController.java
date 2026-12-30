@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @RestController
@@ -173,6 +174,25 @@ public class ChannelController {
     }
 
     // 30 Dec (tester row 33): ask to follow a private channel; admins approve or decline.
+    // 30 Dec (tester row 56): invite people to follow; they Accept or Decline.
+    @PostMapping("/{id}/invites")
+    public ApiResponse<Map<String, Integer>> invite(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id, @Valid @RequestBody ChannelService.InviteMembers req) {
+        return ApiResponse.ok(Map.of("invited", channels.inviteMembers(me, id, req.userIds())));
+    }
+    @PostMapping("/{id}/invites/accept")
+    public ApiResponse<ChannelService.ChannelView> acceptInvite(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) { return ApiResponse.ok(channels.acceptInvite(me, id)); }
+    @PostMapping("/{id}/invites/decline")
+    public ApiResponse<ChannelService.ChannelView> declineInvite(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) { return ApiResponse.ok(channels.declineInvite(me, id)); }
+    // 30 Dec (tester row 52): vote in a poll / quiz, answer a question; admins read the answers.
+    @PostMapping("/{id}/posts/{postId}/vote")
+    public ApiResponse<ChannelService.PostView> vote(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id, @PathVariable UUID postId, @Valid @RequestBody ChannelService.Vote req) {
+        return ApiResponse.ok(channels.vote(me, id, postId, req));
+    }
+    @GetMapping("/{id}/posts/{postId}/answers")
+    public ApiResponse<List<ChannelService.PollAnswer>> answers(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id, @PathVariable UUID postId) {
+        return ApiResponse.ok(channels.answers(me, id, postId));
+    }
+
     @PostMapping("/{id}/join-request")
     public ApiResponse<ChannelService.ChannelView> requestToJoin(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) {
         return ApiResponse.ok(channels.requestToJoin(me, id));

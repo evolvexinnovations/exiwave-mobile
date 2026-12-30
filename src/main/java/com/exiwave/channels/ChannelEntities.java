@@ -66,6 +66,8 @@ public final class ChannelEntities {
         @Column(name = "created_at", nullable = false) public Instant createdAt;
         @Column(name = "edited_at") public Instant editedAt;
         @Column(name = "deleted_at") public Instant deletedAt;
+        /** 30 Dec (V118, tester row 52): a Poll / Quiz / Question as JSON (type, question, options, multi, correct). */
+        @Column(name = "poll_json") public String pollJson;
         protected Post() {}
         public Post(UUID channelId, UUID authorId, String text, String linkUrl, Instant now) {
             this.id = UUID.randomUUID(); this.channelId = channelId; this.authorId = authorId; this.text = text == null ? "" : text; this.linkUrl = linkUrl; this.createdAt = now;

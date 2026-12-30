@@ -65,9 +65,20 @@ public class ChannelService implements AccountDataEraser {
     public record BlockedChannel(UUID id, String name, String category, boolean verified, Instant blockedAt) {}
     public record UpdateChannel(@Size(max = 100) String name, @Size(max = 500) String description) {}
     /** {@code media}: a photo, file or voice message follows (30 Dec), so the words may be empty. */
-    public record CreatePost(@Size(max = 4000) String text, @Size(max = 1000) String linkUrl, Boolean media) {
-        public CreatePost(String text, String linkUrl) { this(text, linkUrl, null); }
+    public record CreatePost(@Size(max = 4000) String text, @Size(max = 1000) String linkUrl, Boolean media, @jakarta.validation.Valid Poll poll) {
+        public CreatePost(String text, String linkUrl) { this(text, linkUrl, null, null); }
+        public CreatePost(String text, String linkUrl, Boolean media) { this(text, linkUrl, media, null); }
     }
+    /** 30 Dec (tester row 52): POLL (one or several choices), QUIZ (one right answer, shown after you answer), QUESTION (written answers). */
+    public record Poll(@jakarta.validation.constraints.Pattern(regexp = "POLL|QUIZ|QUESTION") String type, @Size(max = 300) String question,
+                       @Size(max = 12) List<@Size(max = 100) String> options, boolean multi, Integer correct) {}
+    /** What a follower sees: counts, their own choice; a quiz's right answer only after answering (admins always). */
+    public record PollView(String type, String question, List<String> options, boolean multi, List<Long> counts, long voters,
+                           List<Integer> myChoices, Integer correct, String myAnswer, long answers) {}
+    public record Vote(@Size(max = 12) List<Integer> choices, @Size(max = 500) String answer) {}
+    public record PollAnswer(UUID userId, String displayName, String answer, Instant answeredAt) {}
+    public record InviteMembers(@jakarta.validation.constraints.NotNull @Size(min = 1, max = 50) List<UUID> userIds) {}
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper();
     public record SetMuted(boolean muted) {}
     public record React(@NotBlank @Size(max = 16) String emoji) {}
     public record AddAdmin(UUID userId) {}
@@ -82,13 +93,15 @@ public class ChannelService implements AccountDataEraser {
                               String category, String discoverable, String followPolicy, String inviteCode, Instant avatarUpdatedAt,
                               /* 23 Dec (V108) */ Instant bannerUpdatedAt,
                               /* 30 Dec (rows 33, 37): the newest update's words (the list shows them), and whether I asked to follow. */
-                              String lastPostText, boolean joinRequested) {}
+                              String lastPostText, boolean joinRequested,
+                              /* 30 Dec (row 56): an admin invited me — Accept / Decline instead of Request to join. */ boolean invited) {}
     public record PostView(UUID id, UUID channelId, String text, String linkUrl, boolean hasImage, Map<String, Long> reactions,
                            String myReaction, Instant createdAt, Instant editedAt,
                            /* 11 Dec: official announcements' image/video (public link); null on every other post. */
                            String mediaUrl, String mediaType,
                            /* 30 Dec (row 36): a file or voice message (null when none). */
-                           String fileName, String fileType, Integer fileSize, Integer durationMs) {}
+                           String fileName, String fileType, Integer fileSize, Integer durationMs,
+                           /* 30 Dec (row 52): a Poll / Quiz / Question (null for an ordinary update). */ PollView poll) {}
 
     // ------------------------------------------------------------------ channels
 
@@ -208,7 +221,8 @@ public class ChannelService implements AccountDataEraser {
         Channel c = active(id);
         if (blocked(me.userId(), id)) throw ApiException.forbidden("You blocked this channel. Unblock it in Channels settings to follow it.");
         boolean already = follows.existsById(new ChannelEntities.MemberKey(id, me.userId()));
-        if (!already && role(id, me.userId()) == null) {
+        boolean wasInvited = !already && invited(id, me.userId());
+        if (!already && !wasInvited && role(id, me.userId()) == null) {
             if ("CONTACTS".equals(c.getFollowPolicy()) && !jdbcBool("select exists(select 1 from contact where owner_id = ? and contact_user_id = ?)", c.getOwnerId(), me.userId()))
                 throw ApiException.forbidden("Only people in the owner's contacts can follow this channel.");
             if ("INVITE".equals(c.getFollowPolicy()) && (code == null || c.getInviteCode() == null
@@ -217,7 +231,132 @@ public class ChannelService implements AccountDataEraser {
         }
         if (!follows.existsById(new ChannelEntities.MemberKey(id, me.userId()))) follows.save(new ChannelEntities.Follow(id, me.userId(), clock.instant()));
         if (jdbc != null) jdbc.update("delete from channel_join_request where channel_id = ? and user_id = ?", id, me.userId());
+        if (jdbc != null) jdbc.update("delete from channel_member_invite where channel_id = ? and user_id = ?", id, me.userId());
         return view(c, me.userId());
+    }
+
+    // ------------------------------------------------------------------ 30 Dec (tester row 56): inviting people to follow
+
+    /** An admin invites people; each sees Accept / Decline on the channel (any follow policy). Returns how many were invited. */
+    @Transactional
+    public int inviteMembers(AuthenticatedUser me, UUID id, List<UUID> userIds) {
+        active(id);
+        requireAdmin(id, me.userId());
+        rateLimiter.check("channel:invite:" + me.userId(), 300, Duration.ofDays(1));
+        int n = 0;
+        for (UUID u : new java.util.LinkedHashSet<>(userIds)) {
+            if (u == null || u.equals(me.userId()) || follows.existsById(new ChannelEntities.MemberKey(id, u)) || role(id, u) != null) continue;
+            if (!jdbcBool("select exists(select 1 from app_user where id = ?)", u)) continue;
+            n += jdbc.update("insert into channel_member_invite(channel_id, user_id, inviter_id, invited_at) values (?,?,?,?) on conflict do nothing",
+                    id, u, me.userId(), java.sql.Timestamp.from(clock.instant()));
+        }
+        return n;
+    }
+
+    @Transactional
+    public ChannelView acceptInvite(AuthenticatedUser me, UUID id) {
+        if (!invited(id, me.userId()) && !follows.existsById(new ChannelEntities.MemberKey(id, me.userId()))) throw ApiException.invalidState("This invitation is no longer valid.");
+        return follow(me, id, null);
+    }
+
+    @Transactional
+    public ChannelView declineInvite(AuthenticatedUser me, UUID id) {
+        Channel c = active(id);
+        jdbc.update("delete from channel_member_invite where channel_id = ? and user_id = ?", id, me.userId());
+        return view(c, me.userId());
+    }
+
+    // ------------------------------------------------------------------ 30 Dec (tester row 52): polls, quizzes, questions
+
+    private record PollDef(String type, String question, List<String> options, boolean multi, Integer correct) {}
+
+    private static String pollJson(Poll poll) {
+        if (poll == null) return null;
+        String type = poll.type() == null ? "POLL" : poll.type();
+        String q = poll.question() == null ? "" : poll.question().trim();
+        if (q.isEmpty()) throw ApiException.badRequest("Write the question.");
+        List<String> opts = new ArrayList<>();
+        if (!"QUESTION".equals(type)) {
+            for (String o : poll.options() == null ? List.<String>of() : poll.options()) { String t = o == null ? "" : o.trim(); if (!t.isEmpty()) opts.add(t); }
+            if (opts.size() < 2) throw ApiException.badRequest("Add at least two options.");
+            if (new java.util.HashSet<>(opts.stream().map(String::toLowerCase).toList()).size() != opts.size()) throw ApiException.badRequest("Each option must be different.");
+            if ("QUIZ".equals(type) && (poll.correct() == null || poll.correct() < 0 || poll.correct() >= opts.size())) throw ApiException.badRequest("Choose the right answer.");
+        }
+        try {
+            return JSON.writeValueAsString(new PollDef(type, q, opts, "POLL".equals(type) && poll.multi(), "QUIZ".equals(type) ? poll.correct() : null));
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) { throw new IllegalStateException(e); }
+    }
+
+    private static PollDef pollDef(String json) {
+        if (json == null || json.isBlank()) return null;
+        try { return JSON.readValue(json, PollDef.class); } catch (Exception e) { return null; }
+    }
+
+    private PollView pollView(ChannelEntities.Post p, UUID viewer) {
+        PollDef d = pollDef(p.pollJson);
+        if (d == null) return null;
+        List<Long> counts = new ArrayList<>();
+        for (int i = 0; i < d.options().size(); i++) counts.add(0L);
+        long voters = 0, answers = 0;
+        List<Integer> mine = new ArrayList<>();
+        String myAnswer = null;
+        if (jdbc != null) {
+            if ("QUESTION".equals(d.type())) {
+                answers = Objects.requireNonNullElse(jdbc.queryForObject("select count(*) from channel_poll_vote where post_id = ?", Long.class, p.id), 0L);
+                List<String> a = jdbc.queryForList("select answer from channel_poll_vote where post_id = ? and user_id = ?", String.class, p.id, viewer);
+                myAnswer = a.isEmpty() ? null : a.get(0);
+            } else {
+                for (var row : jdbc.queryForList("select choice, count(*) n from channel_poll_vote where post_id = ? group by choice", p.id)) {
+                    int c = ((Number) row.get("choice")).intValue();
+                    if (c >= 0 && c < counts.size()) counts.set(c, ((Number) row.get("n")).longValue());
+                }
+                voters = Objects.requireNonNullElse(jdbc.queryForObject("select count(distinct user_id) from channel_poll_vote where post_id = ?", Long.class, p.id), 0L);
+                mine.addAll(jdbc.queryForList("select choice from channel_poll_vote where post_id = ? and user_id = ? order by choice", Integer.class, p.id, viewer));
+            }
+        }
+        boolean admin = role(p.channelId, viewer) != null;
+        Integer correct = "QUIZ".equals(d.type()) && (admin || !mine.isEmpty()) ? d.correct() : null;
+        return new PollView(d.type(), d.question(), d.options(), d.multi(), counts, voters, mine, correct, myAnswer, answers);
+    }
+
+    /** Vote in a poll / quiz (a quiz can be answered once), or write (or change) an answer to a question. */
+    @Transactional
+    public PostView vote(AuthenticatedUser me, UUID id, UUID postId, Vote req) {
+        active(id);
+        if (!follows.existsById(new ChannelEntities.MemberKey(id, me.userId())) && role(id, me.userId()) == null) throw ApiException.forbidden("Follow the channel to answer.");
+        rateLimiter.check("channel:vote:" + me.userId(), 600, Duration.ofHours(1));
+        ChannelEntities.Post p = livePost(id, postId);
+        PollDef d = pollDef(p.pollJson);
+        if (d == null) throw ApiException.badRequest("This update isn't a poll.");
+        java.sql.Timestamp now = java.sql.Timestamp.from(clock.instant());
+        if ("QUESTION".equals(d.type())) {
+            String a = req.answer() == null ? "" : req.answer().trim();
+            if (a.isEmpty()) throw ApiException.badRequest("Write your answer.");
+            jdbc.update("delete from channel_poll_vote where post_id = ? and user_id = ?", postId, me.userId());
+            jdbc.update("insert into channel_poll_vote(post_id, user_id, choice, answer, voted_at) values (?,?,0,?,?)", postId, me.userId(), a.length() > 500 ? a.substring(0, 500) : a, now);
+        } else {
+            List<Integer> ch = req.choices() == null ? List.of() : req.choices().stream().filter(Objects::nonNull).distinct().toList();
+            if (ch.stream().anyMatch(c -> c < 0 || c >= d.options().size())) throw ApiException.badRequest("Unknown option.");
+            if (!d.multi() && ch.size() > 1) throw ApiException.badRequest("Choose one option.");
+            boolean answered = jdbcBool("select exists(select 1 from channel_poll_vote where post_id = ? and user_id = ?)", postId, me.userId());
+            if ("QUIZ".equals(d.type())) {
+                if (answered) throw ApiException.invalidState("You already answered this quiz.");
+                if (ch.size() != 1) throw ApiException.badRequest("Choose one answer.");
+            }
+            jdbc.update("delete from channel_poll_vote where post_id = ? and user_id = ?", postId, me.userId()); // empty = take my vote back
+            for (int c : ch) jdbc.update("insert into channel_poll_vote(post_id, user_id, choice, voted_at) values (?,?,?,?)", postId, me.userId(), c, now);
+        }
+        return postView(p, reactions.findByPostIdIn(List.of(postId)), me.userId());
+    }
+
+    /** A question's answers, for the channel's admins. */
+    @Transactional(readOnly = true)
+    public List<PollAnswer> answers(AuthenticatedUser me, UUID id, UUID postId) {
+        requireAdmin(id, me.userId());
+        livePost(id, postId);
+        return jdbc.query("select v.user_id, coalesce(nullif(u.display_name, ''), u.username, 'ExiWave user'), v.answer, v.voted_at from channel_poll_vote v "
+                        + "left join app_user u on u.id = v.user_id where v.post_id = ? and v.answer is not null order by v.voted_at desc limit 500",
+                (rs, i) -> new PollAnswer(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3), rs.getTimestamp(4).toInstant()), postId);
     }
 
     // ------------------------------------------------------------------ 30 Dec (tester row 33): asking to follow a private channel
@@ -288,7 +427,8 @@ public class ChannelService implements AccountDataEraser {
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.ms-excel",
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.ms-powerpoint",
             "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-            "audio/webm", "audio/ogg", "audio/mpeg", "audio/mp4", "audio/aac", "audio/x-m4a", "audio/wav");
+            "audio/webm", "audio/ogg", "audio/mpeg", "audio/mp4", "audio/aac", "audio/x-m4a", "audio/wav",
+            /* 30 Dec (tester row 52): Photos & Videos — short videos up to 16 MB. */ "video/mp4", "video/webm", "video/quicktime");
 
     @Transactional
     public PostView setFile(AuthenticatedUser me, UUID id, UUID postId, String contentType, String fileName, Integer durationMs, byte[] data) {
@@ -372,8 +512,12 @@ public class ChannelService implements AccountDataEraser {
         String text = req.text() == null ? "" : req.text().trim();
         String link = req.linkUrl() == null || req.linkUrl().isBlank() ? null : req.linkUrl().trim();
         if (link != null && !link.matches("(?i)^https?://\\S+$")) throw ApiException.badRequest("Links must start with http:// or https://");
+        String poll = pollJson(req.poll());
+        if (poll != null && text.isEmpty()) text = req.poll().question().trim();
         if (text.isEmpty() && link == null && !Boolean.TRUE.equals(req.media())) throw ApiException.badRequest("Write something to post.");
-        ChannelEntities.Post p = posts.save(new ChannelEntities.Post(id, me.userId(), text, link, clock.instant()));
+        ChannelEntities.Post draft = new ChannelEntities.Post(id, me.userId(), text, link, clock.instant());
+        draft.pollJson = poll;
+        ChannelEntities.Post p = posts.save(draft);
         notifyFollowers(active(id), p, me.userId());
         return postView(p, List.of(), me.userId());
     }
@@ -610,7 +754,8 @@ public class ChannelService implements AccountDataEraser {
                 f.isPresent(), f.map(x -> x.muted).orElse(false), posts.lastPostAt(c.getId()), c.getCreatedAt(), c.getDeletedAt(),
                 c.isVerified() ? c.getVerifiedOrgName() : null,
                 c.getCategory(), c.getDiscoverable(), c.getFollowPolicy(), myRole != null ? c.getInviteCode() : null, c.getAvatarUpdatedAt(),
-                c.getBannerUpdatedAt(), lastPostText(c.getId()), myRole == null && f.isEmpty() && joinRequested(c.getId(), viewer));
+                c.getBannerUpdatedAt(), lastPostText(c.getId()), myRole == null && f.isEmpty() && joinRequested(c.getId(), viewer),
+                myRole == null && f.isEmpty() && invited(c.getId(), viewer));
     }
 
     private String lastPostText(UUID channelId) {
@@ -619,6 +764,10 @@ public class ChannelService implements AccountDataEraser {
                 + "when image_type is not null or media_url is not null then '📷 Photo' else link_url end) from channel_post "
                 + "where channel_id = ? and deleted_at is null order by created_at desc limit 1", (rs, i) -> rs.getString(1), channelId);
         return t.isEmpty() || t.get(0) == null ? null : t.get(0).length() > 160 ? t.get(0).substring(0, 160) : t.get(0);
+    }
+
+    private boolean invited(UUID channelId, UUID userId) {
+        return jdbc != null && jdbcBool("select exists(select 1 from channel_member_invite where channel_id = ? and user_id = ?)", channelId, userId);
     }
 
     private boolean joinRequested(UUID channelId, UUID userId) {
@@ -630,7 +779,7 @@ public class ChannelService implements AccountDataEraser {
         String mine = rx.stream().filter(r -> r.userId.equals(viewer)).map(r -> r.emoji).findFirst().orElse(null);
         boolean official = com.exiwave.official.OfficialAccount.USER_ID.equals(p.authorId) && p.mediaUrl != null && p.mediaUrl.startsWith("https://");
         return new PostView(p.id, p.channelId, p.text, p.linkUrl, p.imageType != null, counts, mine, p.createdAt, p.editedAt,
-                official ? p.mediaUrl : null, official ? p.mediaType : null, p.fileName, p.fileType, p.fileSize, p.durationMs);
+                official ? p.mediaUrl : null, official ? p.mediaType : null, p.fileName, p.fileType, p.fileSize, p.durationMs, pollView(p, viewer));
     }
 
     @Override public String domain() { return "channels"; }
