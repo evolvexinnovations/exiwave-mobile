@@ -30,7 +30,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 @TestPropertySource(properties = {
         "exiwave.connect.trust.razorpay.key-id=rzp_test_local", "exiwave.connect.trust.razorpay.key-secret=local-key-secret",
         "exiwave.connect.trust.razorpay.webhook-secret=local-webhook-secret", "exiwave.connect.engine.enabled=false",
-        "exiwave.channel-verification.require-eligibility=true"}) // 29 Dec: the rules are off in production for now; tested on here
+        "exiwave.channel-verification.require-eligibility=true", // the long-term rule (30 Dec: production uses 2 followers, no profile)
+        "exiwave.channel-verification.min-followers=1000", "exiwave.channel-verification.require-profile=true"})
 class ChannelPlan1223IT extends AbstractIT {
     static HttpServer razorpay;
 

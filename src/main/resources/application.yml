@@ -210,11 +210,14 @@ exiwave:
       bucket: ${EXIWAVE_TRANSFER_BUCKET:}
       max-bytes: ${EXIWAVE_TRANSFER_LARGE_MAX_BYTES:209715200}  # 200 MiB per status video (app encrypts it piece by piece)
       part-size: 8388608                                         # 8 MiB parts
-  # 29 Dec (owner): channel verification eligibility (1,000 followers, complete profile) is switched OFF for now —
-  # any owner can apply (the reviewer still decides). Set EXIWAVE_CHANNEL_VERIFY_REQUIREMENTS=true to turn it back on.
+  # 30 Dec (owner, for testing): to apply for channel verification a channel needs 2 followers; a complete profile
+  # isn't required. The long-term rule is 1,000 followers + complete profile: EXIWAVE_CHANNEL_VERIFY_MIN_FOLLOWERS=1000,
+  # EXIWAVE_CHANNEL_VERIFY_PROFILE=true. EXIWAVE_CHANNEL_VERIFY_REQUIREMENTS=false lets any owner apply.
   # A channel with a policy violation in the last 90 days can never apply.
   channel-verification:
-    require-eligibility: ${EXIWAVE_CHANNEL_VERIFY_REQUIREMENTS:false}
+    require-eligibility: ${EXIWAVE_CHANNEL_VERIFY_REQUIREMENTS:true}
+    min-followers: ${EXIWAVE_CHANNEL_VERIFY_MIN_FOLLOWERS:2}
+    require-profile: ${EXIWAVE_CHANNEL_VERIFY_PROFILE:false}
   status:
     ttl: PT24H
     max-payload-bytes: 1048576

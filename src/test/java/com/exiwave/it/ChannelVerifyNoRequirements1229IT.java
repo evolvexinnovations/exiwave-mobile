@@ -21,9 +21,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
 /**
- * 29 Dec (owner: "remove eligibility requirement constraint for temporary period"): with the default setting the
- * 1,000-follower and complete-profile rules don't block applying — a brand-new channel (only the owner follows it), no logo
- * or banner gets an order. The rules are still reported (with required=false) so the app can show them.
+ * 29 Dec (owner: "remove eligibility requirement constraint for temporary period"); 30 Dec (owner: "remove constraint and
+ * set to minimum 2 for now for testing"): with the default settings a channel needs 2 followers to apply, and a complete
+ * profile (description, logo, banner) isn't needed.
  */
 @TestPropertySource(properties = {
         "exiwave.connect.trust.razorpay.key-id=rzp_test_local", "exiwave.connect.trust.razorpay.key-secret=local-key-secret",
@@ -51,20 +51,34 @@ class ChannelVerifyNoRequirements1229IT extends AbstractIT {
     static void stop() { if (razorpay != null) razorpay.stop(0); }
 
     @Test
-    void newChannel_noFollowers_noLogo_canApply() throws Exception {
-        Session owner = signUp(), fan = signUp();
+    void twoFollowers_noProfile_canApply() throws Exception {
+        Session owner = signUp(), fan = signUp(), other = signUp();
         String id = data(postJson("/api/v1/channels", owner, Map.of("name", "Evolve X Innovations")).andExpect(status(200)).andReturn()).get("id").asText();
 
-        JsonNode e = data(getAs("/api/v1/channels/" + id + "/verification/plan", owner).andExpect(status(200)).andReturn()).get("eligibility");
-        assertThat(e.get("followers").asLong()).isLessThan(1000); // just the owner
+        JsonNode e = eligibility(id, owner);
+        assertThat(e.get("minFollowers").asInt()).isEqualTo(2);
+        assertThat(e.get("profileRequired").asBoolean()).isFalse();
         assertThat(e.get("hasDescription").asBoolean()).isFalse();
-        assertThat(e.get("eligible").asBoolean()).isTrue();
-        assertThat(e.get("required").asBoolean()).isFalse();
+        long start = e.get("followers").asLong();
+        if (start < 2) {
+            assertThat(e.get("eligible").asBoolean()).isFalse();
+            postJson("/api/v1/channels/" + id + "/verification/plan/order", owner, Map.of("plan", "MONTHLY")).andExpect(status(409));
+        }
+        for (Session s : new Session[] { fan, other }) {
+            if (eligibility(id, owner).get("followers").asLong() >= 2) break;
+            mvc.perform(auth(post("/api/v1/channels/" + id + "/follow"), s)).andExpect(status(200));
+        }
+        e = eligibility(id, owner);
+        assertThat(e.get("followers").asLong()).isGreaterThanOrEqualTo(2);
+        assertThat(e.get("eligible").asBoolean()).isTrue(); // no description, logo or banner - still fine
 
-        // the order goes through (it used to be refused with 409 "needs at least 1000 followers")
         JsonNode order = data(postJson("/api/v1/channels/" + id + "/verification/plan/order", owner, Map.of("plan", "MONTHLY")).andExpect(status(200)).andReturn());
         assertThat(order.get("amountPaise").asLong()).isEqualTo(49_900);
         // still owner only
         postJson("/api/v1/channels/" + id + "/verification/plan/order", fan, Map.of("plan", "MONTHLY")).andExpect(status(403));
+    }
+
+    private JsonNode eligibility(String id, Session s) throws Exception {
+        return data(getAs("/api/v1/channels/" + id + "/verification/plan", s).andExpect(status(200)).andReturn()).get("eligibility");
     }
 }

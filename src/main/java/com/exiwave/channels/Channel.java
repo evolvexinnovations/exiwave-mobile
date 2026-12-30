@@ -78,6 +78,8 @@ public class Channel {
     public String getName() { return name; }
     public String getDescription() { return description; }
     public UUID getOwnerId() { return ownerId; }
+    /** 30 Dec (owner): Transfer ownership - to one of the channel's admins (ChannelAdminInviteService). */
+    public void setOwnerId(UUID ownerId, Instant now) { this.ownerId = ownerId; this.updatedAt = now; }
     public boolean isVerified() { return verified; }
     public Instant getAvatarUpdatedAt() { return avatarUpdatedAt; }
     public Instant getCreatedAt() { return createdAt; }

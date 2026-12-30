@@ -221,7 +221,8 @@ public class NotificationService implements AccountDataEraser {
      */
     private static final Set<String> PUSHED_WHILE_ONLINE = Set.of("business.handoff", "connect.notify",
             "channel.post", "channel.status", "circle.announcement", "circle.item-created", "circle.added", "circle.invite",
-            /* 30 Dec (tester row 33) */ "channel.join-request", "channel.join-approved");
+            /* 30 Dec (tester row 33) */ "channel.join-request", "channel.join-approved",
+            /* 30 Dec (owner): admin invites, ownership */ "channel.admin-invite", "channel.admin-accepted", "channel.ownership");
 
     /**
      * What to queue for one device, given the (already mute-adjusted) push type; null = nothing.

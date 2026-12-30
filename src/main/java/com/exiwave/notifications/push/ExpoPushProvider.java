@@ -212,6 +212,7 @@ public class ExpoPushProvider implements PushProvider {
             case "channel.post", "channel.status" -> data.getOrDefault("channelName", "").isBlank() ? "Channel update" : data.get("channelName");
             // 30 Dec (tester row 33): asking to follow a private channel, and the answer.
             case "channel.join-request", "channel.join-approved" -> data.getOrDefault("channelName", "").isBlank() ? "Channel" : data.get("channelName");
+            case "channel.admin-invite", "channel.admin-accepted", "channel.ownership" -> data.getOrDefault("channelName", "").isBlank() ? "Channel" : data.get("channelName");
             case "circle.event" -> "Circle update";
             case "circle.announcement", "circle.item-created" -> data.getOrDefault("circleName", "").isBlank() ? "Circle announcement" : data.get("circleName");
             case "circle.verification" -> "Circle verification";
@@ -251,6 +252,9 @@ public class ExpoPushProvider implements PushProvider {
             case "channel.status" -> "Posted a new status.";
             case "channel.join-request" -> "Someone asked to follow your channel. Open it to accept or decline.";
             case "channel.join-approved" -> "Your request was accepted. You now follow this channel.";
+            case "channel.admin-invite" -> "You're invited to be an admin of this channel. Open it to accept.";
+            case "channel.admin-accepted" -> "Your admin invite was accepted.";
+            case "channel.ownership" -> "You're now the owner of this channel.";
             case "group.voicechat.started" -> "A voice chat started in your group. Tap to join.";
             case "status.like" -> "Someone liked your status.";
             case "status.live" -> "Your scheduled status is now live.";
