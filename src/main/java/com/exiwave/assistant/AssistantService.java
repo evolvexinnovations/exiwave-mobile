@@ -196,6 +196,8 @@ public class AssistantService implements AccountDataEraser {
         ZoneId zone = zone(req.timezone());
         // 6 Dec: who may use Exi and their own daily limit (beta places, owner grants) — see ExiAccess.
         boolean counted = false;
+        // 30 Dec (owner): no Exi on ExiWave Web for anybody.
+        if (isWebDevice(me)) return Result.of(Status.UNSUPPORTED, "exi.blocked", ExiAccess.blockedMessage(req.language()), Map.of("reason", "web"));
         if (access != null) {
             ExiAccess.Decision d = access.decide(me.userId(), true);
             if (!d.allowed()) {
@@ -241,14 +243,32 @@ public class AssistantService implements AccountDataEraser {
     public void setQuestions(com.exiwave.assistant.images.ExiQuestions questions) { this.questions = questions; }
 
     /** Today's allowances: pictures and questions. */
-    public record Allowances(com.exiwave.assistant.images.ExiImages.Quota images, com.exiwave.assistant.images.ExiQuestions.Allowance questions) {}
+    /**
+     * 30 Dec (owner: "Exi is showing for all users — it is only for the random 200 … only for that 200 we have to
+     * display Exi, not for all; not in web"): {@code available} says whether the phone app shows Exi at all. It is false
+     * on ExiWave Web and for anyone not picked in the beta draw (or blocked); asking for it makes the one-time draw,
+     * so the app knows before the person ever opens Exi.
+     */
+    public record Allowances(com.exiwave.assistant.images.ExiImages.Quota images, com.exiwave.assistant.images.ExiQuestions.Allowance questions,
+                             boolean available) {}
     public Allowances allowances(AuthenticatedUser me) {
         var none = new com.exiwave.assistant.images.ExiQuestions.Allowance(0, 0, 0);
-        if (questions == null) return new Allowances(imageQuota(me), none);
-        if (access == null) return new Allowances(imageQuota(me), questions.allowance(me.userId()));
-        ExiAccess.Decision d = access.decide(me.userId(), false);
-        if (!d.allowed()) return new Allowances(imageQuota(me), new com.exiwave.assistant.images.ExiQuestions.Allowance(0, 0, 0));
-        return new Allowances(imageQuota(me), d.dailyLimit() == null ? none : questions.allowance(me.userId(), d.dailyLimit()));
+        boolean web = isWebDevice(me);
+        if (questions == null) return new Allowances(imageQuota(me), none, !web);
+        if (access == null) return new Allowances(imageQuota(me), questions.allowance(me.userId()), !web);
+        ExiAccess.Decision d = access.decide(me.userId(), !web);
+        if (web || !d.allowed()) return new Allowances(imageQuota(me), new com.exiwave.assistant.images.ExiQuestions.Allowance(0, 0, 0), false);
+        return new Allowances(imageQuota(me), d.dailyLimit() == null ? none : questions.allowance(me.userId(), d.dailyLimit()), true);
+    }
+
+    private com.exiwave.identity.DeviceRepository devices;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setDevices(com.exiwave.identity.DeviceRepository devices) { this.devices = devices; }
+
+    /** 30 Dec: Exi is a phone feature — never on ExiWave Web. */
+    boolean isWebDevice(AuthenticatedUser me) {
+        if (devices == null || me == null || me.deviceId() == null) return false;
+        return devices.findById(me.deviceId()).map(d -> d.getPlatform() == com.exiwave.identity.Platform.WEB).orElse(false);
     }
 
     private ExiAccess access;

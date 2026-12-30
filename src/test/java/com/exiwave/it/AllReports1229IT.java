@@ -73,12 +73,13 @@ class AllReports1229IT extends AbstractIT {
         jdbc.update("update login_event set ip = '49.205.100.7', city = null, region = null, country = null where user_id = ?", bad.userId());
         jdbc.update("update app_user set city = 'Hyderabad', state_region = 'Telangana', country = 'India' where id = ?", asha.userId());
 
-        ok(postJson("/api/v1/reports", asha, Map.of("reportedUserId", bad.userId().toString(), "category", "HARASSMENT", "note", "Threats 1230")));
-        ok(postJson("/api/v1/support/requests", asha, Map.of("kind", "HELP", "about", "OTHER", "message", "How do I export a chat? 1230")));
+        String tag = "Threats 1230 " + java.util.UUID.randomUUID(); // unique: the test database keeps earlier runs' reports
+        ok(postJson("/api/v1/reports", asha, Map.of("reportedUserId", bad.userId().toString(), "category", "HARASSMENT", "note", tag)));
+        ok(postJson("/api/v1/support/requests", asha, Map.of("kind", "HELP", "about", "OTHER", "message", "How do I export a chat? " + tag)));
 
         JsonNode row = null;
         for (JsonNode r : ok(getAs("/api/v1/admin/reports/all?size=100", staff)).get("items"))
-            if (r.get("description").asText().equals("Threats 1230")) row = r;
+            if (r.get("description").asText().equals(tag)) row = r;
         assertThat(row).isNotNull();
         assertThat(row.get("reporterPhone").asText()).isEqualTo(asha.phone());
         JsonNode reporter = row.get("reporter"), reported = row.get("reported");
@@ -91,7 +92,7 @@ class AllReports1229IT extends AbstractIT {
         // help requests: the sender's number and places
         JsonNode help = null;
         for (JsonNode r : ok(getAs("/api/v1/admin/support/requests?size=100", staff)).get("items"))
-            if (r.get("message").asText().equals("How do I export a chat? 1230")) help = r;
+            if (r.get("message").asText().equals("How do I export a chat? " + tag)) help = r;
         assertThat(help).isNotNull();
         assertThat(help.get("person").get("phone").asText()).isEqualTo(asha.phone());
         assertThat(help.get("person").get("gpsLongitude").asDouble()).isEqualTo(78.4867);

@@ -74,6 +74,8 @@ public class MessagingService implements AccountDataEraser {
             "wallpaper",
             // 30 Dec: a linked web asks my phone for files the relay no longer has, and the phone answers (my own devices only).
             "media-request", "media-reply");
+    /** Allowed from every member even where only admins can send messages (control envelopes, not messages). */
+    static final Set<String> MEMBER_ACTIONS = Set.of("reaction", "vote", "rsvp", "resend");
     /** Sent to myself, these wake my OTHER devices with the silent push (a self message never pushes otherwise). */
     static final Set<String> WAKES_OWN_DEVICES = Set.of("media-request");
 
@@ -277,7 +279,11 @@ public class MessagingService implements AccountDataEraser {
         if (reservedForClients(req.contentType())) throw ApiException.badRequest("Reserved content type.");
         Optional<MessageEnvelope> existing = envelopes.findBySenderIdAndClientMessageId(me.userId(), req.clientMessageId());
         if (existing.isPresent()) return duplicate(existing.get());
-        if (!groups.canPost(req.groupId(), me.userId())) {
+        // 30 Dec (owner: "in groups i am unable to react … reactions are allowed, messages are not"): in an
+        // "only admins can send messages" group every member may still react, vote in a poll, answer an event and ask
+        // for an unreadable message again (WhatsApp) — none of these is a new message.
+        boolean memberAction = MEMBER_ACTIONS.contains(req.contentType()) && groups.isMember(req.groupId(), me.userId());
+        if (!memberAction && !groups.canPost(req.groupId(), me.userId())) {
             throw new ApiException(ErrorCode.PERMISSION_DENIED, "You can't post to this group.");
         }
         List<UUID> members = groups.memberIds(req.groupId()).stream().filter(id -> !id.equals(me.userId())).toList();

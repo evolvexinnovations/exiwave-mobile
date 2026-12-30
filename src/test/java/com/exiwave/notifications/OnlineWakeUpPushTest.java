@@ -40,6 +40,13 @@ class OnlineWakeUpPushTest {
     void onlineDevice_otherTypesAreStillSkipped() {
         assertThat(NotificationService.typeForDevice("status.like", () -> true)).isNull();
         assertThat(NotificationService.typeForDevice("group.added", () -> true)).isNull();
-        assertThat(NotificationService.typeForDevice("channel.post", () -> true)).isNull();
+    }
+
+    @Test
+    void channelAndCircleUpdatesPushEvenWhenTheDeviceLooksOnline() {
+        // 30 Dec (owner): no notification for circles and channels — they used to be skipped while "online".
+        for (String t : new String[]{"channel.post", "channel.status", "circle.announcement", "circle.item-created", "circle.added", "circle.invite"}) {
+            assertThat(NotificationService.typeForDevice(t, () -> true)).as(t).isEqualTo(t);
+        }
     }
 }

@@ -64,7 +64,10 @@ public class ChannelService implements AccountDataEraser {
     public record UpdatePrivacy(@Size(max = 16) String category, @Size(max = 10) String discoverable, @Size(max = 10) String followPolicy) {}
     public record BlockedChannel(UUID id, String name, String category, boolean verified, Instant blockedAt) {}
     public record UpdateChannel(@Size(max = 100) String name, @Size(max = 500) String description) {}
-    public record CreatePost(@Size(max = 4000) String text, @Size(max = 1000) String linkUrl) {}
+    /** {@code media}: a photo, file or voice message follows (30 Dec), so the words may be empty. */
+    public record CreatePost(@Size(max = 4000) String text, @Size(max = 1000) String linkUrl, Boolean media) {
+        public CreatePost(String text, String linkUrl) { this(text, linkUrl, null); }
+    }
     public record SetMuted(boolean muted) {}
     public record React(@NotBlank @Size(max = 16) String emoji) {}
     public record AddAdmin(UUID userId) {}
@@ -77,11 +80,15 @@ public class ChannelService implements AccountDataEraser {
                               String verifiedOrgName,
                               /* 23 Dec: category, privacy, photo; inviteCode only for the owner and admins. */
                               String category, String discoverable, String followPolicy, String inviteCode, Instant avatarUpdatedAt,
-                              /* 23 Dec (V108) */ Instant bannerUpdatedAt) {}
+                              /* 23 Dec (V108) */ Instant bannerUpdatedAt,
+                              /* 30 Dec (rows 33, 37): the newest update's words (the list shows them), and whether I asked to follow. */
+                              String lastPostText, boolean joinRequested) {}
     public record PostView(UUID id, UUID channelId, String text, String linkUrl, boolean hasImage, Map<String, Long> reactions,
                            String myReaction, Instant createdAt, Instant editedAt,
                            /* 11 Dec: official announcements' image/video (public link); null on every other post. */
-                           String mediaUrl, String mediaType) {}
+                           String mediaUrl, String mediaType,
+                           /* 30 Dec (row 36): a file or voice message (null when none). */
+                           String fileName, String fileType, Integer fileSize, Integer durationMs) {}
 
     // ------------------------------------------------------------------ channels
 
@@ -209,7 +216,104 @@ public class ChannelService implements AccountDataEraser {
                 throw ApiException.forbidden("This channel is invite only. Ask an admin for the invite link.");
         }
         if (!follows.existsById(new ChannelEntities.MemberKey(id, me.userId()))) follows.save(new ChannelEntities.Follow(id, me.userId(), clock.instant()));
+        if (jdbc != null) jdbc.update("delete from channel_join_request where channel_id = ? and user_id = ?", id, me.userId());
         return view(c, me.userId());
+    }
+
+    // ------------------------------------------------------------------ 30 Dec (tester row 33): asking to follow a private channel
+
+    public record JoinRequestView(UUID userId, String displayName, Instant avatarUpdatedAt, Instant requestedAt) {}
+
+    /** Ask to follow a channel I can't follow directly (invite only, or contacts only). Its owner and admins are told. */
+    @Transactional
+    public ChannelView requestToJoin(AuthenticatedUser me, UUID id) {
+        rateLimiter.check("channel:join-request:" + me.userId(), 30, Duration.ofHours(1));
+        Channel c = active(id);
+        if (blocked(me.userId(), id)) throw ApiException.forbidden("You blocked this channel. Unblock it in Channels settings first.");
+        if (role(id, me.userId()) != null || follows.existsById(new ChannelEntities.MemberKey(id, me.userId()))) return view(c, me.userId());
+        if ("EVERYONE".equals(c.getFollowPolicy())) throw ApiException.badRequest("Anyone can follow this channel. Tap Follow.");
+        int added = jdbc.update("insert into channel_join_request(channel_id, user_id, requested_at) values (?,?,?) on conflict do nothing",
+                id, me.userId(), java.sql.Timestamp.from(clock.instant()));
+        if (added > 0) {
+            String name = jdbc.query("select display_name from app_user where id = ?", (rs, i) -> rs.getString(1), me.userId()).stream().findFirst().orElse("");
+            Map<String, String> data = Map.of("channelId", id.toString(), "channelName", c.getName(), "userId", me.userId().toString(), "name", name == null ? "" : name);
+            for (ChannelEntities.Admin a : admins.findByChannelId(id)) {
+                events.publishEvent(new DomainEvents.PushRequested(a.userId, null, "channel.join-request", "chjr:" + id + ":" + me.userId(), data, false, false));
+            }
+            audit.success(me.userId(), me.deviceId(), "CHANNEL_JOIN_REQUESTED", "channel", id.toString());
+        }
+        return view(c, me.userId());
+    }
+
+    @Transactional
+    public ChannelView cancelJoinRequest(AuthenticatedUser me, UUID id) {
+        Channel c = active(id);
+        jdbc.update("delete from channel_join_request where channel_id = ? and user_id = ?", id, me.userId());
+        return view(c, me.userId());
+    }
+
+    @Transactional(readOnly = true)
+    public List<JoinRequestView> joinRequests(AuthenticatedUser me, UUID id) {
+        active(id);
+        requireAdmin(id, me.userId());
+        return jdbc.query("select r.user_id, u.display_name, u.avatar_updated_at, r.requested_at from channel_join_request r join app_user u on u.id = r.user_id "
+                        + "where r.channel_id = ? order by r.requested_at limit 200",
+                (rs, i) -> new JoinRequestView(rs.getObject(1, UUID.class), rs.getString(2),
+                        rs.getTimestamp(3) == null ? null : rs.getTimestamp(3).toInstant(), rs.getTimestamp(4).toInstant()), id);
+    }
+
+    /** An admin lets them in: they now follow the channel, and are told. */
+    @Transactional
+    public void approveJoin(AuthenticatedUser me, UUID id, UUID userId) {
+        Channel c = active(id);
+        requireAdmin(id, me.userId());
+        if (jdbc.update("delete from channel_join_request where channel_id = ? and user_id = ?", id, userId) == 0) throw ApiException.notFound("Request");
+        if (!follows.existsById(new ChannelEntities.MemberKey(id, userId))) follows.save(new ChannelEntities.Follow(id, userId, clock.instant()));
+        events.publishEvent(new DomainEvents.PushRequested(userId, null, "channel.join-approved", "chja:" + id + ":" + userId,
+                Map.of("channelId", id.toString(), "channelName", c.getName()), false, false));
+        audit.success(me.userId(), me.deviceId(), "CHANNEL_JOIN_APPROVED", "channel", id.toString());
+    }
+
+    @Transactional
+    public void declineJoin(AuthenticatedUser me, UUID id, UUID userId) {
+        active(id);
+        requireAdmin(id, me.userId());
+        jdbc.update("delete from channel_join_request where channel_id = ? and user_id = ?", id, userId);
+    }
+
+    // ------------------------------------------------------------------ 30 Dec (tester row 36): a file or voice message on an update
+
+    static final long MAX_FILE = 16L * 1024 * 1024;
+    static final Set<String> FILE_TYPES = Set.of("application/pdf", "text/plain", "text/csv", "application/zip", "application/msword",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.ms-excel",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.ms-powerpoint",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "audio/webm", "audio/ogg", "audio/mpeg", "audio/mp4", "audio/aac", "audio/x-m4a", "audio/wav");
+
+    @Transactional
+    public PostView setFile(AuthenticatedUser me, UUID id, UUID postId, String contentType, String fileName, Integer durationMs, byte[] data) {
+        requireAdmin(id, me.userId());
+        ChannelEntities.Post p = livePost(id, postId);
+        String type = contentType == null ? "" : contentType.split(";")[0].trim().toLowerCase(Locale.ROOT);
+        if (!FILE_TYPES.contains(type)) throw ApiException.badRequest("This kind of file can't be shared in a channel.");
+        if (data == null || data.length == 0 || data.length > MAX_FILE) throw ApiException.badRequest("Files must be under 16 MB.");
+        String name = fileName == null || fileName.isBlank() ? (type.startsWith("audio/") ? "Voice message" : "file") : fileName.replaceAll("[\\\\/\\r\\n\\t\\x00]", "_").trim();
+        p.fileName = name.length() > 200 ? name.substring(0, 200) : name;
+        p.fileType = type;
+        p.fileSize = data.length;
+        p.durationMs = durationMs == null || durationMs < 0 ? null : Math.min(durationMs, 60 * 60 * 1000);
+        p.fileData = data;
+        posts.save(p);
+        return postView(p, reactions.findByPostIdIn(List.of(postId)), me.userId());
+    }
+
+    public record FileData(String contentType, String fileName, byte[] data) {}
+
+    @Transactional(readOnly = true)
+    public FileData file(AuthenticatedUser me, UUID id, UUID postId) {
+        ChannelEntities.Post p = livePost(id, postId);
+        if (p.fileData == null) throw ApiException.notFound("File");
+        return new FileData(p.fileType, p.fileName, p.fileData);
     }
 
     @Transactional
@@ -232,7 +336,8 @@ public class ChannelService implements AccountDataEraser {
     @Transactional
     public void addAdmin(AuthenticatedUser me, UUID id, UUID userId) {
         Channel c = active(id);
-        if (!c.getOwnerId().equals(me.userId())) throw ApiException.forbidden("Only the owner can add admins.");
+        // 30 Dec (tester row 35): the owner AND the channel's admins can make a follower an admin.
+        if (role(id, me.userId()) == null) throw ApiException.forbidden("Only channel admins can add admins.");
         if (admins.findByChannelId(id).size() >= MAX_ADMINS) throw ApiException.badRequest("A channel can have up to " + MAX_ADMINS + " admins.");
         if (userId == null || admins.existsById(new ChannelEntities.MemberKey(id, userId))) return;
         admins.save(new ChannelEntities.Admin(id, userId, "ADMIN", clock.instant()));
@@ -267,7 +372,7 @@ public class ChannelService implements AccountDataEraser {
         String text = req.text() == null ? "" : req.text().trim();
         String link = req.linkUrl() == null || req.linkUrl().isBlank() ? null : req.linkUrl().trim();
         if (link != null && !link.matches("(?i)^https?://\\S+$")) throw ApiException.badRequest("Links must start with http:// or https://");
-        if (text.isEmpty() && link == null) throw ApiException.badRequest("Write something to post.");
+        if (text.isEmpty() && link == null && !Boolean.TRUE.equals(req.media())) throw ApiException.badRequest("Write something to post.");
         ChannelEntities.Post p = posts.save(new ChannelEntities.Post(id, me.userId(), text, link, clock.instant()));
         notifyFollowers(active(id), p, me.userId());
         return postView(p, List.of(), me.userId());
@@ -505,7 +610,19 @@ public class ChannelService implements AccountDataEraser {
                 f.isPresent(), f.map(x -> x.muted).orElse(false), posts.lastPostAt(c.getId()), c.getCreatedAt(), c.getDeletedAt(),
                 c.isVerified() ? c.getVerifiedOrgName() : null,
                 c.getCategory(), c.getDiscoverable(), c.getFollowPolicy(), myRole != null ? c.getInviteCode() : null, c.getAvatarUpdatedAt(),
-                c.getBannerUpdatedAt());
+                c.getBannerUpdatedAt(), lastPostText(c.getId()), myRole == null && f.isEmpty() && joinRequested(c.getId(), viewer));
+    }
+
+    private String lastPostText(UUID channelId) {
+        if (jdbc == null) return null;
+        List<String> t = jdbc.query("select coalesce(nullif(text, ''), case when file_type like 'audio/%' then '🎤 Voice message' when file_name is not null then '📄 ' || file_name "
+                + "when image_type is not null or media_url is not null then '📷 Photo' else link_url end) from channel_post "
+                + "where channel_id = ? and deleted_at is null order by created_at desc limit 1", (rs, i) -> rs.getString(1), channelId);
+        return t.isEmpty() || t.get(0) == null ? null : t.get(0).length() > 160 ? t.get(0).substring(0, 160) : t.get(0);
+    }
+
+    private boolean joinRequested(UUID channelId, UUID userId) {
+        return jdbc != null && jdbcBool("select exists(select 1 from channel_join_request where channel_id = ? and user_id = ?)", channelId, userId);
     }
 
     private PostView postView(ChannelEntities.Post p, List<ChannelEntities.Reaction> rx, UUID viewer) {
@@ -513,7 +630,7 @@ public class ChannelService implements AccountDataEraser {
         String mine = rx.stream().filter(r -> r.userId.equals(viewer)).map(r -> r.emoji).findFirst().orElse(null);
         boolean official = com.exiwave.official.OfficialAccount.USER_ID.equals(p.authorId) && p.mediaUrl != null && p.mediaUrl.startsWith("https://");
         return new PostView(p.id, p.channelId, p.text, p.linkUrl, p.imageType != null, counts, mine, p.createdAt, p.editedAt,
-                official ? p.mediaUrl : null, official ? p.mediaType : null);
+                official ? p.mediaUrl : null, official ? p.mediaType : null, p.fileName, p.fileType, p.fileSize, p.durationMs);
     }
 
     @Override public String domain() { return "channels"; }
@@ -527,5 +644,6 @@ public class ChannelService implements AccountDataEraser {
         follows.deleteByUserId(userId);
         reactions.deleteByUserId(userId);
         if (jdbc != null) jdbc.update("delete from channel_block where user_id = ?", userId);
+        if (jdbc != null) jdbc.update("delete from channel_join_request where user_id = ?", userId);
     }
 }

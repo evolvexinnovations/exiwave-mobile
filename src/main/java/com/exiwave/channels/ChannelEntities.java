@@ -57,6 +57,12 @@ public final class ChannelEntities {
         /** 11 Dec (V97): the official account's image/video as a public https link (announcements only). */
         @Column(name = "media_url", length = 1000) public String mediaUrl;
         @Column(name = "media_type", length = 10) public String mediaType;
+        /** 30 Dec (V115, tester row 36): a file or voice message on the update. */
+        @Column(name = "file_name", length = 200) public String fileName;
+        @Column(name = "file_type", length = 100) public String fileType;
+        @Column(name = "file_size") public Integer fileSize;
+        @Column(name = "duration_ms") public Integer durationMs;
+        @Basic(fetch = FetchType.LAZY) @Column(name = "file_data") public byte[] fileData;
         @Column(name = "created_at", nullable = false) public Instant createdAt;
         @Column(name = "edited_at") public Instant editedAt;
         @Column(name = "deleted_at") public Instant deletedAt;

@@ -214,7 +214,14 @@ public class NotificationService implements AccountDataEraser {
     private static final java.util.List<String> CONTROL_TYPES = java.util.List.copyOf(com.exiwave.messaging.MessagingService.CONTROL_CONTENT_TYPES);
 
     /** Pushed even to a device with an open socket: "customer waiting" and business notices have no realtime frame of their own. */
-    private static final Set<String> PUSHED_WHILE_ONLINE = Set.of("business.handoff", "connect.notify");
+    /**
+     * 30 Dec (owner: "in circles and channels i am not getting notification"): these have no chat message behind them
+     * for the app to notify from, so a phone that only LOOKS online (app just backgrounded, socket not yet closed) got
+     * nothing at all. They are pushed whether or not the device is online.
+     */
+    private static final Set<String> PUSHED_WHILE_ONLINE = Set.of("business.handoff", "connect.notify",
+            "channel.post", "channel.status", "circle.announcement", "circle.item-created", "circle.added", "circle.invite",
+            /* 30 Dec (tester row 33) */ "channel.join-request", "channel.join-approved");
 
     /**
      * What to queue for one device, given the (already mute-adjusted) push type; null = nothing.

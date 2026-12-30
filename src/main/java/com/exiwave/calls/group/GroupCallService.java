@@ -55,6 +55,11 @@ public class GroupCallService {
         this.events = events; this.rateLimiter = rateLimiter; this.audit = audit; this.clock = clock; this.metrics = metrics;
     }
 
+    static final String ADMINS_ONLY = "Only admins can start calls in this group.";
+    private com.exiwave.groups.GroupMembershipQuery groupQuery;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setGroupQuery(com.exiwave.groups.GroupMembershipQuery groupQuery) { this.groupQuery = groupQuery; }
+
     private void requireMember(UUID groupId, UUID userId) {
         if (members.findByGroupIdAndUserId(groupId, userId).isEmpty()) throw ApiException.forbidden("You are not in this group.");
     }
@@ -67,6 +72,8 @@ public class GroupCallService {
         if (!callService.livekitEnabled()) throw ApiException.invalidState("Group calls are not available right now.");
         Instant now = clock.instant();
         Optional<GroupCall> existing = calls.findFirstByGroupIdAndStateOrderByCreatedAtDesc(groupId, GroupCall.State.ACTIVE);
+        // 30 Dec (tester row 16): when only admins can send messages, only admins can start a call (members can still join one).
+        if (existing.isEmpty() && groupQuery != null && !groupQuery.canPost(groupId, me.userId())) throw ApiException.forbidden(ADMINS_ONLY);
         GroupCall call = existing.orElseGet(() -> calls.save(new GroupCall(groupId, me.userId(), media, now)));
         boolean fresh = existing.isEmpty();
         JoinResult r = join(me, call.getId());

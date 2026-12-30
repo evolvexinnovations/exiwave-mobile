@@ -50,6 +50,8 @@ class GroupVoiceChatServiceTest {
     private final AuthenticatedUser friend = user();
     private final AuthenticatedUser stranger = user();
     private final Set<UUID> members = new LinkedHashSet<>();
+    /** 30 Dec (row 16): members of an admins-only group who are not admins. */
+    private final Set<UUID> adminsOnly = new LinkedHashSet<>();
 
     /** In-memory "database". */
     private final List<GroupVoiceChat> store = new ArrayList<>();
@@ -76,6 +78,7 @@ class GroupVoiceChatServiceTest {
         members.addAll(List.of(me.userId(), friend.userId()));
         when(groups.isMember(any(), any())).thenAnswer(i -> i.getArgument(0).equals(groupId) && members.contains(i.<UUID>getArgument(1)));
         when(groups.memberIds(groupId)).thenAnswer(i -> List.copyOf(members));
+        org.mockito.Mockito.lenient().when(groups.canPost(any(), any())).thenAnswer(i -> !adminsOnly.contains(i.<UUID>getArgument(1)) && members.contains(i.<UUID>getArgument(1)));
         when(devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(any())).thenAnswer(i -> {
             Device d = mock(Device.class);
             when(d.getId()).thenReturn(UUID.randomUUID());
@@ -172,6 +175,15 @@ class GroupVoiceChatServiceTest {
         assertThat(again.participants()).containsExactly(me.userId());
         assertThat(people).hasSize(1);
         assertThat(published()).isEmpty();
+    }
+
+    @Test
+    void adminsOnlyGroup_memberCannotStart_butCanJoinARunningOne() {
+        adminsOnly.add(friend.userId());
+        assertThatThrownBy(() -> service.join(friend, groupId)).isInstanceOf(ApiException.class).hasMessageContaining("Only admins");
+        verify(chats, never()).insertIfNoneRunning(any(), any(), any(), any());
+        service.join(me, groupId);
+        assertThat(service.join(friend, groupId).participants()).contains(friend.userId());
     }
 
     @Test

@@ -98,7 +98,7 @@ public class ExpoPushProvider implements PushProvider {
                     : chat ? messageBody(m.data()) : callBody(m.type(), m.data()) != null ? callBody(m.type(), m.data()) : bodyFor(m.type()));
             // 11 Dec: every push of one chat shares an Android tag, so a new one REPLACES the one already showing
             // (with the new count) instead of stacking up - and the app's own notification for that chat uses the same id.
-            String tag = chat ? chatTag(m.data()) : null;
+            String tag = chat ? chatTag(m.data()) : likeTag(m.type(), m.data());
             if (tag != null) msg.put("tag", tag);
             // 28 Dec (owner: activity notifications late or missing on the phone): every VISIBLE push goes high
             // priority. "default" is FCM normal priority on Android, which a dozing phone (and vivo's battery manager)
@@ -210,7 +210,10 @@ public class ExpoPushProvider implements PushProvider {
             case "status.like" -> "Status liked";
             case "status.live" -> "Status posted";
             case "channel.post", "channel.status" -> data.getOrDefault("channelName", "").isBlank() ? "Channel update" : data.get("channelName");
+            // 30 Dec (tester row 33): asking to follow a private channel, and the answer.
+            case "channel.join-request", "channel.join-approved" -> data.getOrDefault("channelName", "").isBlank() ? "Channel" : data.get("channelName");
             case "circle.event" -> "Circle update";
+            case "circle.announcement", "circle.item-created" -> data.getOrDefault("circleName", "").isBlank() ? "Circle announcement" : data.get("circleName");
             case "circle.verification" -> "Circle verification";
             case "verification.queue" -> "Verification review";
             case "business.trust" -> "Business account";
@@ -239,12 +242,15 @@ public class ExpoPushProvider implements PushProvider {
             case "game.accepted" -> "Your challenge was accepted. It's game on!";
             case "game.finished" -> "Your match has finished. See how you did.";
             case "circle.verification" -> "There's an update on your circle's verification.";
+            case "circle.announcement", "circle.item-created" -> "New announcement in your circle.";
             case "verification.queue" -> "A circle verification request needs review.";
             case "business.trust" -> "There's an update on your business account's verification, subscription or workflows.";
             case "business.handoff" -> "A customer asked for a person. Tap to reply.";
             case "connect.notify" -> "You have a new update.";
             case "channel.post" -> "New update from a channel you follow.";
             case "channel.status" -> "Posted a new status.";
+            case "channel.join-request" -> "Someone asked to follow your channel. Open it to accept or decline.";
+            case "channel.join-approved" -> "Your request was accepted. You now follow this channel.";
             case "group.voicechat.started" -> "A voice chat started in your group. Tap to join.";
             case "status.like" -> "Someone liked your status.";
             case "status.live" -> "Your scheduled status is now live.";
@@ -271,6 +277,17 @@ public class ExpoPushProvider implements PushProvider {
         if ("message.new".equals(m.type())) return silentSync(m, true);
         if ("status.like".equals(m.type())) return likeName(m);
         return null;
+    }
+
+    /**
+     * 30 Dec (owner: "when someone likes my status it first shows 'Someone', then the name"): the like push carries
+     * the same Android tag as the app's own "Neetha liked your status" (likeNoticeModel.likeNoticeId), so the named
+     * one REPLACES "Someone liked your status." in place instead of showing as a second notification.
+     */
+    static String likeTag(String type, Map<String, String> data) {
+        if (!"status.like".equals(type) || data == null) return null;
+        String status = data.getOrDefault("statusId", ""), liker = data.getOrDefault("likerId", "");
+        return status.isBlank() || liker.isBlank() ? null : "slike:" + status + ":" + liker;
     }
 
     /** Data-only companion of a status-like push: the app looks the liker up in its own contacts. */

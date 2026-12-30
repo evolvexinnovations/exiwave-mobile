@@ -61,6 +61,17 @@ class GroupCallServiceTest {
     }
 
     @Test
+    void start_inAdminsOnlyGroup_memberIsRefused_andNobodyIsRung() {
+        com.exiwave.groups.GroupMembershipQuery q = mock(com.exiwave.groups.GroupMembershipQuery.class);
+        when(q.canPost(groupId, me.userId())).thenReturn(false);
+        service.setGroupQuery(q);
+        when(calls.findFirstByGroupIdAndStateOrderByCreatedAtDesc(groupId, GroupCall.State.ACTIVE)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> service.start(me, groupId, "VIDEO")).isInstanceOf(ApiException.class).hasMessageContaining("Only admins");
+        verify(calls, never()).save(any());
+        verify(events, never()).publishEvent(any());
+    }
+
+    @Test
     void start_createsCallJoinsStarterAndRingsOtherMembers() {
         when(calls.findFirstByGroupIdAndStateOrderByCreatedAtDesc(groupId, GroupCall.State.ACTIVE)).thenReturn(Optional.empty());
         when(calls.findById(any())).thenAnswer(i -> Optional.of(new GroupCall(groupId, me.userId(), "AUDIO", clock.instant())));

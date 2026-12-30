@@ -57,11 +57,12 @@ class CommunityRedesignIT extends AbstractIT {
         mvc.perform(auth(put("/api/v1/circles/" + id + "/image/avatar").contentType(MediaType.IMAGE_JPEG).content(JPEG), mod)).andExpect(status(403));
         mvc.perform(auth(put("/api/v1/circles/" + id + "/image/avatar").contentType(MediaType.IMAGE_JPEG).content(JPEG), admin)).andExpect(status(200));
 
-        // Roles: an admin can't make admins; an admin can make a moderator; a moderator can't change roles.
+        // Roles (30 Dec, tester row 40): only the owner changes roles — admins and moderators can't.
         putJson("/api/v1/circles/" + id + "/members/" + member.userId() + "/role?role=ADMIN", admin, Map.of()).andExpect(status(403));
-        putJson("/api/v1/circles/" + id + "/members/" + member.userId() + "/role?role=MODERATOR", admin, Map.of()).andExpect(status(200));
+        putJson("/api/v1/circles/" + id + "/members/" + member.userId() + "/role?role=MODERATOR", admin, Map.of()).andExpect(status(403));
         putJson("/api/v1/circles/" + id + "/members/" + member.userId() + "/role?role=MEMBER", mod, Map.of()).andExpect(status(403));
-        putJson("/api/v1/circles/" + id + "/members/" + member.userId() + "/role?role=MEMBER", admin, Map.of()).andExpect(status(200));
+        putJson("/api/v1/circles/" + id + "/members/" + member.userId() + "/role?role=ADMIN", owner, Map.of()).andExpect(status(200));  // Make admin
+        putJson("/api/v1/circles/" + id + "/members/" + member.userId() + "/role?role=MEMBER", owner, Map.of()).andExpect(status(200)); // Make member
 
         // Details: owner and admins edit; moderators and members can't.
         patchJson("/api/v1/circles/" + id, mod, Map.of("description", "x")).andExpect(status(403));
@@ -98,6 +99,20 @@ class CommunityRedesignIT extends AbstractIT {
         patchJson("/api/v1/circles/" + id + "/items/" + a1, admin, Map.of("pinned", true)).andExpect(status(200));
         JsonNode ann = data(getAs("/api/v1/circles/" + id + "/items?type=ANNOUNCEMENT", member).andExpect(status(200)).andReturn()).get("items");
         assertThat(ann).hasSize(2);
+
+        // 30 Dec (tester row 39): Updates & Events — staff post and manage them, members read them (tasks stay open to all).
+        postJson("/api/v1/circles/" + id + "/items", member, Map.of("type", "UPDATE", "title", "Mine")).andExpect(status(403));
+        postJson("/api/v1/circles/" + id + "/items", member, Map.of("type", "EVENT", "title", "Party")).andExpect(status(403));
+        String up = data(postJson("/api/v1/circles/" + id + "/items", mod, Map.of("type", "UPDATE", "title", "Weekly update")).andExpect(status(200)).andReturn()).get("id").asText();
+        String ev = data(postJson("/api/v1/circles/" + id + "/items", admin, Map.of("type", "EVENT", "title", "Meetup", "startsAt", "2027-01-05T10:00:00Z")).andExpect(status(200)).andReturn()).get("id").asText();
+        patchJson("/api/v1/circles/" + id + "/items/" + up, member, Map.of("title", "Changed")).andExpect(status(403));
+        deleteAs("/api/v1/circles/" + id + "/items/" + ev, member).andExpect(status(403));
+        assertThat(data(getAs("/api/v1/circles/" + id + "/items?type=EVENT", member).andExpect(status(200)).andReturn()).get("items")).hasSize(1);
+        patchJson("/api/v1/circles/" + id + "/items/" + up, admin, Map.of("title", "Weekly update (edited)")).andExpect(status(200));
+        String task = data(postJson("/api/v1/circles/" + id + "/items", member, Map.of("type", "TASK", "title", "Bring snacks")).andExpect(status(200)).andReturn()).get("id").asText();
+        deleteAs("/api/v1/circles/" + id + "/items/" + ev, mod).andExpect(status(200));
+        deleteAs("/api/v1/circles/" + id + "/items/" + up, admin).andExpect(status(200));
+        deleteAs("/api/v1/circles/" + id + "/items/" + task, member).andExpect(status(200)); // their own task
         assertThat(ann.get(0).get("id").asText()).isEqualTo(a1);            // pinned first
         assertThat(ann.get(0).get("pinnedAt")).isNotNull();
         // Announcements stay out of the general updates feed.
@@ -118,7 +133,9 @@ class CommunityRedesignIT extends AbstractIT {
 
         // Moderators remove ordinary members only.
         deleteAs("/api/v1/circles/" + id + "/members/" + admin.userId(), mod).andExpect(status(403));
-        deleteAs("/api/v1/circles/" + id + "/members/" + member.userId(), mod).andExpect(status(200));
+        deleteAs("/api/v1/circles/" + id + "/members/" + member.userId(), mod).andExpect(status(403));   // owner only (30 Dec, row 40)
+        deleteAs("/api/v1/circles/" + id + "/members/" + member.userId(), admin).andExpect(status(403));
+        deleteAs("/api/v1/circles/" + id + "/members/" + member.userId(), owner).andExpect(status(200));
         getAs("/api/v1/circles/" + id + "/groups", member).andExpect(status(404));
     }
 

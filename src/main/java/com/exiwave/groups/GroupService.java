@@ -262,14 +262,23 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
         return Map.of("sent", sent, "skipped", skipped, "invited", invited);
     }
 
-    @Transactional(readOnly = true)
+    @Transactional
     public PageResponse<InviteView> myInvites(AuthenticatedUser me, int page, int size) { return myInvites(me, false, page, size); }
 
     /** 23 Dec (Group settings → Group invites): Pending, or Past (joined / declined / withdrawn). */
-    @Transactional(readOnly = true)
+    @Transactional
     public PageResponse<InviteView> myInvites(AuthenticatedUser me, boolean past, int page, int size) {
         var p = past ? invites.findByInviteeIdAndStateNotOrderByCreatedAtDesc(me.userId(), "PENDING", PageRequest.of(page, Math.min(size, 100)))
                 : invites.findByInviteeIdAndStateOrderByCreatedAtDesc(me.userId(), "PENDING", PageRequest.of(page, Math.min(size, 100)));
+        // 30 Dec (tester row 13): a pending invitation for a group I'm already in (joined another way, or a second invite)
+        // is settled as ACCEPTED here, so Join / Decline never stay on screen after joining.
+        if (!past) {
+            var stale = p.getContent().stream().filter(i -> members.findByGroupIdAndUserId(i.getGroupId(), me.userId()).isPresent()).toList();
+            if (!stale.isEmpty()) {
+                stale.forEach(i -> { i.setState("ACCEPTED"); invites.save(i); });
+                p = invites.findByInviteeIdAndStateOrderByCreatedAtDesc(me.userId(), "PENDING", PageRequest.of(page, Math.min(size, 100)));
+            }
+        }
         return PageResponse.from(p, i -> new InviteView(i.getId(), i.getGroupId(),
                 groups.findById(i.getGroupId()).map(GroupChat::getName).orElse(""), i.getInviterId(), i.getState(), i.getCreatedAt(), i.getExpiresAt()));
     }
@@ -284,6 +293,9 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
         if (members.findByUserId(me.userId()).size() >= MAX_GROUPS_PER_USER) throw ApiException.badRequest("Group limit reached.");
         inv.setState("ACCEPTED");
         invites.save(inv);
+        // 30 Dec (tester row 13): any other pending invitation to the same group is settled too.
+        invites.findByInviteeIdAndStateOrderByCreatedAtDesc(me.userId(), "PENDING", PageRequest.of(0, 100)).getContent().stream()
+                .filter(o -> o.getGroupId().equals(g.getId()) && !o.getId().equals(inv.getId())).forEach(o -> { o.setState("ACCEPTED"); invites.save(o); });
         if (members.findByGroupIdAndUserId(g.getId(), me.userId()).isEmpty()) {
             members.save(new GroupMember(g.getId(), me.userId(), GroupMember.Role.MEMBER, inv.getInviterId(), now));
         }
@@ -347,11 +359,10 @@ public class GroupService implements GroupMembershipQuery, AccountDataEraser, Ac
         GroupMember actor = requireAdmin(groupId, me.userId());
         GroupMember target = members.findByGroupIdAndUserId(groupId, userId).orElseThrow(() -> ApiException.notFound("Member"));
         if (target.getUserId().equals(me.userId())) throw ApiException.badRequest("Transfer ownership by promoting someone else.");
-        // 8 Dec (owner): "if not delete, admin can assign [admin] to anybody in the group" - WhatsApp-style groups let
-        // ANY admin promote a plain member to admin, not just the owner. Ownership transfer and demoting/removing an
-        // existing admin stay owner-only (the adminRemove-equivalent check above this method mirrors the same split).
-        boolean promotingMember = req.role() == GroupMember.Role.ADMIN && target.getRole() == GroupMember.Role.MEMBER;
-        if (actor.getRole() != GroupMember.Role.OWNER && !promotingMember) throw ApiException.forbidden("Only the owner can do that.");
+        // 30 Dec (owner: "if I make person B admin, B should not be able to make a member of the group admin"): only the
+        // owner makes admins (this replaces the 8 Dec rule that let any admin promote members). Ownership transfer and
+        // demoting an admin were owner-only already.
+        if (actor.getRole() != GroupMember.Role.OWNER) throw ApiException.forbidden("Only the group's owner can make admins.");
         if (req.role() == GroupMember.Role.OWNER) {
             actor.setRole(GroupMember.Role.ADMIN);
             members.save(actor);

@@ -52,7 +52,7 @@ class ExiAccessIT extends AbstractIT {
     void ownersNumbersAreSeeded() {
         assertThat(jdbc.queryForList("select phone_e164, plan, daily_limit from exi_access_grant where note not like 'it:%' order by phone_e164"))
                 .extracting(m -> m.get("phone_e164") + " " + m.get("plan") + " " + m.get("daily_limit"))
-                .contains("+916281197586 UNLIMITED null", "+919392373284 LIMITED 10");
+                .contains("+916281197586 UNLIMITED null", "+916302533237 UNLIMITED null", "+916281597586 UNLIMITED null", "+919392373284 UNLIMITED null");   // 30 Dec: V114
         assertThat(jdbc.queryForMap("select beta_enabled, beta_one_in, beta_daily_limit from exi_access_settings where id = 1"))
                 .containsEntry("beta_enabled", true).containsEntry("beta_one_in", 200).containsEntry("beta_daily_limit", 10);
     }

@@ -172,6 +172,51 @@ public class ChannelController {
         channels.removeAdmin(me, id, userId); return ApiResponse.ok();
     }
 
+    // 30 Dec (tester row 33): ask to follow a private channel; admins approve or decline.
+    @PostMapping("/{id}/join-request")
+    public ApiResponse<ChannelService.ChannelView> requestToJoin(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) {
+        return ApiResponse.ok(channels.requestToJoin(me, id));
+    }
+
+    @DeleteMapping("/{id}/join-request")
+    public ApiResponse<ChannelService.ChannelView> cancelJoinRequest(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) {
+        return ApiResponse.ok(channels.cancelJoinRequest(me, id));
+    }
+
+    @GetMapping("/{id}/join-requests")
+    public ApiResponse<List<ChannelService.JoinRequestView>> joinRequests(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id) {
+        return ApiResponse.ok(channels.joinRequests(me, id));
+    }
+
+    @PostMapping("/{id}/join-requests/{userId}/approve")
+    public ApiResponse<Void> approveJoin(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id, @PathVariable UUID userId) {
+        channels.approveJoin(me, id, userId); return ApiResponse.ok();
+    }
+
+    @PostMapping("/{id}/join-requests/{userId}/decline")
+    public ApiResponse<Void> declineJoin(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id, @PathVariable UUID userId) {
+        channels.declineJoin(me, id, userId); return ApiResponse.ok();
+    }
+
+    // 30 Dec (tester row 36): a file or voice message on an update (the raw bytes; name and length as parameters).
+    @PutMapping("/{id}/posts/{postId}/file")
+    public ApiResponse<ChannelService.PostView> setFile(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id, @PathVariable UUID postId,
+                                                        @RequestParam(required = false) String name, @RequestParam(required = false) Integer durationMs,
+                                                        HttpServletRequest http) throws IOException {
+        byte[] data = http.getInputStream().readNBytes((int) ChannelService.MAX_FILE + 1);
+        return ApiResponse.ok(channels.setFile(me, id, postId, http.getContentType(), name, durationMs, data));
+    }
+
+    @GetMapping("/{id}/posts/{postId}/file")
+    public ResponseEntity<byte[]> file(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id, @PathVariable UUID postId) {
+        ChannelService.FileData f = channels.file(me, id, postId);
+        return ResponseEntity.ok().contentType(MediaType.parseMediaType(f.contentType()))
+                .header(org.springframework.http.HttpHeaders.CONTENT_DISPOSITION, org.springframework.http.ContentDisposition.attachment()
+                        .filename(f.fileName(), java.nio.charset.StandardCharsets.UTF_8).build().toString())
+                .header("X-Content-Type-Options", "nosniff")
+                .cacheControl(CacheControl.maxAge(Duration.ofDays(7)).cachePrivate()).body(f.data());
+    }
+
     @GetMapping("/{id}/posts")
     public ApiResponse<List<ChannelService.PostView>> posts(@AuthenticationPrincipal AuthenticatedUser me, @PathVariable UUID id,
                                                             @RequestParam(required = false) Instant before, @RequestParam(defaultValue = "30") int limit) {

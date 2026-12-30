@@ -39,6 +39,7 @@ public class GroupVoiceChatService implements AccountDataEraser {
     static final String UNAVAILABLE = "Voice chats aren't available right now.";
     static final String FULL = "This voice chat is full.";
     static final String NOT_MEMBER = "You are not in this group.";
+    static final String ADMINS_ONLY = "Only admins can start calls in this group.";
     static final String STARTED = "group.voicechat.started";
     static final String UPDATED = "group.voicechat.updated";
     static final String ENDED = "group.voicechat.ended";
@@ -80,6 +81,9 @@ public class GroupVoiceChatService implements AccountDataEraser {
         requireMember(groupId, me.userId());
         if (!callService.livekitEnabled()) throw ApiException.invalidState(UNAVAILABLE);
         rateLimiter.check("vchat:join:" + me.userId(), 30, Duration.ofMinutes(10));
+        // 30 Dec (tester row 16): in a group where only admins can send messages, only admins can START a voice chat.
+        // Anyone in the group can still join one that is running.
+        if (chats.findActive(groupId).isEmpty() && !groups.canPost(groupId, me.userId())) throw ApiException.forbidden(ADMINS_ONLY);
         Instant now = clock.instant();
         UUID newId = UUID.randomUUID();
         boolean started = chats.insertIfNoneRunning(newId, groupId, me.userId(), now) == 1;

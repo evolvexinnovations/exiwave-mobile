@@ -56,6 +56,8 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
     void setCommunityExtras(CircleRepositories.Images images, org.springframework.jdbc.core.JdbcTemplate jdbc) { this.images = images; this.jdbc = jdbc; }
 
     static final long MAX_IMAGE_BYTES = 2_097_152; // 2 MiB: the app crops and compresses well below this
+    /** 30 Dec (tester row 39): item types only the circle's admins and moderators create, edit and delete. */
+    static final java.util.Set<String> STAFF_ITEMS = java.util.Set.of("UPDATE", "EVENT");
     static final java.util.Set<String> IMAGE_TYPES = java.util.Set.of("image/jpeg", "image/png", "image/webp");
 
     /** Setter-injected: announcement groups are optional collaborators (unit tests build the service without them). */
@@ -332,11 +334,11 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
     @Transactional
     public void removeMember(AuthenticatedUser me, UUID circleId, UUID userId) {
         active(circleId);
-        CircleMember actor = requireModerator(circleId, me.userId());
+        CircleMember actor = requireActive(circleId, me.userId());
         CircleMember target = members.findByCircleIdAndUserId(circleId, userId).orElseThrow(() -> ApiException.notFound("Member"));
         if (target.getRole() == CircleMember.Role.OWNER) throw ApiException.forbidden("The owner cannot be removed.");
-        // Moderators remove ordinary members only; admins also remove moderators; only the owner removes an admin.
-        if (!mayManage(actor, target)) throw ApiException.forbidden("You can't remove this member.");
+        // 30 Dec (tester row 40): only the circle's owner removes people (admins and moderators no longer can).
+        if (actor.getRole() != CircleMember.Role.OWNER) throw ApiException.forbidden("Only the circle's owner can remove members.");
         target.setState("REMOVED", clock.instant());
         members.save(target);
         unsyncAnnouncements(circleId, userId, me.userId());
@@ -344,8 +346,8 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
     }
 
     /**
-     * Roles: the owner gives any role (OWNER = hand over ownership; the old owner becomes an admin). An admin
-     * may make members moderators (and back), never admins or owners. Moderators and members change nothing.
+     * Roles: only the owner gives roles (OWNER = hand over ownership; the old owner becomes an admin). Since 30 Dec
+     * (tester row 40) admins and moderators change nobody's role.
      */
     @Transactional
     public void setRole(AuthenticatedUser me, UUID circleId, UUID userId, CircleMember.Role role) {
@@ -353,11 +355,8 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
         CircleMember actor = requireActive(circleId, me.userId());
         if (userId.equals(me.userId())) throw ApiException.badRequest("Transfer ownership by promoting someone else.");
         CircleMember target = members.findByCircleIdAndUserId(circleId, userId).filter(CircleMember::isActive).orElseThrow(() -> ApiException.notFound("Member"));
-        boolean owner = actor.getRole() == CircleMember.Role.OWNER;
-        boolean adminOk = actor.getRole() == CircleMember.Role.ADMIN
-                && (role == CircleMember.Role.MODERATOR || role == CircleMember.Role.MEMBER)
-                && (target.getRole() == CircleMember.Role.MODERATOR || target.getRole() == CircleMember.Role.MEMBER);
-        if (!owner && !adminOk) throw ApiException.forbidden(actor.isAdmin() ? "Only the owner can make or remove admins." : "Only the owner and admins can change roles.");
+        // 30 Dec (tester row 40): roles (Make admin / Make member / moderator / owner) are the circle owner's alone.
+        if (actor.getRole() != CircleMember.Role.OWNER) throw ApiException.forbidden("Only the circle's owner can change roles.");
         if (role == CircleMember.Role.OWNER) {
             actor.setRole(CircleMember.Role.ADMIN);
             members.save(actor);
@@ -419,18 +418,21 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
 
     @Transactional
     public ItemView createItem(AuthenticatedUser me, UUID circleId, CreateItem req) {
-        active(circleId);
+        Circle circle = active(circleId);
         requireActive(circleId, me.userId());
         rateLimiter.check("circle:item:" + me.userId(), 300, Duration.ofHours(1));
         boolean announcement = "ANNOUNCEMENT".equals(req.type());
         if (announcement && !requireActive(circleId, me.userId()).canModerate()) throw ApiException.forbidden("Only the circle's admins and moderators can post announcements.");
+        // 30 Dec (tester row 39): Updates & Events are posted by the circle's admins and moderators only (members read them).
+        if (STAFF_ITEMS.contains(req.type()) && !requireActive(circleId, me.userId()).canModerate())
+            throw ApiException.forbidden("Only the circle's admins and moderators can post updates and events.");
         if (req.assignedTo() != null && members.findByCircleIdAndUserId(circleId, req.assignedTo()).filter(CircleMember::isActive).isEmpty()) {
             throw ApiException.badRequest("Assignee is not a member of the circle.");
         }
         CircleItem i = items.save(new CircleItem(circleId, req.type(), req.title().trim(), req.body(), req.startsAt(), req.endsAt(), req.dueAt(),
                 req.assignedTo(), me.userId(), clock.instant()));
         notifyMembers(circleId, announcement ? "circle.announcement" : "circle.item-created", me.userId());
-        if (announcement) pushAnnouncement(circleId, i, me.userId());
+        if (announcement) pushAnnouncement(circleId, circle.getName(), i, me.userId());
         return item(i);
     }
 
@@ -459,6 +461,10 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
                 if (req.pinned() && i.getPinnedAt() == null && items.countPinned(circleId) >= MAX_PINNED) throw ApiException.invalidState("Up to " + MAX_PINNED + " announcements can be pinned.");
                 i.setPinned(req.pinned(), clock.instant());
             }
+        } else if (STAFF_ITEMS.contains(i.getType())) {
+            // 30 Dec (tester row 39): updates and events are managed by admins and moderators only.
+            if (req.pinned() != null) throw ApiException.badRequest("Only announcements can be pinned.");
+            if (!m.canModerate()) throw ApiException.forbidden("Only the circle's admins and moderators can change updates and events.");
         } else {
             if (req.pinned() != null) throw ApiException.badRequest("Only announcements can be pinned.");
             if (!(author || m.canModerate() || (assignee && onlyCompletion))) throw ApiException.forbidden("You can't edit this item.");
@@ -473,6 +479,7 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
         CircleMember m = requireActive(circleId, me.userId());
         CircleItem i = items.findByIdAndCircleId(itemId, circleId).filter(x -> !x.isDeleted()).orElseThrow(() -> ApiException.notFound("Item"));
         boolean ok = "ANNOUNCEMENT".equals(i.getType()) ? (m.isAdmin() || (m.canModerate() && i.getCreatedBy().equals(me.userId())))
+                : STAFF_ITEMS.contains(i.getType()) ? m.canModerate()
                 : (i.getCreatedBy().equals(me.userId()) || m.canModerate());
         if (!ok) throw ApiException.forbidden("You can't delete this item.");
         i.delete(clock.instant());
@@ -530,11 +537,11 @@ public class CircleService implements AccountDataEraser, AccountDataExporter {
         return v;
     }
 
-    private void pushAnnouncement(UUID circleId, CircleItem i, UUID actor) {
+    private void pushAnnouncement(UUID circleId, String circleName, CircleItem i, UUID actor) {
         for (CircleMember x : members.findByCircleIdAndState(circleId, "ACTIVE")) {
             if (x.getUserId().equals(actor)) continue;
             events.publishEvent(new DomainEvents.PushRequested(x.getUserId(), null, "circle.announcement", "cann:" + i.getId() + ":" + x.getUserId(),
-                    Map.of("circleId", circleId.toString(), "itemId", i.getId().toString()), false, false));
+                    Map.of("circleId", circleId.toString(), "itemId", i.getId().toString(), "circleName", circleName == null ? "" : circleName), false, false));
         }
     }
 
