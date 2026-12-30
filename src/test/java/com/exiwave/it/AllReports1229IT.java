@@ -107,4 +107,35 @@ class AllReports1229IT extends AbstractIT {
         String dir = ok(getAs("/api/v1/admin/users?q=" + bad.phone().substring(bad.phone().length() - 6) + "&size=20", staff)).toString();
         assertThat(dir).contains("IP 49.205.100.7");
     }
+
+    /** 30 Dec (owner): reports and help about a status, a circle and a channel reach Super Admin too. */
+    @Test
+    void statusCircleChannelReportsAndStatusHelpReachSuperAdmin() throws Exception {
+        Session asha = signUp(), bad = signUp(), staff = signUp();
+        platformAdmins.save(new PlatformAdmin(staff.userId(), PlatformRole.SUPER_ADMIN, null, Instant.now()));
+        String tag = UUID.randomUUID().toString().substring(0, 6);
+        String status = ok(postJson("/api/v1/status", bad, Map.of("contentType", "text", "ciphertext", "eyJ0ZXh0IjoiaGkifQ==", "audience", "CONTACTS"))).get("id").asText();
+        String circle = ok(postJson("/api/v1/circles", bad, Map.of("name", "Bad circle " + tag, "description", ""))).get("id").asText();
+        var chRes = postJson("/api/v1/channels", bad, Map.of("name", "Bad channel " + tag, "description", "")).andReturn();
+        String channel = chRes.getResponse().getStatus() == 200 ? data(chRes).get("id").asText() : null;
+
+        ok(postJson("/api/v1/reports", asha, Map.of("statusId", status, "reportedUserId", bad.userId().toString(), "category", "HARASSMENT", "note", "status " + tag)));
+        ok(postJson("/api/v1/reports", asha, Map.of("communityId", circle, "category", "SPAM", "note", "circle " + tag)));
+        if (channel != null) ok(postJson("/api/v1/reports", asha, Map.of("channelId", channel, "category", "ILLEGAL", "note", "channel " + tag)));
+        // Help & support: a status report and a help question about statuses
+        ok(postJson("/api/v1/support/requests", asha, Map.of("kind", "REPORT", "about", "STATUS", "targetId", status, "targetName", "Status", "category", "SPAM", "message", "support status " + tag)));
+        ok(postJson("/api/v1/support/requests", asha, Map.of("kind", "HELP", "about", "STATUS", "message", "How do I hide my status " + tag)));
+        postJson("/api/v1/support/requests", asha, Map.of("kind", "REPORT", "about", "STATUS", "targetId", UUID.randomUUID().toString(), "category", "SPAM", "message", "x")).andExpect(status(404));
+
+        JsonNode items = ok(getAs("/api/v1/admin/reports/all?size=100", staff)).get("items");
+        List<String> got = new ArrayList<>();
+        for (JsonNode r : items) if (r.get("reporterId").asText().equals(asha.userId().toString())) got.add(r.get("module").asText() + ":" + r.get("description").asText());
+        assertThat(got).contains("STATUS:status " + tag, "CIRCLE:circle " + tag, "STATUS:support status " + tag);
+        if (channel != null) assertThat(got).contains("CHANNEL:channel " + tag);
+        JsonNode st = null;
+        for (JsonNode r : items) if (("status " + tag).equals(r.get("description").asText())) st = r;
+        assertThat(st.get("reported").get("phone").asText()).isEqualTo(bad.phone()); // who posted it, for super admins
+        JsonNode help = ok(getAs("/api/v1/admin/support/requests?kind=HELP&size=100", staff)).get("items");
+        assertThat(help.toString()).contains("How do I hide my status " + tag);
+    }
 }

@@ -77,7 +77,7 @@ public class AllReportsService {
             union all
             select 'SUPPORT', s.id, s.created_at, s.user_id, s.about, coalesce(s.category, 'OTHER'), s.target_name, s.message,
                    case s.state when 'OPEN' then 'OPEN' else 'REVIEWED' end,
-                   case when s.about = 'CHAT' then s.target_id end
+                   case when s.about = 'CHAT' then s.target_id when s.about = 'STATUS' then (select sp.author_id from status_post sp where sp.id = s.target_id) end
               from support_request s
              where s.kind = 'REPORT'
             """;

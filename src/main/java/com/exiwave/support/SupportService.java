@@ -56,7 +56,7 @@ public class SupportService {
         this.clock = clock;
     }
 
-    public record NewRequest(@NotNull @Pattern(regexp = "REPORT|HELP") String kind, @NotNull @Pattern(regexp = "CHAT|GROUP|CIRCLE|CHANNEL|OTHER") String about,
+    public record NewRequest(@NotNull @Pattern(regexp = "REPORT|HELP") String kind, @NotNull @Pattern(regexp = "CHAT|GROUP|CIRCLE|CHANNEL|STATUS|OTHER") String about,
                              UUID targetId, @Size(max = 120) String targetName, @Pattern(regexp = "SPAM|HARASSMENT|ILLEGAL|OTHER") String category,
                              @Size(max = 1000) String message, boolean alsoBlock) {}
     /** What the person sees about their own request. */
@@ -79,7 +79,7 @@ public class SupportService {
         boolean report = "REPORT".equals(req.kind());
         if (!report && msg.isEmpty()) throw ApiException.badRequest("Tell us what you need help with.");
         if (report && req.category() == null) throw ApiException.badRequest("Choose what's wrong.");
-        if (report && "OTHER".equals(req.about())) throw ApiException.badRequest("Choose the chat, group, circle or channel you want to report.");
+        if (report && "OTHER".equals(req.about())) throw ApiException.badRequest("Choose the chat, group, circle, channel or status you want to report.");
         if (!"OTHER".equals(req.about()) && req.targetId() == null && report) throw ApiException.badRequest("Choose what you want to report.");
         if (req.targetId() != null) requireTarget(me, req.about(), req.targetId());
         rateLimiter.check("support:request:" + me.userId(), PER_DAY, Duration.ofDays(1));
@@ -91,6 +91,8 @@ public class SupportService {
                 case "CHAT" -> new AbuseService.ReportRequest(t, null, null, req.category(), cut(msg, 500), req.alsoBlock(), null, null);
                 case "GROUP" -> new AbuseService.ReportRequest(null, t, null, req.category(), cut(msg, 500), false, null, null);
                 case "CHANNEL" -> new AbuseService.ReportRequest(null, null, null, req.category(), cut(msg, 500), false, t, null);
+                // 30 Dec (owner: reports of statuses reach Super Admin too): the status and the person who posted it.
+                case "STATUS" -> new AbuseService.ReportRequest(statusAuthor(t), null, t, req.category(), cut(msg, 500), false, null, null);
                 default -> new AbuseService.ReportRequest(null, null, null, req.category(), cut(msg, 500), false, null, t);
             };
             abuseId = abuse.report(me, ar).id();
@@ -215,12 +217,18 @@ public class SupportService {
             case "GROUP" -> "group_chat";
             case "CIRCLE" -> "circle";
             case "CHANNEL" -> "channel";
+            case "STATUS" -> "status_post";
             default -> null;
         };
         if (table == null) return;
         if ("CHAT".equals(about) && target.equals(me.userId())) throw ApiException.badRequest("You cannot report yourself.");
         Integer n = jdbc.queryForObject("select count(*) from " + table + " where id = ?", Integer.class, target);
         if (n == null || n == 0) throw ApiException.notFound("CHAT".equals(about) ? "Chat" : about.charAt(0) + about.substring(1).toLowerCase());
+    }
+
+    private UUID statusAuthor(UUID statusId) {
+        List<UUID> a = jdbc.queryForList("select author_id from status_post where id = ?", UUID.class, statusId);
+        return a.isEmpty() ? null : a.get(0);
     }
 
     private boolean isSuper(AuthenticatedUser me) { return access.platformRole(me.userId()).orElse(null) == PlatformRole.SUPER_ADMIN; }
