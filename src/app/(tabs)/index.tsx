@@ -876,7 +876,7 @@ export default function ChatsScreen() {
             {circleRows.length > 0 && (
               <Row style={{ paddingHorizontal: 16, marginBottom: 10 }}>
                 <Txt size="lg" weight="800" style={{ flex: 1 }}>{lk('lk.ci.yoursN', { n: circleRows.length })}</Txt>
-                <Pressable onPress={() => router.push('/circles' as Href)} hitSlop={8} accessibilityRole="button"><Row gap={2}><Txt weight="700" color={BRAND.purple}>{lk('lk.seeAll')}</Txt><Ionicons name="chevron-forward" size={16} color={BRAND.purple} /></Row></Pressable>
+                {/* 30 Dec (owner): no "See all" here - every circle is already listed below. */}
               </Row>
             )}</View>}
           // 23 Dec (owner's mockups): with circles — just the list and a floating "+ people" button; none yet — the empty screen.

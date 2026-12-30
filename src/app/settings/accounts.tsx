@@ -6,7 +6,7 @@ import { Screen, Txt, Header, Card, Button, Row, Avatar, Divider } from '../../u
 import { useTheme } from '../../ui/theme'
 import { useMe } from '../../hooks/useMe'
 import { useAuthStore } from '../../core/auth/authStore'
-import { listAccounts, updateAccountName, MAX_ACCOUNTS, type SavedAccount } from '../../core/auth/accounts'
+import { listAccounts, updateAccountInfo, MAX_ACCOUNTS, type SavedAccount } from '../../core/auth/accounts'
 import { switchToAccount, beginAddAccount } from '../../core/auth/session'
 import { useMessageStore } from '../../features/chat/messageStore'
 import { useParT } from '../../core/i18n/extra/parity'
@@ -27,17 +27,18 @@ export default function Accounts() {
   useEffect(() => {
     let alive = true
     void (async () => {
-      if (myId && me.data?.displayName) await updateAccountName(myId, me.data.displayName)
+      // The open account's current name and number from the server (the number changes with Change number).
+      if (myId && (me.data?.displayName || me.data?.phoneNumber)) await updateAccountInfo(myId, { name: me.data?.displayName, phone: me.data?.phoneNumber ?? undefined })
       const l = await listAccounts()
       if (alive) setList(l)
     })()
     return () => { alive = false }
-  }, [myId, me.data?.displayName])
+  }, [myId, me.data?.displayName, me.data?.phoneNumber])
 
   async function switchTo(a: SavedAccount) {
     setBusy(a.userId)
     try {
-      const ok = await switchToAccount(a.userId)
+      const ok = await switchToAccount(a.userId, a.name || a.phone)
       if (!ok) { Alert.alert(par('par.acc.signInAgain', { phone: a.phone })); router.replace('/onboarding/welcome'); return }
       await useMessageStore.getState().hydrate().catch(() => {})
       void useMessageStore.getState().sync().catch(() => {})

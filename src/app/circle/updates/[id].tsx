@@ -8,6 +8,7 @@ import { Screen, Txt, Row, Card, Header, Button, Field, IconButton, Empty } from
 import { useTheme, FEATURE } from '../../../ui/theme'
 import { circlesApi } from '../../../modules/circles'
 import { useContacts } from '../../../hooks/useMe'
+import { useAuthStore } from '../../../core/auth/authStore'
 import { shortTime, dateTimeLabel } from '../../../shared/time'
 import type { CircleItemView } from '../../../modules/types'
 import { useT, type StringKey } from '../../../core/i18n'
@@ -33,6 +34,20 @@ export default function CommunityUpdates() {
   const fx = useFxhT()
   const items = useQuery({ queryKey: ['circle', id, 'items'], queryFn: async () => (await circlesApi.items(id!, undefined, 0, 100)).items })
   const failed = (e: unknown) => Alert.alert(fx('fxh.actionFailed'), errorMessage(e))
+  // 30 Dec (owner: "there is no delete option if i select the message"): long-press → Delete - your own items,
+  // or any item if you're the circle's owner, an admin or a moderator (the server checks the same).
+  const myId = useAuthStore((s) => s.userId)
+  const circle = useQuery({ queryKey: ['circle', id], queryFn: () => circlesApi.get(id!), enabled: !!id })
+  const staff = ['OWNER', 'ADMIN', 'MODERATOR'].includes(circle.data?.myRole ?? '')
+  const canDelete = (it: CircleItemView) => it.createdBy === myId || staff
+  function askDelete(it: CircleItemView) {
+    Alert.alert(tr('common.delete'), `“${it.title}”`, [
+      { text: tr('common.cancel'), style: 'cancel' },
+      { text: tr('common.delete'), style: 'destructive', onPress: () => void (async () => {
+        try { await circlesApi.deleteItem(id!, it.id); void items.refetch() } catch (e) { failed(e) }
+      })() },
+    ])
+  }
   async function toggleItem(itemId: string, completed: boolean) {
     try { await circlesApi.updateItem(id!, itemId, { completed }); void items.refetch() } catch (e) { failed(e) }
   }
@@ -48,7 +63,7 @@ export default function CommunityUpdates() {
         ) : (items.data ?? []).length === 0 ? (
           <View style={{ height: 260 }}><Empty icon="newspaper-outline" title={tr('circle.empty.title')} message={tr('circle.empty.hint')} /></View>
         ) : (
-          (items.data ?? []).map((it) => <ItemCard key={it.id} item={it} author={nameOf(it.createdBy)} onToggle={() => void toggleItem(it.id, !it.completedAt)} />)
+          (items.data ?? []).map((it) => <ItemCard key={it.id} item={it} author={nameOf(it.createdBy)} onToggle={() => void toggleItem(it.id, !it.completedAt)} onLongPress={canDelete(it) ? () => askDelete(it) : undefined} />)
         )}
       </ScrollView>
       <ComposeItem visible={compose} circleId={id!} onClose={() => setCompose(false)} onDone={() => { setCompose(false); void items.refetch() }} />
@@ -56,9 +71,10 @@ export default function CommunityUpdates() {
   )
 }
 
-function ItemCard({ item, author, onToggle }: { item: CircleItemView; author: string; onToggle: () => void }) {
+function ItemCard({ item, author, onToggle, onLongPress }: { item: CircleItemView; author: string; onToggle: () => void; onLongPress?: () => void }) {
   const t = useTheme()
   return (
+    <Pressable onLongPress={onLongPress} delayLongPress={300} disabled={!onLongPress} accessibilityHint={onLongPress ? 'Long-press to delete' : undefined}>
     <Card>
       <Row style={{ alignItems: 'flex-start' }}>
         <View style={{ width: 36, height: 36, borderRadius: 10, backgroundColor: FEATURE.circles, alignItems: 'center', justifyContent: 'center' }}>
@@ -75,6 +91,7 @@ function ItemCard({ item, author, onToggle }: { item: CircleItemView; author: st
         )}
       </Row>
     </Card>
+    </Pressable>
   )
 }
 

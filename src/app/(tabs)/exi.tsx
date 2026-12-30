@@ -12,7 +12,8 @@ import { claimSpeech, releaseSpeech, speechOwner } from '../../features/exi/spee
 import { useCallStore } from '../../core/calls/callStore'
 import { useQueryClient } from '@tanstack/react-query'
 import { Ionicons } from '@expo/vector-icons'
-import { Screen, Row } from '../../ui/components'
+import { Screen, Row, Loader } from '../../ui/components'
+import { useExiAvailable } from '../../features/exi/useExiAvailable'
 import { Image } from 'react-native'
 import { useTheme, FEATURE } from '../../ui/theme'
 import { assistantApi, type ExiRequest } from '../../modules/assistant'
@@ -22,7 +23,7 @@ import { preparePhoto } from '../../features/chat/preparePhoto'
 import { withSystemDialog } from '../../features/security/systemDialogs'
 import { useAppPrefs } from '../../core/prefs/appPrefs'
 import AsyncStorage from '@react-native-async-storage/async-storage'
-import { useRouter, useLocalSearchParams, useFocusEffect } from 'expo-router'
+import { useRouter, useLocalSearchParams, useFocusEffect, Redirect } from 'expo-router'
 import { useHomeTab } from '../../features/home/homeTab'
 import { useExiHandoff } from '../../features/exi/exiHandoff'
 import { ExiWake } from '../../../modules/exi-wake'
@@ -89,7 +90,15 @@ const uid = () => Math.random().toString(36).slice(2)
 /** 12 Dec: one id per question + its answers, also sent to the server (UUID). */
 const newExchangeId = (): string => { try { return Crypto.randomUUID() } catch { return '' } }
 
-export default function ExiScreen() {
+/** 30 Dec (owner): Exi only for the people picked in the beta and the owner's numbers — everyone else goes Home. */
+export default function ExiRoute() {
+  const { shown, denied } = useExiAvailable()
+  if (denied) return <Redirect href="/(tabs)" />
+  if (!shown) return <Screen><Loader /></Screen>
+  return <ExiScreen />
+}
+
+function ExiScreen() {
   const kbRef = useRef<View>(null)
   const kb = useKeyboardInset(kbRef)
   const t = useTheme()

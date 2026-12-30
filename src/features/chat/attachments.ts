@@ -2,7 +2,7 @@ import { blockedReason } from './fileSafety'
 import { openInViewer } from '../files/openInViewer'
 import { useMediaPrefs, mediaKindOf, autoDownloadAllowed } from './mediaPrefs'
 import { currentNetwork } from './network'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Buffer } from 'buffer'
 import { File, Paths } from 'expo-file-system'
 import * as Sharing from 'expo-sharing'
@@ -134,12 +134,20 @@ export function humanSize(bytes?: number): string {
  */
 /** `chatKey` (23 Dec): the chat it's in, so Group / Circle settings → Media Auto-Download applies. */
 export function useTransferMedia(transferId: string | undefined, mimeType: string | undefined, localUri?: string, fileName?: string, chatKey?: string) {
-  const initial = localUri ?? (transferId ? localUriIfExists(transferId, fileName) : null)
-  const [uri, setUri] = useState<string | null>(initial)
-  const [error, setError] = useState(false)
+  // 30 Dec (owner: a channel status opened a second time stayed on a spinner): the screen keeps this hook while it
+  // moves from one status to the next, and the hook used to remember only the first one - a later status whose file was
+  // already on the phone (seen before) never got shown. Everything is now kept per transfer, and the on-phone copy is
+  // looked up for whichever transfer is current.
+  const local = useMemo(() => localUri ?? (transferId ? localUriIfExists(transferId, fileName) : null), [localUri, transferId, fileName])
+  const [fetched, setFetched] = useState<{ id: string; uri: string } | null>(null)
+  const uri = local ?? (fetched && fetched.id === transferId ? fetched.uri : null)
+  const [errorFor, setErrorFor] = useState<string | null>(null)
+  const error = !!transferId && errorFor === transferId
   // Media auto-download (Settings → Storage and data): when the rule says no, wait for a tap.
-  const [manual, setManual] = useState(false)
-  const [forced, setForced] = useState(false)
+  const [manualFor, setManualFor] = useState<string | null>(null)
+  const manual = !!transferId && manualFor === transferId
+  const [forcedFor, setForcedFor] = useState<string | null>(null)
+  const forced = !!transferId && forcedFor === transferId
   const loading = !uri && !error && !!transferId && !manual
   // 5 Dec (owner): a photo that failed while offline stayed blank after the internet came back. Failed
   // downloads now try again when the connection returns, and a few times on their own (short, then longer).
@@ -156,25 +164,28 @@ export function useTransferMedia(transferId: string | undefined, mimeType: strin
         const network = await currentNetwork()
         const space = spaceOfChatNow(chatKey)
         const spaceOk = !space || spaceAllowsAutoDownload(useSpacePrefs.getState()[space].autoDl, network)
-        if (transferIsPrivate(transferId) || !spaceOk || !autoDownloadAllowed(mediaKindOf(mimeType), network, rules)) { if (alive) setManual(true); return }
+        if (transferIsPrivate(transferId) || !spaceOk || !autoDownloadAllowed(mediaKindOf(mimeType), network, rules)) { if (alive) setManualFor(transferId); return }
       }
-      try { const u = await fetchAndKeep(transferId, fileName, mimeType); if (alive) { setUri(u); setManual(false); setError(false) } }
-      catch { if (alive) setError(true) }
+      try { const u = await fetchAndKeep(transferId, fileName, mimeType); if (alive) { setFetched({ id: transferId, uri: u }); setManualFor(null); setErrorFor(null) } }
+      catch { if (alive) setErrorFor(transferId) }
     })()
     return () => { alive = false }
   }, [transferId, fileName, localUri, forced, attempt]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  useRetryWhileFailed(error && !uri, attempt, () => { setError(false); setAttempt((n) => n + 1) })
+  useRetryWhileFailed(error && !uri, attempt, () => { setErrorFor(null); setAttempt((n) => n + 1) })
 
-  const download = () => { setManual(false); setError(false); setForced(true); setAttempt((n) => n + 1) }
+  const download = () => { setManualFor(null); setErrorFor(null); setForcedFor(transferId ?? null); setAttempt((n) => n + 1) }
   return { uri, loading, error, needsTap: manual && !uri, download }
 }
 
 /** Same local-first resolution, for audio/voice playback (which needs a real file path). */
 export function useTransferFile(transferId: string | undefined, fileName: string | undefined, localUri?: string) {
-  const initial = localUri ?? (transferId ? localUriIfExists(transferId, fileName) : null)
-  const [uri, setUri] = useState<string | null>(initial)
-  const [error, setError] = useState(false)
+  // 30 Dec: kept per transfer, like useTransferMedia (a reused player showed the previous file / stayed empty).
+  const local = useMemo(() => localUri ?? (transferId ? localUriIfExists(transferId, fileName) : null), [localUri, transferId, fileName])
+  const [fetched, setFetched] = useState<{ id: string; uri: string } | null>(null)
+  const uri = local ?? (fetched && fetched.id === transferId ? fetched.uri : null)
+  const [errorFor, setErrorFor] = useState<string | null>(null)
+  const error = !!transferId && errorFor === transferId
 
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
@@ -182,11 +193,11 @@ export function useTransferFile(transferId: string | undefined, fileName: string
     if (localUri || localUriIfExists(transferId, fileName)) return
     let alive = true
     fetchAndKeep(transferId, fileName, undefined)
-      .then((u) => { if (alive) { setUri(u); setError(false) } })
-      .catch(() => { if (alive) setError(true) })
+      .then((u) => { if (alive) { setFetched({ id: transferId, uri: u }); setErrorFor(null) } })
+      .catch(() => { if (alive) setErrorFor(transferId) })
     return () => { alive = false }
   }, [transferId, fileName, localUri, attempt])
-  useRetryWhileFailed(error && !uri, attempt, () => { setError(false); setAttempt((n) => n + 1) })
+  useRetryWhileFailed(error && !uri, attempt, () => { setErrorFor(null); setAttempt((n) => n + 1) })
 
   return { uri, error }
 }

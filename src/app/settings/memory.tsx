@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { View, ScrollView, Switch, Alert, Pressable } from 'react-native'
-import { useRouter } from 'expo-router'
+import { useRouter, Redirect } from 'expo-router'
+import { useExiAvailable } from '../../features/exi/useExiAvailable'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Ionicons } from '@expo/vector-icons'
 import { Screen, Txt, Row, Card, Header, Empty, IconButton, SettingTile } from '../../ui/components'
@@ -18,7 +19,14 @@ import { shortDate } from '../../shared/time'
  * Exi's own setup panel so they are discoverable from the Exi tab; this screen links to it and keeps
  * the memory switch + remembered facts + important dates. No provider or model names anywhere.
  */
-export default function Memory() {
+/** 30 Dec (owner): Exi's memory screen only for people who have Exi. */
+export default function MemoryRoute() {
+  const { denied } = useExiAvailable()
+  if (denied) return <Redirect href="/(tabs)" />
+  return <Memory />
+}
+
+function Memory() {
   const t = useTheme()
   const tr = useT()
   const x = useExiT()

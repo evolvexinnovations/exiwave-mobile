@@ -42,7 +42,9 @@ const read = (p: string) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8
   const calls = read('src/app/(tabs)/calls.tsx')
   for (const x of ["lk('lk.calls.new')", "lk('lk.calls.favorites')", "it.unknown", "lk('lk.calls.missedTag')"]) assert.ok(calls.includes(x), x)
   const st = read('src/features/status/StatusList.tsx')
-  for (const x of ["lk('lk.st.whoCanSee'", "lk('lk.st.tapHint')", "lk('lk.st.inviteTitle')", 'EmptyOrbit', "lk('lk.st.add')", "lk('lk.st.muted')"]) assert.ok(st.includes(x), x)
+  for (const x of ["lk('lk.st.whoCanSee'", "lk('lk.st.tapHint')", "lk('lk.st.add')", "lk('lk.st.muted')"]) assert.ok(st.includes(x), x)
+  // 30 Dec (owner): the empty picture and Invite card were removed from Status.
+  for (const x of ["lk('lk.st.inviteTitle')", 'EmptyOrbit']) assert.ok(!st.includes(x), x)
   const home = read('src/app/(tabs)/index.tsx')
   // 23 Dec (tester row 7): the Create Group button under the Groups list moved into the Groups ⋮ menu.
   for (const x of ['<CirclesEmpty', "lk('lk.ci.yoursN'", "lk('lk.gr.archived')", 'chatSections(filtered, pinned)']) assert.ok(home.includes(x), x)

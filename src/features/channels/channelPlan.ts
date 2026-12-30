@@ -15,8 +15,9 @@ export const rupees = (paise: number) => `₹${(paise / 100).toLocaleString('en-
 export type Req = { ok: boolean; key: 'profile' | 'followers' | 'violations'; missing: ('name' | 'description' | 'logo' | 'banner')[] }
 export function requirements(e: ChannelPlanOverview['eligibility']): Req[] {
   const missing = ([['name', e.hasName], ['description', e.hasDescription], ['logo', e.hasLogo], ['banner', e.hasBanner]] as const).filter(([, has]) => !has).map(([k]) => k)
+  // 30 Dec (owner, testing): a complete profile isn't required right now - the server says so (older servers don't, so it shows).
   return [
-    { ok: missing.length === 0, key: 'profile', missing },
+    ...(e.profileRequired === false ? [] : [{ ok: missing.length === 0, key: 'profile' as const, missing }]),
     { ok: e.followers >= e.minFollowers, key: 'followers', missing: [] },
     { ok: e.noRecentViolations, key: 'violations', missing: [] },
   ]

@@ -20,4 +20,5 @@ export function composeRoute(peerId: string, mode: ComposeMode): { pathname: '/c
 }
 
 /** How long the end screen stays when it offers a message (vs. the usual short "no answer"). */
-export const LEAVE_MESSAGE_SCREEN_MS = 8000
+// 30 Dec (owner: "Call declined" didn't go back): 4 s, then back to where you were; End closes it at once.
+export const LEAVE_MESSAGE_SCREEN_MS = 4000

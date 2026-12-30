@@ -23,6 +23,8 @@ import { applyLiveUpdate } from './liveLocationModel'
 import { sealForUsers, forgetDevices, refreshKeys, E2EE_MARKER } from './secureSend'
 import { businessPreview } from '../business/businessKinds'
 import { saveLocal, saveLocalFromFile } from './localMedia'
+import { serveMediaRequest } from './mediaHandoff'
+import { MEDIA_REQUEST, MEDIA_REPLY, parseMediaRequest } from './mediaHandoffModel'
 import { sealMediaAsync, openMediaBytesAsync, sealFileAsync, SEALED_NAME, SEALED_TYPE } from './mediaCrypto'
 import { File, Paths } from 'expo-file-system'
 import { tNow } from '../../core/i18n'
@@ -74,6 +76,8 @@ export interface ChatMessage {
   body: MessageBody
   sentAt: string
   state: 'sending' | 'sent' | 'delivered' | 'read' | 'failed'
+  /** 30 Dec: failed only for lack of a connection — shown with a clock (no "Tap to retry"); it goes out by itself. */
+  waitingNet?: boolean
   reactions?: Record<string, string>  // userId -> emoji
   /** Pinned in the chat for everyone (WhatsApp-style); the time it was pinned. */
   pinnedAt?: string
@@ -760,10 +764,16 @@ export const useMessageStore = create<MessageState>((set, get) => ({
     set((s) => {
       const msgs = s.byConversation[key]
       if (!msgs) return s
-      const toRead = msgs.filter((m) => !m.fromMe && m.state === 'delivered' && m.envelopeId)
+      // 30 Dec (owner: Circles still showed "1" after reading): the unread count counts every delivered message from
+      // others, but only those with an envelope can be acknowledged. Lines made on this phone (group/circle events)
+      // have none, so they stayed unread for ever. They are marked read here too (nothing to tell the server).
+      const toRead = msgs.filter((m) => !m.fromMe && m.state === 'delivered')
       if (toRead.length === 0) return s
-      realtime.ack(toRead.map((m) => ({ envelopeId: m.envelopeId!, state: 'READ' as const })))
-      void messagingApi.ack(toRead.map((m) => ({ envelopeId: m.envelopeId!, state: 'READ' as const }))).catch(() => {})
+      const acks = toRead.filter((m) => m.envelopeId).map((m) => ({ envelopeId: m.envelopeId!, state: 'READ' as const }))
+      if (acks.length) {
+        realtime.ack(acks)
+        void messagingApi.ack(acks).catch(() => {})
+      }
       return { byConversation: { ...s.byConversation, [key]: msgs.map((m) => (toRead.includes(m) ? { ...m, state: 'read' as const } : m)) } }
     })
   },
@@ -865,6 +875,22 @@ export const useMessageStore = create<MessageState>((set, get) => ({
     return get().conversations().reduce((n, c) => n + c.unread, 0)
   }
 }))
+
+/**
+ * 30 Dec (owner: "even if i see all the messages still showing as 1 2 etc on app icon"): the icon number was only
+ * updated at a few moments (opening a chat, after a sync), so reading messages any other way — new messages read in an
+ * open chat, a circle's announcements, a chat read on another device — left the old number. Now it follows every
+ * change to the messages (once per moment, not per message).
+ */
+let badgeTimer: ReturnType<typeof setTimeout> | null = null
+useMessageStore.subscribe((s, prev) => {
+  if (s.byConversation === prev.byConversation && s.openKey === prev.openKey) return
+  if (badgeTimer) return
+  badgeTimer = setTimeout(() => {
+    badgeTimer = null
+    setUnreadBadge(useMessageStore.getState().unreadTotal())
+  }, 300)
+})
 
 export { directKey, groupKey }
 
@@ -1147,6 +1173,13 @@ async function syncOnce(): Promise<void> {
         if (body.target && env.senderId !== myId) void serveResend(env.senderId, body.target, body.groupId).catch(() => {})
         done(env); continue
       }
+      // 30 Dec: my ExiWave Web asks for files the relay no longer has — only ever from my own account.
+      if (env.contentType === MEDIA_REQUEST) {
+        if (env.senderId === myId) void serveMediaRequest(parseMediaRequest(body))
+        done(env); continue
+      }
+      // My phone's answer to my web: nothing to show on a phone.
+      if (env.contentType === MEDIA_REPLY) { done(env); continue }
       if (CONTROL_TYPES.has(env.contentType)) {
         if (body.target) controls.push({ key, op: env.contentType as Control['op'], from: env.senderId, body, envelopeId: env.envelopeId })
         else if (env.senderId !== myId) quiet.push(env.envelopeId)
@@ -1640,6 +1673,8 @@ const netAttempts = new Map<string, number>()
 function noteFailure(key: string, id: string, e: unknown) {
   if (isNetworkFailure(e)) {
     netFailed.set(id, key)
+    // 30 Dec (owner: "net off → Tap to retry; it should send by itself when the net is back"): a clock, not "Tap to retry".
+    markWaitingNet(key, id, true)
     // 29 Dec: the request may have reached the server (only the answer was lost) — settle it soon with the same id.
     const soon = nextNetworkRetry(netAttempts, id)
     if (soon !== null) setTimeout(() => { void useMessageStore.getState().retryMessage(key, id).catch(() => {}) }, soon)
@@ -1665,12 +1700,27 @@ async function retryStaleFailed() {
   }
 }
 
+function markWaitingNet(key: string, id: string, on: boolean) {
+  useMessageStore.setState((s) => {
+    const list = s.byConversation[key]
+    if (!list?.some((m) => m.id === id && !!m.waitingNet !== on)) return s
+    return { byConversation: { ...s.byConversation, [key]: list.map((m) => (m.id === id ? { ...m, waitingNet: on || undefined } : m)) } }
+  })
+}
+
+/** 30 Dec: every message waiting for the connection — this run's, and those kept from before a restart. */
+export function waitingNetItems(byConversation: Record<string, ChatMessage[]>, extra: Map<string, string>): [string, string][] {
+  const out = new Map(extra)
+  for (const [key, msgs] of Object.entries(byConversation)) for (const m of msgs) if (m.fromMe && m.state === 'failed' && m.waitingNet) out.set(m.id, key)
+  return [...out.entries()]
+}
+
 /** Re-send the messages that failed for lack of a connection (called when the connection is back). */
 export function resendNetworkFailed(): Promise<void> {
   if (resending) return resending
   resending = (async () => {
     try {
-      const items = [...netFailed.entries()]
+      const items = waitingNetItems(useMessageStore.getState().byConversation, netFailed)
       netFailed.clear()
       for (const [id, key] of items) {
         try { await useMessageStore.getState().retryMessage(key, id) } catch { /* noted again by its own catch if still offline */ }
@@ -1682,6 +1732,8 @@ export function resendNetworkFailed(): Promise<void> {
 
 function updateMsg(set: (fn: (s: MessageState) => Partial<MessageState>) => void, key: string, id: string, patch: Partial<ChatMessage>) {
   if (patch.state) patch = { ...patch, state: selfChatState(key, useAuthStore.getState().userId, patch.state) }
+  // Sent (or sending again): no longer "waiting for the connection".
+  if (patch.state && patch.state !== 'failed') patch = { ...patch, waitingNet: undefined }
   // A receipt can arrive before the send response: its "delivered"/"read" must survive the later "sent".
   set((s) => ({ byConversation: { ...s.byConversation, [key]: (s.byConversation[key] ?? []).map((m) => (m.id === id ? { ...m, ...patch, ...(patch.state ? { state: forwardState(m.state, patch.state)! } : {}) } : m)) } }))
   if (patch.envelopeId) retryPendingReceipts()

@@ -295,7 +295,8 @@ export default function StatusViewer() {
   }
 
   function confirmDelete() {
-    if (!current || !authors) return
+    // 30 Dec: needs only the status on screen (it used to give up silently when the story list wasn't ready).
+    if (!current) return
     setPaused(true)
     Alert.alert(st('statusx.delete'), st('statusx.deleteConfirm'), [
       { text: tr('common.cancel'), style: 'cancel', onPress: () => setPaused(false) },
@@ -303,12 +304,12 @@ export default function StatusViewer() {
         try {
           await statusApi.remove(current.id)
           qc.setQueryData<OwnStatus[]>(['status', 'mine'], (old) => old?.filter((s) => s.id !== current.id))
-          const next = authors.map((g) => ({ ...g, items: g.items.filter((s) => s.id !== current.id) })).filter((g) => g.items.length > 0)
+          const next = (authors ?? []).map((g) => ({ ...g, items: g.items.filter((s) => s.id !== current.id) })).filter((g) => g.items.length > 0)
           if (next.length === 0) { close(); return }
           setAuthors(next)
           setPos((p) => ({ a: Math.min(p.a, next.length - 1), i: Math.min(p.i, next[Math.min(p.a, next.length - 1)].items.length - 1) }))
           setPaused(false)
-        } catch { setPaused(false); Alert.alert(tr('common.error'), tr('common.tryAgainLater')) }
+        } catch (e) { setPaused(false); Alert.alert(st('statusx.delete'), errorMessage(e, tr('common.tryAgainLater'))) }
       } }
     ])
   }
@@ -613,7 +614,9 @@ function OthersMenu({ visible, title, items, note, onClose }: { visible: boolean
         <View style={{ alignSelf: 'center', width: 36, height: 4, borderRadius: 2, backgroundColor: '#6B7399', marginBottom: 10 }} />
         <Txt color="#F4F6FF" weight="800" size="lg" numberOfLines={1} style={{ paddingHorizontal: 20, marginBottom: 6 }}>{title}</Txt>
         {items.map((it) => (
-          <Pressable key={it.key} onPress={() => { onClose(); it.onPress() }} accessibilityRole="menuitem"
+          // 30 Dec (owner: "Delete … button itself is not working, nothing happens"): the menu closes first and the action
+          // (e.g. the "Delete status?" confirmation) opens a moment later - opened in the same instant it could be lost.
+          <Pressable key={it.key} onPress={() => { onClose(); setTimeout(it.onPress, 250) }} accessibilityRole="menuitem"
             style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 20, paddingVertical: 14 }, pressed && { backgroundColor: 'rgba(255,255,255,0.06)' }]}>
             <Ionicons name={it.icon} size={22} color="#F4F6FF" />
             <Txt color="#F4F6FF" weight="600">{it.label}</Txt>

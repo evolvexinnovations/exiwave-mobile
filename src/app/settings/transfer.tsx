@@ -86,7 +86,15 @@ export default function TransferChats() {
               </View>
             )}
             {!!st.summary && <Txt size="sm" muted>{par('par.tr.summary', { m: st.summary.messages, f: st.summary.media })}</Txt>}
-            {st.phase === 'waiting' && <Txt size="xs" faint style={{ textAlign: 'center' }}>{par('par.tr.waitingHint')}</Txt>}
+            {st.phase === 'waiting' && !st.movedAway && <Txt size="xs" faint style={{ textAlign: 'center' }}>{par('par.tr.waitingHint')}</Txt>}
+            {/* 30 Dec (owner): the new phone signed in — this phone's sign-out waits for the transfer. */}
+            {st.role === 'send' && st.movedAway && st.phase !== 'done' && (
+              <Row style={{ alignSelf: 'stretch', gap: 8, padding: 10, borderRadius: 12, backgroundColor: t.colors.accentSoft, alignItems: 'flex-start' }}>
+                <Ionicons name="information-circle-outline" size={20} color={t.colors.primary} />
+                <Txt size="sm" style={{ flex: 1 }}>{par('par.tr.movedAway')}</Txt>
+              </Row>
+            )}
+            {st.role === 'send' && st.movedAway && st.phase === 'done' && <Txt size="sm" muted style={{ textAlign: 'center' }}>{par('par.tr.doneSignOut')}</Txt>}
             {st.phase === 'failed' && <Txt size="sm" color={t.colors.danger} style={{ textAlign: 'center' }}>{st.error === 'other account' ? par('par.tr.otherAccount') : st.error === 'too large' ? par('par.tr.tooLarge') : par('par.tr.failedHint')}</Txt>}
             {busy ? <Button title={tr('common.cancel')} variant="secondary" onPress={() => void cancelTransfer()} />
               : <Button title={par('par.ok')} onPress={() => { void cancelTransfer(); if (st.phase === 'done' && st.role === 'receive') router.replace('/(tabs)') }} />}

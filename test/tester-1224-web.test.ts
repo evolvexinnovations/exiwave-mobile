@@ -76,7 +76,7 @@ console.log('tester-1224 circles create: ok')
   assert.ok(st.includes("const anyStatus = groups.length > 0 || (channelFeed.data?.length ?? 0) > 0"), 'anyStatus counts channel updates too')
   assert.ok(st.includes("queryKey: ['channels', 'statusFeed']"), 'same query as ChannelUpdates')
   assert.equal((st.match(/\{quickRow\}/g) ?? []).length, 0, 'quick row is never shown unconditionally')
-  assert.equal((st.match(/\{!anyStatus && quickRow\}/g) ?? []).length, 2, 'both quick rows hide when there is a status')
+  assert.ok(!st.includes('quickRow'), '30 Dec (owner): the Photo / Video / Text / Voice row is gone')
   assert.ok(st.includes("{!anyStatus && <View style={{ alignItems: 'center', marginTop: 2 }}><Button title={lk('lk.st.add')}"), 'Add status hides when there is a status')
   console.log('ok status hides add/quick buttons when any status')
 }

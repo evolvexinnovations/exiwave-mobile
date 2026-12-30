@@ -16,6 +16,11 @@ export type ChannelStatusViewer = { userId: string; displayName: string; avatarU
 export type ChannelStatusFeed = { channelId: string; name: string; verified: boolean; avatarUpdatedAt: string | null; count: number; unseen: number; latestAt: string }
 export type ChannelShared = { media: { postId: string; mediaUrl: string | null; mediaType: string | null; createdAt: string }[]; links: { postId: string; url: string; text: string; createdAt: string }[]; files: number }
 export type BlockedChannel = { id: string; name: string; category: ChannelCategory; verified: boolean; blockedAt: string }
+/** 30 Dec (owner): a channel admin invite (names only, never phone numbers). */
+export type ChannelAdminInvite = { id: string; channelId: string; channelName: string; channelAvatarUpdatedAt: string | null; followers: number
+  inviterId: string; inviterName: string; inviteeId: string; inviteeName: string; status: 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'REVOKED' | 'EXPIRED'
+  createdAt: string; expiresAt: string }
+export type ChannelAdminEntry = { userId: string; displayName: string; role: 'OWNER' | 'ADMIN' | string }
 /** 3 Dec: channel followers (admins only; names, never phone numbers) and verification. */
 export type ChannelFollower = { userId: string; displayName: string; avatarUpdatedAt: string | null; followedAt: string; role: 'OWNER' | 'ADMIN' | null }
 export type ChannelFollowerPage = { items: ChannelFollower[]; page: number; size: number; totalItems: number; totalPages: number; hasNext: boolean }
@@ -28,7 +33,7 @@ export type ChannelVerificationRequest = { id: string; channelId: string; channe
 export type ChannelPlanId = 'MONTHLY' | 'YEARLY'
 export type ChannelPlanOverview = { channelId: string; channelName: string; verified: boolean; plan: ChannelPlanId | null; verifiedUntil: string | null
   plans: { id: ChannelPlanId; amountPaise: number; currency: string; period: string; savePercent: number | null }[]
-  eligibility: { followers: number; minFollowers: number; hasName: boolean; hasDescription: boolean; hasLogo: boolean; hasBanner: boolean; noRecentViolations: boolean; eligible: boolean }
+  eligibility: { followers: number; minFollowers: number; hasName: boolean; hasDescription: boolean; hasLogo: boolean; hasBanner: boolean; noRecentViolations: boolean; eligible: boolean; profileRequired?: boolean }
   latest: { requestId: string; plan: ChannelPlanId | null; status: string; paidAt: string | null; reviewNote: string | null } | null
   paymentsEnabled: boolean; isOwner: boolean; canRenew: boolean }
 export type ChannelVerification = { verified: boolean; verifiedOrgName: string | null; verifiedAt: string | null; latest: ChannelVerificationRequest | null }
@@ -81,6 +86,15 @@ export const channelsApi = {
   unfollow: (id: string) => apiDelete<void>(`/channels/${id}/follow`),
   setMuted: (id: string, muted: boolean) => apiPatch<Channel>(`/channels/${id}/follow`, { muted }),
   addAdmin: (id: string, userId: string) => apiPost<void>(`/channels/${id}/admins`, { userId }),
+  /** 30 Dec (owner): admin invites - they become an admin when they accept (7 days); Transfer ownership to an admin. */
+  inviteAdmin: (id: string, userId: string) => apiPost<ChannelAdminInvite>(`/channels/${id}/admin-invites`, { userId }),
+  adminList: (id: string) => apiGet<{ admins: ChannelAdminEntry[]; pending: ChannelAdminInvite[] }>(`/channels/${id}/admin-list`),
+  revokeAdminInvite: (id: string, inviteId: string) => apiDelete<void>(`/channels/${id}/admin-invites/${inviteId}`),
+  transferOwnership: (id: string, userId: string) => apiPost<void>(`/channels/${id}/transfer-ownership`, { userId }),
+  myAdminInvites: () => apiGet<ChannelAdminInvite[]>('/channels/admin-invites'),
+  adminInvite: (inviteId: string) => apiGet<ChannelAdminInvite>(`/channels/admin-invites/${inviteId}`),
+  acceptAdminInvite: (inviteId: string) => apiPost<ChannelAdminInvite>(`/channels/admin-invites/${inviteId}/accept`),
+  declineAdminInvite: (inviteId: string) => apiPost<void>(`/channels/admin-invites/${inviteId}/decline`),
   /** 3 Dec: owner/admins only. */
   followers: (id: string, page = 0) => apiGet<ChannelFollowerPage>(`/channels/${id}/followers?page=${page}&size=50`),
   verification: (id: string) => apiGet<ChannelVerification>(`/channels/${id}/verification`),

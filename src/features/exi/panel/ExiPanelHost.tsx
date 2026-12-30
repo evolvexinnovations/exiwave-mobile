@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
+import { useExiAvailable } from '../useExiAvailable'
+import { syncHeyExi } from '../wake'
 import { voiceProblem } from '../voiceErrors'
 import { voiceProblemNow } from '../../../core/i18n/extra/exi1130'
 import { View, Pressable, ScrollView, Animated, Easing, Linking, StyleSheet, Platform, Keyboard, AppState } from 'react-native'
@@ -53,7 +55,14 @@ import { useExiPanel, closeExiPanel, minimiseExiPanel, expandExiPanel } from './
  * Mount ONCE at the app root, inside the QueryClient / SafeArea providers and after the navigator so it
  * draws on top:   <ExiPanelHost />
  */
+/** 30 Dec (owner): the "Hey Exi" panel only for people who have Exi; for others "Hey Exi" listening stops too. */
 export function ExiPanelHost() {
+  const { shown, denied } = useExiAvailable()
+  useEffect(() => { if (denied) syncHeyExi() }, [denied])
+  return shown ? <ExiPanelHostInner /> : null
+}
+
+function ExiPanelHostInner() {
   useEffect(() => {
     useExiPanel.setState((s) => ({ hostMounted: s.hostMounted + 1 }))
     return () => useExiPanel.setState((s) => ({ hostMounted: Math.max(0, s.hostMounted - 1), open: false, request: null }))

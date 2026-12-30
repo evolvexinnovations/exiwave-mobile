@@ -9,6 +9,8 @@ import { Buffer } from 'buffer'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Screen, Txt, Header, Row, Button, IconButton, Empty, Loader, Field } from '../../ui/components'
 import { useTheme } from '../../ui/theme'
+import { useCa30T } from '../../core/i18n/extra/channelAdmin1230'
+import { adminInviteMessage } from '../../features/channels/adminInvite'
 import { channelsApi, usernameApi, type Channel, type ChannelPost } from '../../modules/round5'
 import { compactCount, topReactions } from '../../features/chat/formatting'
 import { FormattedText, MultiForwardPicker, type ForwardTarget } from '../../features/chat/parityUi'
@@ -43,6 +45,7 @@ export default function ChannelScreen() {
   const { id, compose, code } = useLocalSearchParams<{ id: string; compose?: string; code?: string }>()
   const t = useTheme()
   const par = useParT()
+  const ca30 = useCa30T()
   const r5 = useR5T()
   const tr = useT()
   const router = useRouter()
@@ -53,7 +56,11 @@ export default function ChannelScreen() {
     queryFn: ({ pageParam }) => channelsApi.posts(id!, pageParam || undefined),
     initialPageParam: '',
     getNextPageParam: (last) => (last.length >= 30 ? last[last.length - 1].createdAt : undefined),
-    enabled: !!id
+    enabled: !!id,
+    // 30 Dec (owner: "when i react in channels its not reflecting for others"): reactions don't come live, so an open
+    // channel refreshes its posts every 15 s, and always when it is opened (no 30 s old copy).
+    refetchOnMount: 'always',
+    refetchInterval: 15_000
   })
   const posts = (feed.data?.pages ?? []).flat()
   const [menu, setMenu] = useState(false)
@@ -237,7 +244,7 @@ export default function ChannelScreen() {
             <MenuRow icon="person-add-outline" label={pp('pp.invite')} onPress={() => { setMenu(false); setInviting(true) }} />
             {isAdmin && <MenuRow icon="people-outline" label={ca('ca.followers')} onPress={() => { setMenu(false); router.push(`/channel-admin/followers?id=${c.id}` as never) }} />}
             {isAdmin && <MenuRow icon="shield-checkmark-outline" label={ca('ca.verify.menu')} onPress={() => { setMenu(false); router.push(`/channel-admin/verification?id=${c.id}` as never) }} />}
-            {c.myRole === 'OWNER' && <MenuRow icon="person-add-outline" label={par('par.ch.addAdmin')} onPress={() => { setMenu(false); setAddingAdmin(true) }} />}
+            {isAdmin && <MenuRow icon="person-add-outline" label={ca30('ca30.invite')} onPress={() => { setMenu(false); setAddingAdmin(true) }} />}
             {isAdmin && c.followPolicy === 'INVITE' && <MenuRow icon="link-outline" label={sp('sp.ch.newLink')} onPress={() => void newInviteLink()} />}
             {c.following && c.myRole !== 'OWNER' && <MenuRow icon="exit-outline" label={par('par.ch.unfollow')} onPress={unfollow} />}
             {!c.myRole && <MenuRow icon="ban-outline" label={sp('sp.ch.block')} danger onPress={block} />}
@@ -269,7 +276,7 @@ export default function ChannelScreen() {
 
       <MultiForwardPicker visible={!!forwarding} limit={5} onClose={() => setForwarding(null)} onSend={(tg) => { void forwardTo(tg) }} />
       {reporting && <ReportSheet target={{ kind: 'channel', channelId: c.id, name: c.name }} onClose={() => setReporting(false)} onDone={() => { void ch.refetch() }} />}
-      <AddAdmin visible={addingAdmin} channelId={c.id} onClose={() => setAddingAdmin(false)} />
+      <AddAdmin visible={addingAdmin} channelId={c.id} channelName={c.name} onClose={() => setAddingAdmin(false)} />
       <PeoplePicker visible={inviting} exclude={[]} title={pp('pp.invite')} actionLabel={(n) => pp('pp.inviteN', { n })} onClose={() => setInviting(false)} onDone={inviteMany} />
     </Screen>
   )
@@ -383,9 +390,10 @@ function Composer({ channelId, onPosted, compose }: { channelId: string; onPoste
   )
 }
 
-function AddAdmin({ visible, channelId, onClose }: { visible: boolean; channelId: string; onClose: () => void }) {
+/** 30 Dec (owner, WhatsApp "Channel admin invite"): an invite they accept (7 days), also sent to them as a chat message. */
+function AddAdmin({ visible, channelId, channelName, onClose }: { visible: boolean; channelId: string; channelName: string; onClose: () => void }) {
   const t = useTheme()
-  const par = useParT()
+  const ca = useCa30T()
   const [u, setU] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
@@ -393,18 +401,20 @@ function AddAdmin({ visible, channelId, onClose }: { visible: boolean; channelId
     setBusy(true); setErr(null)
     try {
       const found = await usernameApi.find(u)
-      await channelsApi.addAdmin(channelId, found.id)
+      const inv = await channelsApi.inviteAdmin(channelId, found.id)
+      // The chat message carries the invite link; the app shows it as a "Channel admin invite" card.
+      await useMessageStore.getState().sendDirect(found.id, adminInviteMessage(ca('ca30.chatLine', { channel: channelName }), inv.id)).catch(() => {})
       setU(''); onClose()
-      Alert.alert(par('par.ch.adminAdded', { name: found.displayName || `@${found.username}` }))
+      Alert.alert(ca('ca30.sent', { name: found.displayName || `@${found.username}` }))
     } catch (e) { setErr(errorMessage(e)) } finally { setBusy(false) }
   }
   return (
     <KeyboardSheet visible={visible} onClose={onClose}>
-      <Row><Txt weight="800" size="lg" style={{ flex: 1 }}>{par('par.ch.addAdmin')}</Txt><IconButton name="close" onPress={onClose} /></Row>
-      <Txt size="sm" muted>{par('par.ch.addAdminHint')}</Txt>
+      <Row><Txt weight="800" size="lg" style={{ flex: 1 }}>{ca('ca30.invite')}</Txt><IconButton name="close" onPress={onClose} /></Row>
+      <Txt size="sm" muted>{ca('ca30.inviteHint')}</Txt>
       <Field placeholder="@username" value={u} onChangeText={setU} autoCapitalize="none" autoCorrect={false} />
       {err && <Txt size="sm" color={t.colors.danger}>{err}</Txt>}
-      <Button title={par('par.ch.addAdmin')} onPress={add} loading={busy} disabled={u.trim().length < 3} />
+      <Button title={ca('ca30.send')} onPress={add} loading={busy} disabled={u.trim().length < 3} />
     </KeyboardSheet>
   )
 }

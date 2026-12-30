@@ -16,7 +16,7 @@ import { setOwnPhone } from '../../shared/phone'
 import { clearKeys } from '../crypto/keystore'
 import { tNow } from '../i18n'
 import { wipePreviousAccountData, onLocalSessionEnded } from './accountData'
-import { rememberAccount, forgetAccount, switchAccount, prepareAddAccount } from './accounts'
+import { rememberAccount, forgetAccount, switchAccount, prepareAddAccount, listAccounts, otherAccount, restoreParkedData } from './accounts'
 
 /**
  * Phone-number sign-in with one-time codes and rotating refresh tokens, against the ExiWave backend
@@ -77,6 +77,9 @@ async function adoptLocalData(userId: string) {
     await clearKeys(owner).catch(() => {})
     await wipePreviousAccountData().catch(() => {})
   }
+  // 30 Dec: '' = the open account was parked (two accounts). If this account's chats were parked when it signed out
+  // with the other one staying open, bring them back.
+  if (owner === '') await restoreParkedData(userId).catch(() => {})
   try { await AsyncStorage.setItem(OWNER_KEY, userId) } catch { /* ignore */ }
 }
 
@@ -126,9 +129,16 @@ async function finishSignIn(phoneNumber: string, r: AuthResponse): Promise<AuthR
   return r
 }
 
-/** Switch to the other account on this phone (both stay signed in on the server). */
-export async function switchToAccount(userId: string): Promise<boolean> {
-  return switchAccount(userId, () => endLocalSession(null, true), bootstrapSession)
+/**
+ * Switch to the other account on this phone (both stay signed in on the server).
+ * 30 Dec (owner): straight into the other account — the app shows "Switching to …" instead of passing through the
+ * "Continue with phone" screen. Only if that account really needs signing in again does the sign-in screen open.
+ */
+export async function switchToAccount(userId: string, label?: string | null): Promise<boolean> {
+  const ok = await switchAccount(userId, () => endLocalSession(null, true, label ?? null), bootstrapSession)
+  const st = useAuthStore.getState()
+  if (st.status === 'switching') st.signOutLocal(ok ? tNow('auth.serverUnreachable') : null)
+  return ok && useAuthStore.getState().status === 'signedIn'
 }
 /** Start signing in a second account; the current one is kept, ready to switch back to. */
 export async function beginAddAccount(): Promise<void> {
@@ -212,6 +222,8 @@ export async function signInWithPasskey(phoneNumber: string): Promise<AuthRespon
 }
 
 async function performRefresh(): Promise<RefreshResult> {
+  // Signed out by another phone during a chat transfer: wait for the transfer instead of asking again.
+  if (heldSignOut !== undefined) return 'invalid'
   const epoch = sessionEpoch
   const { refreshToken } = await tokenStorage.load()
   if (!refreshToken) return 'invalid'
@@ -232,6 +244,15 @@ async function performRefresh(): Promise<RefreshResult> {
         : code === 'SESSION_REVOKED'
           ? tNow('auth.signedOut')
           : tNow('err.unauthenticated')
+      // 30 Dec (owner): signing in on the new phone signs this one out — but this phone may be in the middle of
+      // sending its chats (Settings → Transfer chats: the QR is on screen). Hold the sign-out until the transfer
+      // ends; a suspension is never held.
+      if (code !== 'ACCOUNT_SUSPENDED' && code !== 'ACCOUNT_TERMINATED' && [...signOutHolds()].some((h) => { try { return h() } catch { return false } })) {
+        heldSignOut = notice
+        if (refreshTimer) clearTimeout(refreshTimer)
+        refreshTimer = null
+        return 'invalid'
+      }
       await endLocalSession(notice)
       return 'invalid'
     }
@@ -289,6 +310,31 @@ export async function bootstrapSession(): Promise<void> {
   }
 }
 
+/**
+ * 30 Dec: something that must finish before a forced sign-out takes effect (the old phone sending its chats).
+ * A hold returns true to keep the session open for now; the holder calls releaseHeldSignOut() when it is done.
+ */
+type SignOutHold = () => boolean
+function signOutHolds(): Set<SignOutHold> {
+  const g = globalThis as { __exiSignOutHolds?: Set<SignOutHold> }
+  if (!g.__exiSignOutHolds) g.__exiSignOutHolds = new Set<SignOutHold>()
+  return g.__exiSignOutHolds
+}
+export function registerSignOutHold(fn: SignOutHold): () => void {
+  signOutHolds().add(fn)
+  return () => { signOutHolds().delete(fn) }
+}
+/** undefined = nothing held; otherwise the notice to show on the sign-in screen once released. */
+let heldSignOut: string | null | undefined = undefined
+export function isSignOutHeld(): boolean { return heldSignOut !== undefined }
+/** The held forced sign-out happens now (the transfer finished, failed or was cancelled). */
+export async function releaseHeldSignOut(): Promise<void> {
+  if (heldSignOut === undefined) return
+  const notice = heldSignOut
+  heldSignOut = undefined
+  await endLocalSession(notice)
+}
+
 type BeforeSignOut = () => Promise<void> | void
 /**
  * Created on first use, not at module load: push.ts registers its hook while it loads, and through the
@@ -313,10 +359,24 @@ export async function logout(): Promise<void> {
       await axios.post(authUrl('logout'), null, { headers: { ...MOBILE, 'X-Refresh-Token': refreshToken }, timeout: 8000 })
     } catch { /* the server revokes on its own when the token expires */ }
   }
+  // 30 Dec (owner): with two accounts on this phone, signing out of one opens the other — not the sign-in screen.
+  const other = otherAccount(await listAccounts().catch(() => []), useAuthStore.getState().userId)
+  if (other) {
+    const label = other.name || other.phone
+    const ok = await switchAccount(other.userId, () => endLocalSession(null, false, label), bootstrapSession).catch(() => false)
+    const st = useAuthStore.getState()
+    if (st.status === 'switching') st.signOutLocal(ok ? tNow('auth.serverUnreachable') : null)
+    if (useAuthStore.getState().status === 'signedIn') {
+      await useMessageStore.getState().hydrate().catch(() => {})
+      void useMessageStore.getState().sync().catch(() => {})
+    }
+    return
+  }
   await endLocalSession(null)
 }
 
-async function endLocalSession(notice: string | null, switching = false) {
+async function endLocalSession(notice: string | null, switching = false, switchTo?: string | null) {
+  heldSignOut = undefined
   sessionEpoch++
   onLocalSessionEnded()
   if (refreshTimer) clearTimeout(refreshTimer)
@@ -326,7 +386,9 @@ async function endLocalSession(notice: string | null, switching = false) {
   // Chats and keys stay on the phone for this account (see adoptLocalData): logging back in with the
   // same number restores everything instantly; a different account wipes them first.
   useMessageStore.getState().reset()
-  useAuthStore.getState().signOutLocal(notice)
+  // Switching accounts (switchTo given): no "signed out" in between, so the sign-in screen never flashes.
+  if (switchTo !== undefined) useAuthStore.getState().beginSwitch(switchTo)
+  else useAuthStore.getState().signOutLocal(notice)
   emit('signedOut')
 }
 

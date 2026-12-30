@@ -83,7 +83,11 @@ export default function ContactInfo() {
   const names = { alias: contact?.alias, phonebook: pbName, saved: saved?.name }
   const unknown = !isSelf && isUnknownNumber(names)
   // Phone-number-first: the name you saved (ExiWave, phone book, or saved in ExiWave), else the number.
-  const name = contactTitle(names, number, tr('common.exiUser'))
+  // 30 Dec (owner: a workflow/business showed "ExiWave user"): a business shows its business name (the one ExiWave
+  // verifies), unless you saved it under a name of your own — same as the chat list and chat header (names.ts).
+  const name = business && !names.alias && !names.phonebook && !names.saved
+    ? (business.displayName || tr('common.exiUser'))
+    : contactTitle(names, number, business?.displayName || tr('common.exiUser'))
   const about = contact?.about || profile.data?.about
   // 5 Dec (owner mockup): online dot on the photo, the count on "Media, links & docs", Media visibility, Kept messages.
   const r5 = useR5T()

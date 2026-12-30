@@ -16,8 +16,10 @@ export const STATUS_TOOLS: readonly StatusToolKey[] = ['text', 'music', 'layout'
 export const SONGS_ENABLED = false
 
 /** The tools shown on Add Status: Music only while songs are on. */
-export function visibleStatusTools(songs: boolean = SONGS_ENABLED): StatusToolKey[] {
-  return STATUS_TOOLS.filter((k) => songs || k !== 'music')
+export function visibleStatusTools(songs: boolean = SONGS_ENABLED, aiImages: boolean = AI_IMAGES_AVAILABLE): StatusToolKey[] {
+  // 30 Dec (owner's WhatsApp picture: Text · Music · Layout · Voice, "but we don't have songs"): AI Images, which can't be
+  // used yet, isn't shown either - Text · Layout · Voice.
+  return STATUS_TOOLS.filter((k) => (songs || k !== 'music') && (aiImages || k !== 'ai'))
 }
 
 export type ToolState = 'ready' | 'needsUpdate' | 'notAvailable'

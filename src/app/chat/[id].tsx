@@ -1,6 +1,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useClearedCalls } from '../../features/chat/clearedCalls'
+import { useClearedCalls, clearStamp } from '../../features/chat/clearedCalls'
 import { InstagramCard } from '../../features/chat/InstagramCard'
+import { ChannelAdminInviteCard } from '../../features/chat/ChannelAdminInviteCard'
+import { adminInviteIdOf, adminInviteLink } from '../../features/channels/adminInvite'
 import { instagramCardOf } from '../../features/chat/instagramCardModel'
 import { useBubbleColors } from '../../features/chat/chatThemes'
 import { localUriIfExists } from '../../features/chat/localMedia'
@@ -113,6 +115,8 @@ import { canKeep, firstOnOrAfter, shouldOfferSummary } from '../../features/chat
 import { useR8T as useR8MoreT } from '../../core/i18n/extra/round8more'
 import { AddToListSheet } from '../../features/chat/AddToListSheet'
 import { BroomIcon } from '../../ui/BroomIcon'
+import { showDialog } from '../../ui/ExiDialog'
+import { messagingApi } from '../../modules/messaging'
 import { useT28 } from '../../core/i18n/extra/tester1228'
 import { albumCaption, groupAlbums, albumKindOf, albumTiles, albumLabelOf, type AlbumItemKind } from '../../features/chat/albumModel'
 import { findCommunityForGroup, leaveCommunity } from '../../features/groups/communityLeave'
@@ -496,6 +500,23 @@ export default function ChatThread() {
   const privacyOn = useAdvancedPrivacy(key)
   const linkPreviewsOn = chatPrefs.linkPreviews !== false
   const isSelf = !isGroup && !!myId && id === myId
+  // 30 Dec (owner: "for restricting, without even sending we should show a popup: can't send a message to this person
+  // right now"): whether this person accepts my messages now (same check the server does before a send). null = yes /
+  // unknown; a reason = refused. A refusal is checked again at the moment of sending (their settings may change).
+  const canMessage = useQuery({
+    queryKey: ['can-message', id],
+    queryFn: async (): Promise<string | null> => {
+      try { await messagingApi.keys(id!); return null } catch (e) { return privacyRefusal(e) }
+    },
+    enabled: !isGroup && !!id && !isSelf, staleTime: 60_000, retry: false
+  })
+  async function refusedNow(): Promise<string | null> {
+    if (isGroup || isSelf || !id || canMessage.data == null) return null
+    return (await canMessage.refetch()).data ?? null
+  }
+  function showRefused(reason: string) {
+    showDialog(tr('chat.notDelivered'), rChat23Now(denialKey(reason)), undefined, undefined, 'undelivered')
+  }
   // 10 Dec ("unknown sender, so safety tools are displaying" for the ExiWave official account): it's
   // nobody's phone contact, so every stranger-sender check below would otherwise fire on its own
   // announcements. Treated the same as a verified business for these purposes - see OfficialTick.
@@ -550,7 +571,7 @@ export default function ChatThread() {
     Alert.alert(tr('chat.menu.clear') + '?', tr('chat.clearHint'), [
       { text: tr('common.cancel'), style: 'cancel' },
       // 29 Dec (tester row 74): the chat's call cards go too.
-      { text: tr('chat.menu.clear'), style: 'destructive', onPress: () => { useClearedCalls.getState().markCleared(key); void clearConversation(key) } }
+      { text: tr('chat.menu.clear'), style: 'destructive', onPress: () => { useClearedCalls.getState().markCleared(key, clearStamp([...callCards.byId.values()], Date.now())); void clearConversation(key) } }
     ])
   }
   function menuBlock() {
@@ -565,7 +586,7 @@ export default function ChatThread() {
   function deleteThisChat() {
     Alert.alert(`${u('ui.deleteChat')}?`, u('ui.deleteChatHint'), [
       { text: tr('common.cancel'), style: 'cancel' },
-      { text: u('ui.deleteChat'), style: 'destructive', onPress: () => { chatPrefs.forget(key); extras.forget(key); useClearedCalls.getState().markCleared(key); router.replace('/(tabs)'); void clearConversation(key) } }
+      { text: u('ui.deleteChat'), style: 'destructive', onPress: () => { chatPrefs.forget(key); extras.forget(key); useClearedCalls.getState().markCleared(key, clearStamp([...callCards.byId.values()], Date.now())); router.replace('/(tabs)'); void clearConversation(key) } }
     ])
   }
   // 28 Dec (tester row 8): Leave group from the ⋮ menu — the same confirmation and flow as Group info's Exit group
@@ -706,6 +727,8 @@ export default function ChatThread() {
     }
     // EXI-SIP: a card number, Aadhaar, OTP or password in the text → "Send anyway?" (checked on this phone only).
     if (!editing && !(await confirmSensitive(value))) return
+    // 30 Dec: they don't accept my messages right now → say so; nothing is sent and the text stays in the box.
+    if (!editing) { const refused = await refusedNow(); if (refused !== null) { showRefused(refused); return } }
     setText('')
     typingSender.stop()
     if (editing) { const target = editing; setEditing(null); await editMessage(key, target.id, value).catch((e) => { setText(value); setEditing(target); Alert.alert(fx('fxc.editFailed'), errorMessage(e, tr('common.tryAgainLater'))) }); return }
@@ -729,13 +752,26 @@ export default function ChatThread() {
     } catch (e) {
       // No internet (TC-09 F): the message shows the failed (red) state — never a tick — and goes out on its
       // own when the connection is back. Explain that once per offline spell, not for every message.
-      if (isNetworkFailure(e) && isOfflineNow()) {
-        if (explainOfflineOnce()) Alert.alert(netNow('net.title'), netNow('net.msg.offline'))
+      // 30 Dec: any connection failure — the message waits with a clock and goes out by itself; no "Not delivered".
+      if (isNetworkFailure(e)) {
+        if (isOfflineNow() && explainOfflineOnce()) Alert.alert(netNow('net.title'), netNow('net.msg.offline'))
+        return
+      }
+      // 30 Dec: refused by their privacy settings → no "failed" bubble left behind; the text goes back in the box.
+      const refusal = privacyRefusal(e)
+      if (refusal !== null) {
+        const st = useMessageStore.getState()
+        const mineFailed = [...(st.byConversation[key] ?? [])].reverse().find((m) => m.fromMe && m.state === 'failed' && m.body.text === value)
+        if (mineFailed) st.deleteForMe(key, mineFailed.id)
+        setText(value)
+        qc.setQueryData(['can-message', id], refusal)
+        showRefused(refusal)
         return
       }
       // Message shows a failed (red) state, never a tick; also explain why so "not delivered" isn't a mystery —
       // including which privacy setting of theirs refused it (row 117).
-      Alert.alert(tr('chat.notDelivered'), refusalText(e) ?? errorMessage(e, tr('chat.notDeliveredHint')))
+      // 30 Dec (owner mockup): the "Not delivered" popup (paper plane with "!"), in every language.
+      showDialog(tr('chat.notDelivered'), refusalText(e) ?? errorMessage(e, tr('chat.notDeliveredHint')), undefined, undefined, 'undelivered')
     }
   }
 
@@ -780,6 +816,7 @@ export default function ChatThread() {
 
   async function sendPicked(input: AttachmentInput) {
     if (!fileAllowed(input.fileName)) return
+    { const refused = await refusedNow(); if (refused !== null) { showRefused(refused); return } }
     try { await sendAttachment(key, input); playSentTone(); scrollEnd() }
     catch (e) { Alert.alert(tr('chat.notSent'), refusalText(e) ?? tr('chat.attachFailed')) }
   }
@@ -2059,7 +2096,8 @@ function Bubble({ msg, convKey, fromContact, showSender, onLongPress, onToggleRe
   const par = useParT()
   const [fwdInfo, setFwdInfo] = useState(false)
   const mine = msg.fromMe
-  const failed = mine && msg.state === 'failed'
+  // 30 Dec: waiting only for the connection → a clock, no "Tap to retry" (it goes out by itself).
+  const failed = mine && msg.state === 'failed' && !msg.waitingNet
   const senderName = useDisplayName(showSender ? msg.senderId : null)
   const replyId = msg.body.replyTo?.id
   const replyTarget = useMessageStore((s) => (replyId ? s.messagesFor(convKey).find((x) => x.id === replyId) : undefined))
@@ -2101,7 +2139,7 @@ function Bubble({ msg, convKey, fromContact, showSender, onLongPress, onToggleRe
             {failed && <Pressable onPress={onRetry}><Txt style={{ fontSize: 10, fontWeight: '700' }} color={t.colors.danger}>{tr('chat.tapRetry')}</Txt></Pressable>}
             {keptBadge && <Ionicons name="bookmark" size={10} color={onWallpaper ? pillText : t.colors.textFaint} />}
             <Txt size="xs" color={onWallpaper ? pillText : t.colors.textFaint} style={{ fontSize: 10 }}>{clockTime(msg.sentAt)}</Txt>
-            {mine && <Ticks state={selfChatState(msg.conversationKey, useAuthStore.getState().userId, msg.state)} onDark={onWallpaper || t.dark} />}
+            {mine && <Ticks state={selfChatState(msg.conversationKey, useAuthStore.getState().userId, msg.waitingNet ? 'sending' : msg.state)} onDark={onWallpaper || t.dark} />}
           </Row>
         </Pressable>
         {reactionChips}
@@ -2119,7 +2157,7 @@ function Bubble({ msg, convKey, fromContact, showSender, onLongPress, onToggleRe
           <Row gap={4} style={[{ marginTop: 2 }, onWallpaper && { backgroundColor: pillBg, borderRadius: 8, paddingHorizontal: 6, paddingVertical: 1 }]}>
             {failed && <Txt style={{ fontSize: 10, fontWeight: '700' }} color={t.colors.danger}>{tr('chat.tapRetry')}</Txt>}
             <Txt size="xs" color={onWallpaper ? pillText : t.colors.textFaint} style={{ fontSize: 10 }}>{clockTime(msg.sentAt)}</Txt>
-            {mine && <Ticks state={selfChatState(msg.conversationKey, useAuthStore.getState().userId, msg.state)} onDark={onWallpaper || t.dark} />}
+            {mine && <Ticks state={selfChatState(msg.conversationKey, useAuthStore.getState().userId, msg.waitingNet ? 'sending' : msg.state)} onDark={onWallpaper || t.dark} />}
           </Row>
         </Pressable>
         {reactionChips}
@@ -2139,7 +2177,7 @@ function Bubble({ msg, convKey, fromContact, showSender, onLongPress, onToggleRe
           meta={<>
             {failed && <Pressable onPress={onRetry}><Txt style={{ fontSize: 10, fontWeight: '700' }} color="#FECACA">{tr('chat.tapRetry')}</Txt></Pressable>}
             <Txt size="xs" color={mine ? 'rgba(255,255,255,0.75)' : t.colors.textFaint} style={{ fontSize: 11 }}>{clockTime(msg.sentAt)}</Txt>
-            {mine && <Ticks state={selfChatState(msg.conversationKey, useAuthStore.getState().userId, msg.state)} onDark />}
+            {mine && <Ticks state={selfChatState(msg.conversationKey, useAuthStore.getState().userId, msg.waitingNet ? 'sending' : msg.state)} onDark />}
           </>} />
         {reactionChips}
       </View>
@@ -2199,11 +2237,13 @@ function Bubble({ msg, convKey, fromContact, showSender, onLongPress, onToggleRe
                 {/* 5 Dec: a YouTube link → YouTube card that plays over the chat; other links keep the plain card. */}
                 {/* 21 Dec (tester row 25): with Link previews OFF a link is only the tappable URL — no YouTube / Instagram /
                     website card, no thumbnail, title or description (and no thumbnail is downloaded). */}
+                {/* 30 Dec (owner): a channel admin invite shows as a card with "View invite" (whatever the Link previews setting). */}
+                {!!adminInviteIdOf(msg.body) && <ChannelAdminInviteCard inviteId={adminInviteIdOf(msg.body)!} mine={mine} onLongPress={onLongPress} />}
                 {previewsOn && (() => { const yt = youtubeCardOf(msg.body); return yt ? <YouTubeCard info={yt} mine={mine} onLongPress={onLongPress} /> : null })()}
                 {/* 6 Dec: Instagram reels / posts → Instagram card that plays over the chat. */}
                 {previewsOn && (() => { const ig = youtubeCardOf(msg.body) ? null : instagramCardOf(msg.body); return ig ? <InstagramCard info={ig} mine={mine} onLongPress={onLongPress} /> : null })()}
-                {previewsOn && !!msg.body.link && !msg.body.transferId && !youtubeCardOf(msg.body) && !instagramCardOf(msg.body) && <LinkCard link={msg.body.link} mine={mine} onLongPress={onLongPress} />}
-                {!!msg.body.text && !(!mine && businessKindOf(msg.body) && convKey.startsWith('direct:')) && <FormattedText text={mentionText ?? msg.body.text} color={mine ? t.colors.bubbleOutText : t.colors.bubbleInText} linkColor={mine ? '#FFFFFF' : t.colors.primary} mentionNames={mentionNames} highlight={highlight} onLongPress={onLongPress} />}
+                {previewsOn && !adminInviteIdOf(msg.body) && !!msg.body.link && !msg.body.transferId && !youtubeCardOf(msg.body) && !instagramCardOf(msg.body) && <LinkCard link={msg.body.link} mine={mine} onLongPress={onLongPress} />}
+                {!!msg.body.text && !(!mine && businessKindOf(msg.body) && convKey.startsWith('direct:')) && (adminInviteIdOf(msg.body) ? <FormattedText text={(mentionText ?? msg.body.text).split(adminInviteLink(adminInviteIdOf(msg.body)!)).join('').trim()} color={mine ? t.colors.bubbleOutText : t.colors.bubbleInText} linkColor={mine ? '#FFFFFF' : t.colors.primary} mentionNames={mentionNames} highlight={highlight} onLongPress={onLongPress} /> : <FormattedText text={mentionText ?? msg.body.text} color={mine ? t.colors.bubbleOutText : t.colors.bubbleInText} linkColor={mine ? '#FFFFFF' : t.colors.primary} mentionNames={mentionNames} highlight={highlight} onLongPress={onLongPress} />)}
               </>}
           <Row gap={4} style={{ alignSelf: 'flex-end', marginTop: 3 }}>
             {failed && <Txt style={{ fontSize: 10, fontWeight: '700' }} color="#FECACA">{tr('chat.tapRetry')}</Txt>}
@@ -2212,7 +2252,7 @@ function Bubble({ msg, convKey, fromContact, showSender, onLongPress, onToggleRe
             {keptBadge && <Ionicons name="bookmark" size={10} color={mine ? 'rgba(255,255,255,0.8)' : t.colors.textFaint} />}
             {msg.edited && !msg.deleted && <Txt color={mine ? 'rgba(255,255,255,0.7)' : t.colors.textFaint} style={{ fontSize: 10 }}>{tr('chat.edited')}</Txt>}
             <Txt size="xs" color={mine ? 'rgba(255,255,255,0.8)' : t.colors.textFaint} style={{ fontSize: 10 }}>{clockTime(msg.sentAt)}</Txt>
-            {mine && !msg.deleted && <Ticks state={selfChatState(msg.conversationKey, useAuthStore.getState().userId, msg.state)} onDark />}
+            {mine && !msg.deleted && <Ticks state={selfChatState(msg.conversationKey, useAuthStore.getState().userId, msg.waitingNet ? 'sending' : msg.state)} onDark />}
           </Row>
     </>
   )
@@ -2254,7 +2294,7 @@ function AlbumBubble({ items, showSender, onWallpaper, who, onLongPress, onForwa
   const kinds = items.map((m) => albumKindOf(m, true)).filter((k): k is AlbumItemKind => !!k)
   const label = t28(`t28.album.${albumLabelOf(kinds)}` as never, { n: items.length })
   const caption = albumCaption(items)
-  const failed = mine && items.some((m) => m.state === 'failed')
+  const failed = mine && items.some((m) => m.state === 'failed' && !m.waitingNet)
   const W = 252, GAP = 6
   const cell = (W - GAP) / 2
   const open = (index: number) => router.push({ pathname: '/media/album', params: { ck: head.conversationKey, ids: JSON.stringify(items.map((m) => m.id)), index: String(index), who: who ?? '' } } as never)
@@ -2289,7 +2329,7 @@ function AlbumBubble({ items, showSender, onWallpaper, who, onLongPress, onForwa
             <Txt size="sm" color={mine && !t.dark ? '#4C3BB3' : t.colors.text} style={{ flex: 1 }} numberOfLines={1}>{label}</Txt>
             {failed && <Ionicons name="alert-circle" size={15} color="#F87171" />}
             <Txt size="xs" color={t.colors.textMuted} style={{ fontSize: 11 }}>{clockTime(head.sentAt)}</Txt>
-            {mine && <Ticks state={selfChatState(head.conversationKey, useAuthStore.getState().userId, head.state)} onDark={t.dark || onWallpaper} />}
+            {mine && <Ticks state={selfChatState(head.conversationKey, useAuthStore.getState().userId, head.waitingNet ? 'sending' : head.state)} onDark={t.dark || onWallpaper} />}
           </Row>
         </Pressable>
       </View>

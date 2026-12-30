@@ -11,8 +11,7 @@ export function statusMenuKeys(s: { own: boolean; kind: string; hasMedia: boolea
   const out: StatusMenuKey[] = []
   if (shareable) out.push('forward')
   if ((s.kind === 'image' || s.kind === 'video') && s.hasMedia) out.push('save')
-  // Facebook / Instagram take photos and videos (not voice notes or bare text).
-  if ((s.kind === 'image' || s.kind === 'video') && s.hasMedia) out.push('facebook', 'instagram')
+  // 30 Dec (owner): "Share to Facebook" / "Share to Instagram" removed from the status menu.
   if (s.own) out.push('delete')
   return out
 }

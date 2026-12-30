@@ -11,7 +11,8 @@ assert.ok(!ch.includes('size="display"') && !st.includes('size="display"'), 'no 
 assert.ok(!/height: (4[6-9]|5\d)\b/.test(ch), 'channels: no tall pills / buttons / search')
 assert.ok(ch.includes("size=\"xxl\" weight=\"800\" style={{ flex: 1, letterSpacing: -0.5 }} accessibilityRole=\"header\""), 'Channels title = Calls title')
 // 23 Dec (tester row 4): smaller again.
-assert.ok(st.includes('width: 96, height: 96') && !st.includes('width: 200, height: 200'), 'smaller empty-state picture')
+// 30 Dec (owner): the empty-state picture was removed altogether.
+assert.ok(!st.includes('EmptyOrbit') && !st.includes('width: 200, height: 200'), 'no big empty-state picture')
 assert.ok(st.includes('size={60}><PeerAvatar') && st.includes('own size={50}'), 'story rings close to chat photo size')
 assert.ok(!ci.includes('minHeight: 150') && !ci.includes('fontSize: 32'), 'slim Circles banner')
 assert.ok(ci.includes('<CommunityAvatar circle={circle} size={54} round />') && !ci.includes('fontSize: 19'), 'circle rows like chat rows')

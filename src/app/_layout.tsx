@@ -31,6 +31,7 @@ import { ExiDialogHost } from '../ui/ExiDialog'
 import { OptionsAlertHost } from '../ui/OptionsAlert'
 import { VoiceChatBar } from '../features/voicechat/VoiceChatBar'
 import { Loader } from '../ui/components'
+import { SwitchingOverlay } from '../features/accounts/SwitchingOverlay'
 import { BrandIntro } from '../ui/MadeInIndia'
 import '../core/http/client' // ensure the client + auth wiring load
 
@@ -124,6 +125,7 @@ function Root() {
               <Stack.Screen name="onboarding" />
               <Stack.Screen name="chat/[id]" />
             </Stack>
+            <SwitchingOverlay />
             {status === 'signedIn' && <VoiceChatBar />}
             {status === 'signedIn' && <ExiPanelHost />}
             {status === 'signedIn' && <CallOverlay />}

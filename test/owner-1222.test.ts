@@ -70,7 +70,8 @@ async function main() {
   ok('Mini Screen → floating window over other apps with Mute / Camera / End (in-app window as fallback)')
 
   // ---- call background
-  assert.ok(co.includes('function CallBackdrop') && (co.match(/<CallBackdrop /g) ?? []).length >= 3, 'incoming voice, incoming video and the 1:1 call screen')
+  // 30 Dec (owner): the 1:1 call screen now uses the approved theme look; the blurred photo stays on the incoming screens.
+  assert.ok(co.includes('function CallBackdrop') && (co.match(/<CallBackdrop /g) ?? []).length >= 2, 'incoming voice and incoming video')
   assert.ok(co.includes('blurRadius={28}'))
   ok('call background: the other person’s photo, softly blurred')
 

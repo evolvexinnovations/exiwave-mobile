@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMessageStore } from '../../features/chat/messageStore'
 import { optionsAlert } from '../../ui/OptionsAlert'
 import { View, FlatList, Pressable, Alert, ActivityIndicator, TextInput, Linking, ScrollView, Image } from 'react-native'
 import { Modal } from '../../ui/SheetModal'
@@ -429,6 +430,11 @@ function AnnouncementsTab({ circle, role, header }: { circle: CircleView; role: 
   const [chatBusy, setChatBusy] = useState(false)
   const key = ['circle', circle.id, 'announcements']
   const list = useQuery({ queryKey: key, queryFn: async () => orderAnnouncements((await circlesApi.announcements(circle.id)).items) })
+  // 30 Dec (owner: the circle's count stayed after reading): seeing the announcements reads the announcement chat,
+  // which is what the circle's count on Home is.
+  useEffect(() => {
+    if (circle.announcementGroupId && list.data) useMessageStore.getState().markRead(`group:${circle.announcementGroupId}`)
+  }, [circle.announcementGroupId, list.data])
   const staff = canPostAnnouncement(role)
 
   async function openChat() {

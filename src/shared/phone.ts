@@ -71,3 +71,10 @@ export function defaultCountryCode(): string {
   const { detectCountry } = require('./countries') as typeof import('./countries')
   return detectCountry().dial
 }
+
+/** 30 Dec (owner: phone number on Profile, like WhatsApp): "+919392373284" → "+91 93923 73284"; others left as they are. */
+export function displayPhone(e164: string | null | undefined): string {
+  const s = (e164 ?? '').trim()
+  const m = /^\+91(\d{5})(\d{5})$/.exec(s)
+  return m ? `+91 ${m[1]} ${m[2]}` : s
+}

@@ -93,6 +93,12 @@ export function AppServices() {
   // Connection back (TC-09 D/F): messages that failed only for lack of internet go out on their own, once,
   // after the radio has had a moment to carry traffic. Same clientMessageId → never a duplicate.
   useEffect(() => onConnectivityRestored(() => { setTimeout(() => { void resendNetworkFailed().catch(() => {}) }, 1500) }), [])
+  // 30 Dec (owner: messages waiting for the net must go out by themselves): also when the app comes back to the front
+  // (the connection may have returned while it was in the background).
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (st) => { if (st === 'active') setTimeout(() => { void resendNetworkFailed().catch(() => {}) }, 1500) })
+    return () => sub.remove()
+  }, [])
   useEffect(() => installFullScreenRinging(), [])
   // Group voice chats: quiet "voice chat started" banners; leave the room on sign-out.
   useEffect(() => { const off = installVoiceChatListener(); return () => { off(); void useVoiceChat.getState().leave() } }, [])

@@ -119,7 +119,8 @@ console.log('ok translations')
 // 28 Dec evening rows 26–28.
 {
   assert.ok(read('src/app/(tabs)/index.tsx').includes('<StatusList header={renderHeader()} menu="none"'), 'row 26: no Status heading / ⋮ on Home')
-  assert.ok(read('src/app/(tabs)/calls.tsx').includes("router.push({ pathname: '/new-chat', params: { from: 'calls' } })"), 'row 27: New call says where it came from')
+  // 30 Dec (owner mockup): New call from Calls is its own screen now (no business option there either).
+  assert.ok(read('src/app/(tabs)/calls.tsx').includes("router.push('/new-call' as never)") && !read('src/app/new-call.tsx').includes('business'), 'row 27: New call has no business option')
   assert.ok(read('src/app/new-chat.tsx').includes("const bizOn = useBusinessesOn() && from !== 'calls'"), 'row 27: no business option in New call')
   const pf = read('src/app/settings/profile.tsx')
   assert.ok(!pf.includes("pf('pf15.viewProfile')") && !pf.includes("{tr('common.removePhoto')}</Txt>"), 'row 28: the two buttons are gone')

@@ -1,3 +1,5 @@
+import { useCa30T } from '../core/i18n/extra/channelAdmin1230'
+import { ChannelAdminsSheet } from '../features/channels/ChannelAdminsSheet'
 import { openChannelImage } from '../features/channels/openChannelImage'
 import { useT28 } from '../core/i18n/extra/tester1228'
 import { useState } from 'react'
@@ -43,6 +45,9 @@ export default function ChannelInfo() {
   const shared = useQuery({ queryKey: ['channel', id, 'shared'], queryFn: () => channelsApi.shared(id!), enabled: !!id })
   const statuses = useQuery({ queryKey: ['channel', id, 'status'], queryFn: () => channelsApi.statuses(id!), enabled: !!id })
   const [composing, setComposing] = useState(false)
+  // 30 Dec (owner): Admins list and Transfer ownership.
+  const [adminsSheet, setAdminsSheet] = useState<null | 'admins' | 'transfer'>(null)
+  const ca30 = useCa30T()
   const [sheet, setSheet] = useState<ChannelStatus | null>(null)
   const [crop, setCrop] = useState<{ kind: 'banner' | 'photo'; uri: string; width: number; height: number } | null>(null)
   const c = q.data?.channel
@@ -162,6 +167,8 @@ export default function ChannelInfo() {
               {row('calendar-outline', t7('t7.ci.createdOn'), shortDate(c.createdAt))}
               {divider}
               {row('person-outline', t7('t7.ci.createdBy'), q.data.ownerName || '—')}
+              {isAdmin && <>{divider}{row('shield-half-outline', ca30('ca30.admins'), String(q.data.admins), () => setAdminsSheet('admins'))}</>}
+              {c.myRole === 'OWNER' && <>{divider}{row('swap-horizontal-outline', ca30('ca30.transfer'), undefined, () => setAdminsSheet('transfer'))}</>}
             </View>
             <View style={[card, { borderColor: BRAND.violet }]}>
               {row('checkmark-circle', t7('t7.ci.verification'), t7(c.verified ? 't7.ci.isVerified' : 't7.ci.notVerified'),
@@ -213,6 +220,7 @@ export default function ChannelInfo() {
         }} />
       <PhotoCropper source={crop} aspect={crop?.kind === 'banner' ? 3 : 1} outputWidth={crop?.kind === 'banner' ? 1200 : 640} onCancel={() => setCrop(null)}
         onDone={(p) => { if (crop) void upload(crop.kind, p) }} />
+      {adminsSheet && <ChannelAdminsSheet channelId={c.id} channelName={c.name} mode={adminsSheet} isOwner={c.myRole === 'OWNER'} onClose={() => setAdminsSheet(null)} />}
     </Screen>
   )
 }

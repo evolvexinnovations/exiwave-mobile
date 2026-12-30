@@ -53,9 +53,21 @@ class IncomingCallService : Service() {
             }
             main.removeCallbacksAndMessages(null)
             main.postDelayed({ if (current == callId) { CallPush.cancel(this, callId) } }, CallPush.RING_MS)
+            watchPhoneCall(callId)
             openCallScreen(intent.getStringExtra(EXTRA_URL).orEmpty())
         }
         return START_NOT_STICKY
+    }
+
+    /** 30 Dec: a normal phone call answered while this rings → stop ringing and say "busy" (checked every second). */
+    private fun watchPhoneCall(callId: String) {
+        main.postDelayed(object : Runnable {
+            override fun run() {
+                if (current != callId) return
+                if (PhoneCall.state(this@IncomingCallService) == "offhook") { CallPush.busyWhileRinging(this@IncomingCallService, callId); return }
+                main.postDelayed(this, 1000)
+            }
+        }, 1000)
     }
 
     /**

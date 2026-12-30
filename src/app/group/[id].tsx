@@ -142,13 +142,18 @@ export default function GroupInfo() {
   function actionsOf(m: GroupMemberView | null): MemberAction[] {
     if (!m) return []
     const name = nameOfMember(m)
-    return [
-      { key: 'msg', icon: 'chatbubble-outline', label: q('qgroup.member.message', { name }), onPress: () => router.push({ pathname: '/chat/[id]', params: { id: m.userId, kind: 'direct' } }) },
-      m.role === 'MEMBER'
-        ? { key: 'admin', icon: 'shield-checkmark-outline', label: q('qgroup.member.makeAdmin'), onPress: () => void changeRole(m.userId, 'ADMIN') }
-        : { key: 'admin', icon: 'shield-outline', label: q('qgroup.member.dismissAdmin'), onPress: () => void changeRole(m.userId, 'MEMBER') },
-      { key: 'remove', icon: 'person-remove-outline', label: q('qgroup.member.remove', { name }), danger: true, onPress: () => void removeMember(m.userId) }
+    // 30 Dec (owner: "if I make B admin, B should not be able to make a member admin"): making or dismissing admins is
+    // the owner's alone; an admin can still message and remove plain members (the server checks the same).
+    const out: MemberAction[] = [
+      { key: 'msg', icon: 'chatbubble-outline', label: q('qgroup.member.message', { name }), onPress: () => router.push({ pathname: '/chat/[id]', params: { id: m.userId, kind: 'direct' } }) }
     ]
+    if (isOwner) {
+      out.push(m.role === 'MEMBER'
+        ? { key: 'admin', icon: 'shield-checkmark-outline', label: q('qgroup.member.makeAdmin'), onPress: () => void changeRole(m.userId, 'ADMIN') }
+        : { key: 'admin', icon: 'shield-outline', label: q('qgroup.member.dismissAdmin'), onPress: () => void changeRole(m.userId, 'MEMBER') })
+    }
+    if (isOwner || m.role === 'MEMBER') out.push({ key: 'remove', icon: 'person-remove-outline', label: q('qgroup.member.remove', { name }), danger: true, onPress: () => void removeMember(m.userId) })
+    return out
   }
 
   async function changeRole(userId: string, role: GroupRole) {

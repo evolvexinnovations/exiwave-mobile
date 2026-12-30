@@ -12,7 +12,6 @@ import { useParT, parNow } from '../../core/i18n/extra/parity'
 import { useBizT } from '../../core/i18n/extra/business'
 import { useR8T } from '../../core/i18n/extra/round8more'
 import { useCvT } from '../../core/i18n/extra/communityx'
-import { shareAccountInfo } from '../chat/exportChat'
 import { APP_CONFIG } from '../../core/config'
 import { usersApi } from '../../modules/users'
 import { verificationApi } from '../../modules/circles'
@@ -130,10 +129,6 @@ export function SectionBody({ id }: { id: SettingsSectionId }) {
   const language = useAppPrefs((s) => s.language)
   const langLabel = LANGUAGES.find((l) => l.code === language)?.label ?? 'English'
 
-  async function exportData() {
-    try { await shareAccountInfo(await usersApi.exportData()) }
-    catch (e) { Alert.alert(tr('settings.export.title'), e instanceof Error ? e.message : '') }
-  }
   function deleteAccount() {
     Alert.alert(tr('settings.deleteQ'), tr('settings.deleteBody'), [
       { text: tr('common.cancel'), style: 'cancel' },
@@ -220,8 +215,7 @@ export function SectionBody({ id }: { id: SettingsSectionId }) {
           <NavItem icon="phone-portrait-outline" label={par('par.tr.title')} onPress={() => router.push('/settings/transfer' as never)} />
           <Sep />
           <NavItem icon="server" label={tr('storage.title')} onPress={() => router.push('/settings/storage')} />
-          <Sep />
-          <NavItem icon="share-outline" label={tr('settings.exportData')} onPress={() => void exportData()} />
+          {/* 30 Dec (owner): "Export my data" removed from Settings → Storage. */}
         </>
       )
     case 'help':

@@ -1,7 +1,9 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
 import { FlatList, Pressable, View, TextInput, Image, Modal } from 'react-native'
 import { LinearGradient } from 'expo-linear-gradient'
-import { useRouter, useFocusEffect } from 'expo-router'
+import { useRouter, useFocusEffect, useLocalSearchParams } from 'expo-router'
+import { ownedChannels } from '../features/status/statusFilterModel'
+import { useT1229 } from '../core/i18n/extra/tester1229'
 import { Ionicons } from '@expo/vector-icons'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Screen, Txt, Row, Empty, Loader } from '../ui/components'
@@ -18,22 +20,26 @@ import { useSpT } from '../core/i18n/extra/space1223'
 import { useSpacePrefs } from '../features/spaces/spacePrefs'
 import { categoryFilter, sortChannels } from '../features/spaces/spaceModel'
 
-type Tab = 'following' | 'find'
+// 30 Dec (owner: "also implement my channels in channels"): Following · My Channels · Find channels.
+type Tab = 'following' | 'mine' | 'find'
 
 /** Channels (WhatsApp Updates → Channels): ones you follow, a searchable directory, and "Create channel". */
 export default function Channels() {
-  return <ChannelsScreen />
+  // 30 Dec (owner): Status → My Channels → "Manage Channels" opens /channels?owned=1 - only the channels you own or run.
+  const { owned } = useLocalSearchParams<{ owned?: string }>()
+  return <ChannelsScreen ownedOnly={owned === '1'} />
 }
 
 /** asTab: shown as the Channels bottom tab (17 Dec TC21) — no back arrow. */
-export function ChannelsScreen({ asTab = false }: { asTab?: boolean }) {
+export function ChannelsScreen({ asTab = false, ownedOnly = false }: { asTab?: boolean; ownedOnly?: boolean }) {
+  const t9 = useT1229()
   const t = useTheme()
   const par = useParT()
   const router = useRouter()
   // 23 Dec (owner mockup "Channels Settings"): default tab, sort, list / card and Find categories come from the settings.
   const prefs = useSpacePrefs((s) => s.channels)
   const sp = useSpT()
-  const [tab, setTab] = useState<Tab>(prefs.view)
+  const [tab, setTab] = useState<Tab>(ownedOnly ? 'mine' : prefs.view)
   const [q, setQ] = useState('')
   const [menu, setMenu] = useState(false)
   const searchRef = useRef<TextInput>(null)
@@ -47,14 +53,17 @@ export function ChannelsScreen({ asTab = false }: { asTab?: boolean }) {
   async function quickFollow(c: Channel) {
     try { await channelsApi.follow(c.id); void qc.invalidateQueries({ queryKey: ['channels'] }) } catch { /* open screen still works as a fallback */ }
   }
-  const data = tab === 'following' ? (mine.data ?? []) : (dir.data?.items ?? [])
-  const loading = tab === 'following' ? mine.isLoading : dir.isLoading
+  // 30 Dec (owner): "following channels should not show again in find channels" - Find lists only channels you don't follow yet.
+  const mineIds = useMemo(() => new Set((mine.data ?? []).map((c) => c.id)), [mine.data])
+  const myOwn = useMemo(() => ownedChannels(mine.data ?? []), [mine.data])
+  const data = useMemo(() => (tab === 'mine' ? myOwn : tab === 'following' ? (mine.data ?? []) : (dir.data?.items ?? []).filter((c) => !c.following && !mineIds.has(c.id))), [tab, myOwn, mine.data, dir.data, mineIds])
+  const loading = tab !== 'find' ? mine.isLoading : dir.isLoading
 
   const lk = useLkT()
   // 21 Dec (owner's reference screen): big title, Following / Find pills, a search box, your channels, then
   // "Create your first channel" (until you own one), categories to start or find channels, and an invite card.
   const term = q.trim().toLowerCase()
-  const shownData = useMemo(() => sortChannels(tab === 'following' && term ? data.filter((c) => c.name.toLowerCase().includes(term)) : data, prefs.sort), [tab, term, data, prefs.sort])
+  const shownData = useMemo(() => sortChannels(tab !== 'find' && term ? data.filter((c) => c.name.toLowerCase().includes(term)) : data, prefs.sort), [tab, term, data, prefs.sort])
   const card = prefs.display === 'card' 
   const ownsOne = (mine.data ?? []).some((c) => c.myRole === 'OWNER' && !c.closedAt)
   const pickCategory = (cat: string) => { setTab('find'); setQ(cat) }
@@ -99,14 +108,14 @@ export function ChannelsScreen({ asTab = false }: { asTab?: boolean }) {
         {/* 23 Dec (owner: Channels looked much bigger than the rest of the app): the same title size as Calls. */}
         <Txt size="xxl" weight="800" style={{ flex: 1, letterSpacing: -0.5 }} accessibilityRole="header">{par('par.ch.title')}</Txt>
         {/* 23 Dec (owner mockup): search and ⋮ (Create Channel, Channels Settings) instead of "+". */}
-        <Pressable onPress={() => searchRef.current?.focus()} hitSlop={10} accessibilityRole="button" accessibilityLabel={par('par.ch.search')}><Ionicons name="search" size={22} color={t.colors.text} /></Pressable>
+        {/* 30 Dec (owner): no search icon at the top - the search box below is enough. */}
         <Pressable onPress={() => setMenu(true)} hitSlop={10} accessibilityRole="button" accessibilityLabel={par('par.ch.more')}
           style={{ width: 34, height: 34, borderRadius: 17, borderWidth: 1, borderColor: t.colors.glassBorder, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="ellipsis-vertical" size={18} color={t.colors.text} /></Pressable>
       </Row>
-      <Row style={{ paddingHorizontal: t.spacing.lg, paddingBottom: 12 }} gap={10}>
-        {(['following', 'find'] as const).map((k) => {
+      <Row style={{ paddingHorizontal: t.spacing.lg, paddingBottom: 12, flexWrap: 'wrap' }} gap={8}>
+        {(['following', 'mine', 'find'] as const).filter((k) => k !== 'mine' || myOwn.length > 0 || tab === 'mine').map((k) => {
           const on = tab === k
-          const label = par(k === 'following' ? 'par.ch.following' : 'par.ch.find')
+          const label = k === 'mine' ? t9('st.myChannels') : par(k === 'following' ? 'par.ch.following' : 'par.ch.find')
           return (
             <Pressable key={k} collapsable={false} onPress={() => setTab(k)} accessibilityRole="tab" accessibilityState={{ selected: on }}
               style={on ? { borderRadius: 18, shadowColor: BRAND.violet, shadowOpacity: 0.5, shadowRadius: 8, elevation: 4 } : undefined}>
@@ -131,7 +140,7 @@ export function ChannelsScreen({ asTab = false }: { asTab?: boolean }) {
           renderItem={({ item }) => card
             ? <ChannelCard c={item} onPress={() => open(item)} onFollow={tab === 'find' ? () => void quickFollow(item) : undefined} />
             : <ChannelRow c={item} onPress={() => open(item)} onFollow={tab === 'find' ? () => void quickFollow(item) : undefined} />}
-          ListEmptyComponent={tab === 'find' ? <Empty icon="search-outline" title={cats && !term ? sp('sp.ch.noneInCats') : par('par.ch.noneFound')} /> : null}
+          ListEmptyComponent={tab === 'mine' ? <Empty icon="megaphone-outline" title={par('par.ch.noneFound')} /> : tab === 'find' ? <Empty icon="search-outline" title={cats && !term ? sp('sp.ch.noneInCats') : par('par.ch.noneFound')} /> : null}
           ListFooterComponent={footer}
         />
       )}

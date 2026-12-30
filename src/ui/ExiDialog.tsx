@@ -36,7 +36,8 @@ const ICONS: Record<DialogTone, { lib: 'ion' | 'mci'; name: string }> = {
   error: { lib: 'ion', name: 'warning-outline' },
   logout: { lib: 'ion', name: 'log-out-outline' },
   info: { lib: 'ion', name: 'information-circle-outline' },
-  permission: { lib: 'ion', name: 'shield-checkmark-outline' }
+  permission: { lib: 'ion', name: 'shield-checkmark-outline' },
+  undelivered: { lib: 'ion', name: 'paper-plane-outline' }
 }
 
 let systemAlert: typeof Alert.alert | null = null
@@ -81,7 +82,8 @@ function DialogCard({ req, onDone }: { req: Req; onDone: () => void }) {
       <Pressable key={`${i}-${b.text}`} onPress={() => run(b)} accessibilityRole="button"
         style={({ pressed }) => [{
           flex: sideBySide ? 1 : undefined, alignSelf: single ? 'center' : 'stretch', minWidth: single ? Math.min(180, width * 0.45) : undefined,
-          height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 14,
+          ...(tone === 'undelivered' && single ? { alignSelf: 'stretch' as const, marginHorizontal: 22, height: 46, borderRadius: 23 } : {}),
+          height: tone === 'undelivered' && single ? 46 : 42, borderRadius: tone === 'undelivered' && single ? 23 : 21, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 14,
           backgroundColor: outline ? 'transparent' : fill, borderWidth: outline ? 1.5 : 0, borderColor: `${t.colors.primary}55`
         }, pressed && { opacity: 0.8 }]}>
         <Txt weight="700" size="sm" numberOfLines={1} color={outline ? t.colors.primary : '#fff'}>{b.text}</Txt>
@@ -105,6 +107,11 @@ function DialogCard({ req, onDone }: { req: Req; onDone: () => void }) {
               {icon.lib === 'ion'
                 ? <Ionicons name={icon.name as keyof typeof Ionicons.glyphMap} size={28} color={accent} />
                 : <MaterialCommunityIcons name={icon.name as keyof typeof MaterialCommunityIcons.glyphMap} size={30} color={accent} />}
+              {tone === 'undelivered' && (
+                <View style={{ position: 'absolute', right: 8, bottom: 8, width: 20, height: 20, borderRadius: 10, backgroundColor: accent, borderWidth: 2, borderColor: t.colors.card, alignItems: 'center', justifyContent: 'center' }}>
+                  <Txt weight="800" color="#fff" style={{ fontSize: 12, lineHeight: 14 }}>!</Txt>
+                </View>
+              )}
             </View>
             {!!req.title && <Txt weight="800" style={{ fontSize: 17, lineHeight: 22, textAlign: 'center', paddingHorizontal: 18 }}>{req.title}</Txt>}
             {!!req.message && <Txt muted size="sm" style={{ textAlign: 'center', marginTop: 6, lineHeight: 19 }}>{req.message}</Txt>}

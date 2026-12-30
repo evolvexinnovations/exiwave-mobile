@@ -1,4 +1,7 @@
 import { useEffect, useState } from 'react'
+import { TextInput } from 'react-native'
+import { matchesCallSearch } from '../../features/calls/callSearch'
+import { useNcT } from '../../core/i18n/extra/newCall1230'
 import { SwipeRow } from '../../ui/SwipeRow'
 import { View, FlatList, Pressable, RefreshControl, Alert, ToastAndroid, Platform, BackHandler, ScrollView } from 'react-native'
 import { useFxhT, type FxhKey } from '../../core/i18n/extra/fixesHome'
@@ -37,6 +40,9 @@ import { useChatPrefs } from '../../features/chat/chatPrefs'
 
 type Filter = CallFilter
 
+/** 30 Dec (owner: "hide + icons in calls"): the round New call button stays in the code, switched off. */
+const SHOW_NEW_CALL_BUTTON = false
+
 export default function CallsScreen() {
   const t = useTheme()
   const tr = useT()
@@ -61,7 +67,11 @@ export default function CallsScreen() {
   const isMissed = isMissedCall
   const lk = useLkT()
   // 21 Dec (owner's reference): All / Missed / Incoming / Outgoing / Unknown; day sections; an Unknown section.
-  const { contacts } = useContacts()
+  const { contacts, nameOf } = useContacts()
+  // 30 Dec (owner: "implement search option in calls"): search by name (saved name, ExiWave name, group name) or number.
+  const nc = useNcT()
+  const [search, setSearch] = useState('')
+  const searching = search.trim().length > 0
   const contactIds = new Set(contacts.map((c) => c.userId))
   const peerOf = (c: CallView) => (c.callerId === myId ? c.calleeId : c.callerId)
   const isUnknown = (c: CallView) => contacts.length > 0 && !contactIds.has(peerOf(c))
@@ -74,7 +84,18 @@ export default function CallsScreen() {
   // 5 Dec (owner): group calls are listed too, newest first with the 1:1 calls.
   const groupQ = useQuery({ queryKey: ['group-calls'], queryFn: () => callsApi.groupHistory(100), retry: false })
   const groupFilter = filter === 'missed' ? 'missed' : filter === 'outgoing' ? 'outgoing' : filter === 'all' ? 'all' : null
-  const rows = mergeNewestFirst(directRows, groupFilter ? groupRowsFor(groupQ.data, groupFilter, myId) : [])
+  const allRows = mergeNewestFirst(directRows, groupFilter ? groupRowsFor(groupQ.data, groupFilter, myId) : [])
+  const qcache = useQueryClient()
+  const peerName = (id: string) => {
+    const p = qcache.getQueryData<{ displayName?: string | null; phoneNumber?: string | null }>(['profile', id])
+    const n = nameOf(id)
+    return { name: n !== 'Unknown' ? n : p?.displayName ?? '', phone: p?.phoneNumber ?? null, also: p?.displayName ?? '' }
+  }
+  const rows = searching ? allRows.filter((r) => {
+    if (r.kind !== 'direct') return matchesCallSearch(search, r.groupName)
+    const who = peerName(peerOf(r.call))
+    return matchesCallSearch(search, who.name, who.phone) || matchesCallSearch(search, who.also)
+  }) : allRows
   type AnyRow = (typeof rows)[number]
   const listItems: Section<AnyRow>[] = sectioned(rows, (r) => r.at, filter === 'all' ? (r) => r.kind === 'direct' && isUnknown(r.call) : undefined)
   const sectionTitle = (b: string, unknown?: boolean) => unknown ? lk('lk.calls.unknown') : b === 'today' ? lk('lk.today') : b === 'yesterday' ? lk('lk.yesterday') : shortDate(`${b}T12:00:00`)
@@ -133,7 +154,7 @@ export default function CallsScreen() {
       </ScrollView>
       {/* 21 Dec (tester row 5, owner agreed): no Create call link card on Calls. Call links stay in the Home ⋮ menu;
           links already scheduled still show under Upcoming. */}
-      {favorites.length > 0 && !selecting && (
+      {favorites.length > 0 && !selecting && !searching && (
         <View style={{ paddingHorizontal: t.spacing.lg, paddingTop: 14 }}>
           <Row><Txt weight="700" muted style={{ flex: 1 }}>{lk('lk.calls.favorites')}</Txt></Row>
           <Row style={{ paddingTop: 10 }} gap={16}>
@@ -146,7 +167,7 @@ export default function CallsScreen() {
           </Row>
         </View>
       )}
-      {upcoming.length > 0 && (
+      {upcoming.length > 0 && !searching && (
         <View style={{ paddingHorizontal: t.spacing.lg, paddingBottom: 4 }}>
           <Txt size="sm" weight="700" muted style={{ paddingTop: 6 }}>{par('par.cl.upcoming')}</Txt>
           {upcoming.map((l) => <LinkRow key={l.id} l={l} onPress={() => router.push({ pathname: '/call/[token]', params: { token: l.token } } as never)} />)}
@@ -181,12 +202,20 @@ export default function CallsScreen() {
       <Row style={{ paddingHorizontal: t.spacing.lg, paddingTop: t.spacing.sm, paddingBottom: t.spacing.md, gap: 10 }}>
         <LinearGradient colors={t.colors.accentGradient} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ width: 36, height: 36, borderRadius: 13, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="call" size={19} color="#fff" /></LinearGradient>
         <Txt size="xxl" weight="800" style={{ flex: 1, letterSpacing: -0.5 }}>{tr('calls.title')}</Txt>
-        <GlassIconButton name="add" iconSize={24} onPress={() => router.push('/new-chat')} />
+        {/* 30 Dec (owner): "hide + icons in calls" - no + here and no New call button at the bottom. */}
         <GlassIconButton name="ellipsis-vertical" iconSize={20} onPress={() => Alert.alert(r5('r5.cl.more'), undefined, [
           { text: r5('r5.cl.cancel'), style: 'cancel' },
           { text: r5('r5.cl.clear'), style: 'destructive', onPress: clearAll },
         ])} />
       </Row>
+      )}
+      {!selecting && (
+        <View style={{ marginHorizontal: t.spacing.lg, marginBottom: t.spacing.md, height: 46, borderRadius: 23, borderWidth: 1, borderColor: t.colors.border, backgroundColor: t.colors.glassCard, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16 }}>
+          <Ionicons name="search" size={18} color={t.colors.textMuted} />
+          <TextInput value={search} onChangeText={setSearch} placeholder={nc('nc.searchCalls')} placeholderTextColor={t.colors.textMuted} autoCapitalize="none" returnKeyType="search"
+            accessibilityLabel={nc('nc.searchCalls')} style={{ flex: 1, color: t.colors.text, fontSize: 15, paddingVertical: 0 }} />
+          {searching && <Pressable onPress={() => setSearch('')} hitSlop={10} accessibilityRole="button"><Ionicons name="close-circle" size={18} color={t.colors.textMuted} /></Pressable>}
+        </View>
       )}
       {q.isLoading ? <Loader /> : q.isError && !q.data ? (
         <Empty icon="cloud-offline-outline" title={fx('fxh.callsFailed')} message={errorMessage(q.error, fx('fxh.loadFailedHint'))} actionTitle={fx('fxh.retry')} onAction={() => void q.refetch()} />
@@ -283,15 +312,15 @@ export default function CallsScreen() {
               </SwipeRow>
             )
           }}
-          ListEmptyComponent={filter === 'missed'
+          ListEmptyComponent={searching ? <View style={{ paddingTop: 20 }}><Empty icon="search-outline" title={nc('nc.noCalls')} /></View> : filter === 'missed'
             ? <View style={{ paddingTop: 20 }}><Empty icon="call-outline" title={w('w8.calls.missedEmpty')} message={w('w8.calls.missedHint')} /></View>
             : filter === 'outgoing'
               ? <View style={{ paddingTop: 20 }}><Empty icon="arrow-up-outline" title={tr('calls.empty.title')} message={tr('calls.empty.hint')} /></View>
-              : <View style={{ paddingTop: 20 }}><Empty icon="call" title={tr('calls.empty.title')} message={tr('calls.empty.hint')} actionTitle={tr('newChat.title')} onAction={() => router.push('/new-chat')} /></View>}
+              : <View style={{ paddingTop: 20 }}><Empty icon="call" title={tr('calls.empty.title')} message={tr('calls.empty.hint')} actionTitle={tr('newChat.title')} onAction={() => router.push('/new-call' as never)} /></View>}
         />
       )}
-      {!selecting && (
-        <Pressable onPress={() => router.push({ pathname: '/new-chat', params: { from: 'calls' } })} accessibilityRole="button" accessibilityLabel={lk('lk.calls.new')}
+      {SHOW_NEW_CALL_BUTTON && !selecting && (
+        <Pressable onPress={() => router.push('/new-call' as never)} accessibilityRole="button" accessibilityLabel={lk('lk.calls.new')}
           style={({ pressed }) => [{ position: 'absolute', right: t.spacing.lg, bottom: 16, borderRadius: 28, shadowColor: BRAND.violet, shadowOpacity: 0.7, shadowRadius: 16, elevation: 10 }, pressed && { opacity: 0.85 }]}>
           <LinearGradient colors={t.colors.accentGradient} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, height: 56, paddingHorizontal: 24, borderRadius: 28, borderWidth: 1, borderColor: 'rgba(216,180,254,0.45)' }}>
             <Ionicons name="call" size={22} color="#fff" />

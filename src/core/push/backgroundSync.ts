@@ -24,6 +24,7 @@ async function ensureSignedIn(): Promise<boolean> {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { useAuthStore } = require('../auth/authStore') as typeof import('../auth/authStore')
   if (useAuthStore.getState().status === 'signedIn') return true
+  if (useAuthStore.getState().status === 'switching') return false // the app is opening the other account
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { bootstrapSession } = require('../auth/session') as typeof import('../auth/session')
   await bootstrapSession().catch(() => {})
@@ -43,6 +44,10 @@ async function syncFromPush(envelopeId: string | null): Promise<void> {
   const { useMessageStore } = require('../../features/chat/messageStore') as typeof import('../../features/chat/messageStore')
   await useMessageStore.getState().hydrate()
   await useMessageStore.getState().sync()
+  // 30 Dec: if my ExiWave Web asked for files, finish uploading them before the app goes back to sleep.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { mediaHandoffIdle } = require('../../features/chat/mediaHandoff') as typeof import('../../features/chat/mediaHandoff')
+  await mediaHandoffIdle()
 }
 
 /**

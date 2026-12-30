@@ -4,6 +4,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { View, Pressable, Alert, ActivityIndicator } from 'react-native'
 import { KeyboardAwareScroll } from '../../ui/KeyboardAwareScroll'
 import { errorMessage } from '../../shared/errors'
+import { displayPhone } from '../../shared/phone'
 import { useUsernameEdit, UsernameField } from '../../features/profile/usernameEdit'
 import { useRouter } from 'expo-router'
 import { useScreenGuard } from '../../core/screenGuard'
@@ -207,6 +208,19 @@ export default function EditProfile() {
           {/* 29 Dec (tester row 47): ready statuses in a dropdown, plus Custom status. */}
           <AboutPicker value={about} onChange={setAbout} />
         </FieldRow>
+        {/* 30 Dec (owner, WhatsApp's Profile): my phone number; tap to change it. */}
+        {!!me.data?.phoneNumber && (
+          <Pressable onPress={() => router.push('/settings/change-number' as never)} accessibilityRole="button"
+            accessibilityLabel={`${tr('common.phoneNumber')}: ${displayPhone(me.data.phoneNumber)}`}
+            style={({ pressed }) => [pressed && { opacity: 0.7 }]}>
+            <FieldRow icon="call-outline">
+              <View style={{ marginTop: 22, minHeight: 40, justifyContent: 'center' }}>
+                <Txt weight="600" size="sm" muted>{tr('common.phoneNumber')}</Txt>
+                <Txt size="md" style={{ marginTop: 2 }}>{displayPhone(me.data.phoneNumber)}</Txt>
+              </View>
+            </FieldRow>
+          </Pressable>
+        )}
         <FieldRow icon="globe-outline">
           <View style={{ gap: 6 }}>
             <Txt weight="600" size="sm" muted>{par('par.lang.title')} <Txt size="sm" faint>{u22('u22.optional')}</Txt></Txt>

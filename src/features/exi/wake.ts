@@ -6,6 +6,13 @@ import { lkNow } from '../../core/i18n/extra/look1221'
 import { useAppPrefs } from '../../core/prefs/appPrefs'
 import { tNow } from '../../core/i18n'
 import { SPEECH_LANG } from './voice'
+import { exiDeniedNow } from './useExiAvailable'
+
+/**
+ * 30 Dec (owner: "remove … Hey Exi wake word"): "Hey Exi" is not offered any more — its switch is gone from Exi's
+ * options and set-up, and a phone that had it on stops listening. Flip to true to bring it back (code kept).
+ */
+export const HEY_EXI_OFFERED = false
 import { voiceProblemNow } from '../../core/i18n/extra/exi1130'
 
 /**
@@ -41,7 +48,8 @@ export function disableHeyExi() {
 /** Keep the service in step with the preference (call on app foreground). */
 export function syncHeyExi() {
   if (!ExiWake.isSupported()) return
-  const want = useAppPrefs.getState().heyExi
+  // 30 Dec (owner): no Exi for this person (not picked in the beta) → "Hey Exi" doesn't listen.
+  const want = HEY_EXI_OFFERED && useAppPrefs.getState().heyExi && !exiDeniedNow()
   // The service hears the request itself right after "Hey Exi": tell it which language to expect.
   try { ExiWake.setLanguage(SPEECH_LANG[useAppPrefs.getState().language] ?? 'en-IN') } catch { /* older build */ }
   try {

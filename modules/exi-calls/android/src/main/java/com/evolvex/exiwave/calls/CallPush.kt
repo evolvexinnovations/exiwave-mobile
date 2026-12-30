@@ -113,6 +113,19 @@ object CallPush {
 
     /** Call ids this process already rang for (a push can arrive twice: two pushes, a retry). */
     private val rung = LinkedHashSet<String>()
+    /** 30 Dec: the "busy" token of each call ringing now, so a phone call answered WHILE it rings can still say busy. */
+    private val busyTokens = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /**
+     * 30 Dec (owner: "when I get a call from ExiWave while talking on a normal phone call, after the phone call I hear
+     * the ring"): a normal phone call became active while an ExiWave call was ringing (it rang silently under the phone
+     * call and was heard again afterwards). Stop ringing now and tell the caller "On another call".
+     */
+    fun busyWhileRinging(ctx: Context, callId: String) {
+        val token = busyTokens.remove(callId).orEmpty()
+        cancel(ctx, callId)
+        Thread { reportBusy(ctx, callId, token) }.start()
+    }
 
     /** A call invitation older than the ring time is over: never ring for it (TC-275, expired invitations). */
     fun expired(sentTime: Long, now: Long): Boolean = sentTime > 0 && now - sentTime > RING_MS
@@ -148,6 +161,7 @@ object CallPush {
                 // while it rings (with the app in the background or closed the ringtone used to stop at once).
                 // The name saved on this phone, else the caller's ExiWave name from the push (18 Dec), else "ExiWave".
                 val name = nameOf(ctx, from).takeIf { it != "ExiWave" } ?: f["callerName"].orEmpty().ifBlank { "ExiWave" }
+                f["busyToken"]?.takeIf { it.isNotBlank() }?.let { busyTokens[callId] = it }
                 if (!IncomingCallService.start(ctx, callId, name, media == "VIDEO", "exiwave://call-action?$q", tone, vibrate)) {
                     show(ctx, callId, name, media == "VIDEO", "exiwave://call-action?$q")
                     Ringer.start(ctx, RING_MS, tone, vibrate)

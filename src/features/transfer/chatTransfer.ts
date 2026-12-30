@@ -21,8 +21,44 @@ import { packChats, unpackChats, sealPackage, openPackage, transferQr, parseTran
 export const MEDIA_BUDGET = 120 * 1024 * 1024
 
 type Phase = 'idle' | 'preparing' | 'waiting' | 'sending' | 'receiving' | 'applying' | 'done' | 'failed'
-interface TransferState { role: 'send' | 'receive' | null; phase: Phase; progress: number; qr: string | null; error: string | null; summary: { messages: number; media: number } | null }
-export const useChatTransfer = create<TransferState>(() => ({ role: null, phase: 'idle', progress: 0, qr: null, error: null, summary: null }))
+interface TransferState { role: 'send' | 'receive' | null; phase: Phase; progress: number; qr: string | null; error: string | null; summary: { messages: number; media: number } | null
+  /** 30 Dec: the new phone has signed in (this phone's sign-out is held until the transfer ends). */
+  movedAway?: boolean }
+export const useChatTransfer = create<TransferState>(() => ({ role: null, phase: 'idle', progress: 0, qr: null, error: null, summary: null, movedAway: false }))
+
+/**
+ * 30 Dec (owner): the new phone must sign in before it can scan this phone's QR, and signing in there signs this
+ * phone out. While this phone is sending (preparing, showing the QR, sending), that sign-out is held so the QR
+ * stays on screen and the chats still go across; it happens when the person closes the finished (or failed or
+ * cancelled) transfer, or after HOLD_MAX at the latest.
+ */
+export const HOLD_MAX_MS = 35 * 60_000
+export function sendingNow(st: Pick<TransferState, 'role' | 'phase'>): boolean {
+  return st.role === 'send' && (st.phase === 'preparing' || st.phase === 'waiting' || st.phase === 'sending' || st.phase === 'done')
+}
+let holdTimer: ReturnType<typeof setTimeout> | null = null
+function release() {
+  if (holdTimer) clearTimeout(holdTimer)
+  holdTimer = null
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const session = require('../../core/auth/session') as typeof import('../../core/auth/session')
+  void session.releaseHeldSignOut()
+}
+{
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const session = require('../../core/auth/session') as typeof import('../../core/auth/session')
+  session.registerSignOutHold(() => {
+    if (!sendingNow(useChatTransfer.getState())) return false
+    if (!useChatTransfer.getState().movedAway) {
+      useChatTransfer.setState({ movedAway: true })
+      if (holdTimer) clearTimeout(holdTimer)
+      holdTimer = setTimeout(release, HOLD_MAX_MS)
+    }
+    return true
+  })
+  // Released once the person closes the transfer (OK after done or failed, or Cancel → idle).
+  useChatTransfer.subscribe((st) => { if (st.movedAway && st.phase === 'idle') { useChatTransfer.setState({ movedAway: false }); release() } })
+}
 const set = (p: Partial<TransferState>) => useChatTransfer.setState(p)
 
 let room: Room | null = null

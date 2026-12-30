@@ -11,6 +11,7 @@ import { useMe } from '../../hooks/useMe'
 import { changeNumberApi } from '../../modules/round5'
 import { tokenStorage } from '../../core/auth/tokenStorage'
 import { useAuthStore } from '../../core/auth/authStore'
+import { updateAccountInfo } from '../../core/auth/accounts'
 import { errorMessage } from '../../shared/errors'
 import { useParT } from '../../core/i18n/extra/parity'
 
@@ -27,6 +28,7 @@ export default function ChangeNumber() {
   const qc = useQueryClient()
   const me = useMe()
   const deviceId = useAuthStore((s) => s.deviceId)
+  const myId = useAuthStore((s) => s.userId)
   const [step, setStep] = useState<Step>('intro')
   const [oldNat, setOldNat] = useState(''); const [oldE164, setOldE164] = useState('')
   const [newNat, setNewNat] = useState(''); const [newE164, setNewE164] = useState(''); const [newOk, setNewOk] = useState(false)
@@ -60,6 +62,8 @@ export default function ChangeNumber() {
     try {
       const r = await changeNumberApi.verify(newE164, code.trim())
       if (deviceId) await tokenStorage.rememberDevice(r.phoneNumber, deviceId).catch(() => {})
+      // 30 Dec: Settings → Accounts shows the saved number - move it to the new one too.
+      if (myId) await updateAccountInfo(myId, { phone: r.phoneNumber }).catch(() => {})
       await qc.invalidateQueries({ queryKey: ['me'] })
       setStep('done')
     } catch (e) { setErr(errorMessage(e)) } finally { setBusy(false) }

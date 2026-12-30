@@ -24,7 +24,7 @@ assert.ok(!home.includes('optionsAlert('), 'no more system dialog for the circle
 
 // row 4: Status compact
 const st = read('src/features/status/StatusList.tsx')
-assert.ok(st.includes('width: 38, height: 38, borderRadius: 19') && st.includes('own size={50}') && st.includes('width: 96, height: 96') && st.includes('height: 40, paddingHorizontal: 28'))
+assert.ok(st.includes('own size={50}') && st.includes('height: 40, paddingHorizontal: 28') /* 30 Dec: quick buttons and empty picture removed by the owner */)
 
 // row 5: Circle Settings = global preferences only
 const cs = read('src/app/settings/circles.tsx')

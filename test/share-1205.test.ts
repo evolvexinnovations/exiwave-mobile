@@ -61,14 +61,14 @@ const ago = (h: number) => new Date(NOW - h * 3600_000).toISOString()
 
 // ── Status ⋮ menu (WhatsApp) ────────────────────────────────────────────────────────────────────────────
 {
-  assert.deepStrictEqual(statusMenuKeys({ own: true, kind: 'image', hasMedia: true, hasText: false, sharingAllowed: false }), ['forward', 'save', 'facebook', 'instagram', 'delete'])
+  assert.deepStrictEqual(statusMenuKeys({ own: true, kind: 'image', hasMedia: true, hasText: false, sharingAllowed: false }), ['forward', 'save', 'delete'])   // 30 Dec: no Facebook / Instagram
   ok('my photo status: Forward, Save, Share to Facebook, Share to Instagram, Delete')
   assert.deepStrictEqual(statusMenuKeys({ own: true, kind: 'text', hasMedia: false, hasText: true, sharingAllowed: false }), ['forward', 'delete'])
   assert.deepStrictEqual(statusMenuKeys({ own: true, kind: 'voice', hasMedia: true, hasText: false, sharingAllowed: false }), ['forward', 'delete'])
   assert.deepStrictEqual(statusMenuKeys({ own: true, kind: 'image', hasMedia: false, hasText: false, sharingAllowed: false }), ['delete'])
   ok('text / voice: Forward + Delete; a photo not loaded yet: only Delete')
   assert.deepStrictEqual(statusMenuKeys({ own: false, kind: 'video', hasMedia: true, hasText: false, sharingAllowed: false }), [])
-  assert.deepStrictEqual(statusMenuKeys({ own: false, kind: 'video', hasMedia: true, hasText: false, sharingAllowed: true }), ['forward', 'save', 'facebook', 'instagram'])
+  assert.deepStrictEqual(statusMenuKeys({ own: false, kind: 'video', hasMedia: true, hasText: false, sharingAllowed: true }), ['forward', 'save'])
   ok("someone else's: only when they allowed sharing, never Delete")
   const view = read('src/app/status/view.tsx')
   assert.match(view, /<OthersMenu visible=\{menuOpen\} title=\{st\('statusx\.you'\)\}[^\n]*items=\{shareItems\}/)

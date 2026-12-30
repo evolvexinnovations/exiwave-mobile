@@ -11,7 +11,7 @@ import { assistantApi } from '../../modules/assistant'
 import { useAppPrefs } from '../../core/prefs/appPrefs'
 import { exiNow } from '../../core/i18n/extra/exi'
 import { ExiWake } from '../../../modules/exi-wake'
-import { enableHeyExi, disableHeyExi } from './wake'
+import { enableHeyExi, disableHeyExi, HEY_EXI_OFFERED } from './wake'
 import { exactAlarmSettingNeeded, openExactAlarmSettings } from './alarms'
 import type { ExiCapabilityView } from '../../modules/types'
 
@@ -109,7 +109,7 @@ export function useCapabilities() {
       notifications: mk('notifications', true, perm.notifications, { implemented: true, available: true }),
       contacts: mk('contacts', true, perm.contacts, { implemented: sc.implemented && scall.implemented, available: sc.available && scall.available }),
       chats: mk('chats', prefs.exiChatAccess, 'none', { implemented: true, available: true }),
-      heyExi: mk('heyExi', prefs.heyExi, perm.mic, { implemented: ExiWake.isSupported(), available: ExiWake.isSupported() })
+      heyExi: mk('heyExi', prefs.heyExi, perm.mic, { implemented: HEY_EXI_OFFERED && ExiWake.isSupported(), available: HEY_EXI_OFFERED && ExiWake.isSupported() })
     }
   }, [memory.data, srv, perm, prefs.exiDates, prefs.exiSpeak, prefs.exiChatAccess, prefs.heyExi])
 

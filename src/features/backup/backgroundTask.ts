@@ -17,6 +17,7 @@ const EVERY_MINUTES = 6 * 60 // check a few times a day; the schedule decides wh
 
 TaskManager.defineTask(BACKUP_TASK, async () => {
   try {
+    if (useAuthStore.getState().status === 'switching') return BackgroundTask.BackgroundTaskResult.Success
     if (useAuthStore.getState().status !== 'signedIn') await bootstrapSession()
     const uid = useAuthStore.getState().userId
     if (!uid || useAuthStore.getState().status !== 'signedIn') return BackgroundTask.BackgroundTaskResult.Success

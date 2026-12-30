@@ -5,7 +5,7 @@
  * a round tinted icon, a bold centred title, the message, and Cancel (outlined) beside the action (filled).
  * The icon and colour follow what the popup is about.
  */
-export type DialogTone = 'confirm' | 'delete' | 'block' | 'success' | 'error' | 'logout' | 'info' | 'permission'
+export type DialogTone = 'confirm' | 'delete' | 'block' | 'success' | 'error' | 'logout' | 'info' | 'permission' | 'undelivered'
 
 export interface ToneButton { text?: string; style?: 'default' | 'cancel' | 'destructive' }
 
@@ -17,6 +17,8 @@ export function dialogTone(title: string | undefined, message: string | undefine
   const all = `${words} ${message ?? ''}`.toLowerCase()
   const destructive = (buttons ?? []).some((b) => b.style === 'destructive')
   const single = (buttons ?? []).filter((b) => b.style !== 'cancel').length <= 1 && !(buttons ?? []).some((b) => b.style === 'cancel')
+  // 30 Dec (owner mockup): "Not delivered" — paper plane with "!", brand colour, one wide OK.
+  if (has(words, /\bnot delivered\b/)) return 'undelivered'
   if (has(words, /\bunblock\b/)) return 'confirm'
   if (has(words, /\bblock\b/)) return 'block'
   if (has(words, /\b(log ?out|sign ?out)\b/)) return 'logout'

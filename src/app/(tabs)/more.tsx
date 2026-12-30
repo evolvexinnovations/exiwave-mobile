@@ -8,6 +8,7 @@ import { PhotoAvatar } from '../../ui/PhotoAvatar'
 import { useTheme, FEATURE, BRAND } from '../../ui/theme'
 import { useMe } from '../../hooks/useMe'
 import { useAuthStore } from '../../core/auth/authStore'
+import { useExiAvailable } from '../../features/exi/useExiAvailable'
 import { logout } from '../../core/auth/session'
 import { useT, type StringKey } from '../../core/i18n'
 import { MORE_MENU, type MoreMenuId } from '../../features/moreMenu/moreMenu'
@@ -20,7 +21,8 @@ const COLOR: Record<MoreMenuId, () => string> = {
   privacy: () => FEATURE.chats, notifications: () => '#F59E0B', lists: () => FEATURE.calls, themes: () => '#C084FC',
   memory: () => FEATURE.exi, devices: () => BRAND.blue, settings: () => '#6B7399'
 }
-const items = () => MORE_MENU.map((m) => ({ ...m, icon: m.icon as keyof typeof Ionicons.glyphMap, label: m.label as StringKey, sub: m.sub as StringKey, color: COLOR[m.id]() }))
+// 30 Dec (owner): "@exi Memory" (what Exi can do) only for people who have Exi.
+const items = (exiOn: boolean) => MORE_MENU.filter((m) => exiOn || m.id !== 'memory').map((m) => ({ ...m, icon: m.icon as keyof typeof Ionicons.glyphMap, label: m.label as StringKey, sub: m.sub as StringKey, color: COLOR[m.id]() }))
 
 export default function MoreScreen() {
   const t = useTheme()
@@ -28,6 +30,7 @@ export default function MoreScreen() {
   const router = useRouter()
   const me = useMe()
   const userId = useAuthStore((s) => s.userId) ?? 'me'
+  const exiOn = useExiAvailable().shown
 
   return (
     <Screen glow>
@@ -56,7 +59,7 @@ export default function MoreScreen() {
 
         {/* One card, six rows: same height, icon tile, text column and chevron on every row. */}
         <View style={{ borderRadius: 20, backgroundColor: t.colors.glassCard, borderWidth: 1, borderColor: t.colors.glassBorder, overflow: 'hidden' }}>
-          {items().map((item, i) => (
+          {items(exiOn).map((item, i) => (
             <View key={item.id}>
               {i > 0 && <View style={{ marginLeft: t.spacing.md + 42 + 14 }}><Divider /></View>}
               <Pressable onPress={() => router.push(item.route as never)} accessibilityRole="button" accessibilityLabel={tr(item.label)}
@@ -75,7 +78,7 @@ export default function MoreScreen() {
           ))}
         </View>
 
-        <Pressable onPress={() => Alert.alert(tr('more.signOut'), tr('more.signOutConfirm'), [{ text: tr('common.cancel'), style: 'cancel' }, { text: tr('more.signOut'), style: 'destructive', onPress: () => logout() }])}>
+        <Pressable onPress={() => Alert.alert(tr('more.signOut'), tr('more.signOutConfirm'), [{ text: tr('common.cancel'), style: 'cancel' }, { text: tr('more.signOut'), style: 'destructive', onPress: () => { void logout().then(() => { if (useAuthStore.getState().status === 'signedIn') router.replace('/(tabs)') }) } }])}>
           <Card><Row><Ionicons name="log-out-outline" size={20} color={t.colors.danger} /><Txt color={t.colors.danger} weight="600" style={{ flex: 1 }}>{tr('more.signOut')}</Txt></Row></Card>
         </Pressable>
         <Txt faint size="xs" style={{ textAlign: 'center' }}>{tr('more.tagline')}</Txt>

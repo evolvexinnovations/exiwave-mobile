@@ -9,11 +9,10 @@ import { View, ScrollView, Pressable, RefreshControl, ActivityIndicator } from '
 import { shortTime } from '../../shared/time'
 import { useFxhT } from '../../core/i18n/extra/fixesHome'
 import { useRouter } from 'expo-router'
-import { useQuery } from '@tanstack/react-query'
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { channelsApi } from '../../modules/round5'
 import { Ionicons } from '@expo/vector-icons'
 import { Txt, Row, Card, Empty, Button } from '../../ui/components'
-import { LinearGradient } from 'expo-linear-gradient'
 import { useLkT } from '../../core/i18n/extra/look1221'
 import { useW8T } from '../../core/i18n/extra/wave8'
 import { useStatusPrivacy } from './statusPrivacy'
@@ -77,6 +76,16 @@ export function StatusList({ header, onCompose, menu = 'inline' }: { header?: Re
   const [filter, setFilter] = useState<StatusFilter>('all')
   const myChannelsQ = useQuery({ queryKey: ['channels', 'mine'], queryFn: channelsApi.mine, staleTime: 60_000 })
   const owned = useMemo(() => ownedChannels(myChannelsQ.data ?? []), [myChannelsQ.data])
+  // 30 Dec (owner: "if a status was added we should not show 'No status yet'"): my own channels read their own live
+  // statuses as well (the followed-channels feed could be a minute old, or miss a status posted from elsewhere).
+  const qc = useQueryClient()
+  const ownStatuses = useQueries({
+    queries: owned.map((c) => ({ queryKey: ['channel-status-own', c.id], queryFn: () => channelsApi.statuses(c.id), staleTime: 30_000, refetchOnMount: 'always' as const }))
+  })
+  const latestOwn = (channelId: string): string | null => {
+    const i = owned.findIndex((c) => c.id === channelId)
+    return latestLiveStatus(channelFeed.data?.find((f) => f.channelId === channelId)?.latestAt ?? null, i >= 0 ? ownStatuses[i]?.data : undefined, openedAt)
+  }
   const [channelCompose, setChannelCompose] = useState<{ id: string; name: string } | null>(null)
   const showChannels = filter !== 'contacts'
   const showContacts = filter !== 'channels'
@@ -106,30 +115,14 @@ export function StatusList({ header, onCompose, menu = 'inline' }: { header?: Re
     )
   }
 
-  // 21 Dec (owner's reference Status screens): My Status card with "Who can see", round status rings in a row,
-  // quick Photo / Video / Text / Voice buttons, Invite contacts when it's empty, a big "Add status" button.
+  // 21 Dec (owner's reference Status screens): My Status card with "Who can see", round status rings in a row and a
+  // big "Add status" button. 30 Dec (owner): the quick Photo / Video / Text / Voice buttons and Invite are gone.
   const lk = useLkT()
   const w8 = useW8T()
   const audience = useStatusPrivacy((x) => x.mode)
   const who = w8(audience === 'CONTACTS_EXCEPT' ? 'w8.privacy.except' : audience === 'SELECTED' ? 'w8.privacy.only' : 'w8.privacy.contacts')
   const [allRecent, setAllRecent] = useState(false)
   const [allSeen, setAllSeen] = useState(false)
-  const quick: { mode: ComposeMode; icon: keyof typeof Ionicons.glyphMap; label: string }[] = [
-    { mode: 'image', icon: 'image', label: lk('lk.st.photo') }, { mode: 'video', icon: 'videocam', label: lk('lk.st.video') },
-    { mode: 'text', icon: 'text', label: lk('lk.st.text') }, { mode: 'voice', icon: 'mic', label: lk('lk.st.voice') }
-  ]
-  const quickRow = (
-    <Row style={{ justifyContent: 'space-around', paddingVertical: 4 }}>
-      {quick.map((x) => (
-        <Pressable key={x.mode} onPress={() => onCompose(x.mode)} accessibilityRole="button" accessibilityLabel={x.label} style={({ pressed }) => [{ alignItems: 'center', gap: 4 }, pressed && { opacity: 0.7 }]}>
-          <LinearGradient colors={t.colors.accentGradient} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: 'rgba(216,180,254,0.45)', shadowColor: BRAND.violet, shadowOpacity: 0.6, shadowRadius: 8, elevation: 4 }}>
-            <Ionicons name={x.icon} size={17} color="#fff" />
-          </LinearGradient>
-          <Txt size="sm">{x.label}</Txt>
-        </Pressable>
-      ))}
-    </Row>
-  )
   const ringRow = (list: AuthorStories[]) => (
     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 14, paddingVertical: 4 }}>
       {list.map((g) => (
@@ -200,7 +193,13 @@ export function StatusList({ header, onCompose, menu = 'inline' }: { header?: Re
                 <Txt size="sm" muted>{myViews === 1 ? lk('lk.st.view1') : lk('lk.st.views', { n: myViews })}</Txt>
                 {myLikes > 0 && <><Ionicons name="heart" size={14} color="#EF4444" style={{ marginLeft: 4 }} /><Txt size="sm" weight="700" color="#EF4444">{myLikes}</Txt></>}
               </Pressable>
-            ) : <Ionicons name="camera-outline" size={26} color={t.colors.textMuted} />}
+            ) : (
+              // 30 Dec (owner, WhatsApp): the camera opens Add status - Camera tile + Recents, with Text · Layout · Voice.
+              <Pressable onPress={() => onCompose('image')} hitSlop={10} accessibilityRole="button" accessibilityLabel={lk('lk.st.photo')}
+                style={({ pressed }) => [{ width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' }, pressed && { opacity: 0.6, backgroundColor: t.colors.surfaceAlt }]}>
+                <Ionicons name="camera-outline" size={26} color={t.colors.textMuted} />
+              </Pressable>
+            )}
           </Row>
         </Card>
 
@@ -213,14 +212,14 @@ export function StatusList({ header, onCompose, menu = 'inline' }: { header?: Re
                 <Txt size="lg" weight="800">{t9('st.myChannels')}</Txt>
                 <Txt size="xs" muted>{t9('st.myChannelsSub')}</Txt>
               </View>
-              <Pressable onPress={() => router.push('/channels' as never)} accessibilityRole="link" hitSlop={8} style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+              <Pressable onPress={() => router.push('/channels?owned=1' as never)} accessibilityRole="link" hitSlop={8} style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
                 <Txt size="sm" weight="700" color={BRAND.purple}>{t9('st.manage')}</Txt>
                 <Ionicons name="chevron-forward" size={16} color={BRAND.purple} />
               </Pressable>
             </Row>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10, paddingVertical: 2, paddingRight: 4 }}>
               {owned.map((c) => {
-                const latest = channelFeed.data?.find((f) => f.channelId === c.id)?.latestAt
+                const latest = latestOwn(c.id)
                 return (
                   <View key={c.id} style={{ width: 128, alignItems: 'center', gap: 4, paddingTop: 12, paddingBottom: 10, paddingHorizontal: 8, borderRadius: 18, backgroundColor: t.colors.glassCard, borderWidth: 1, borderColor: t.colors.glassBorder }}>
                     <Pressable onPress={() => router.push({ pathname: '/channel-status', params: { id: c.id } } as never)} accessibilityRole="button" accessibilityLabel={c.name} style={{ alignItems: 'center', gap: 4 }}>
@@ -241,8 +240,8 @@ export function StatusList({ header, onCompose, menu = 'inline' }: { header?: Re
           </View>
         )}
 
-        {/* Owner's picture: "Recent Updates" with All / Contacts / Channels on the same line. */}
-        <Row style={{ alignItems: 'center', marginTop: 4 }}>
+        {/* Owner's picture: "Recent Updates" with All / Contacts / Channels on the same line (30 Dec: only once there is one). */}
+        {anyStatus && <Row style={{ alignItems: 'center', marginTop: 4 }}>
           <Txt size="lg" weight="800" style={{ flex: 1 }}>{t9('st.recent')}</Txt>
           <Row gap={6}>
             {(['all', 'contacts', 'channels'] as StatusFilter[]).map((f) => (
@@ -252,28 +251,17 @@ export function StatusList({ header, onCompose, menu = 'inline' }: { header?: Re
               </Pressable>
             ))}
           </Row>
-        </Row>
+        </Row>}
         {/* 23 Dec (tester row 20): followed channels' new posts, automatically. */}
         {showChannels && <ChannelUpdates bare />}
-        {filter === 'channels' && (channelFeed.data?.length ?? 0) === 0 && <Txt size="sm" muted style={{ textAlign: 'center', paddingVertical: 16 }}>{t9('st.noneHere')}</Txt>}
+        {anyStatus && filter === 'channels' && (channelFeed.data?.length ?? 0) === 0 && <Txt size="sm" muted style={{ textAlign: 'center', paddingVertical: 16 }}>{t9('st.noneHere')}</Txt>}
         {!showContacts ? null : feed.isLoading ? (
           <View style={{ paddingVertical: 40 }}><ActivityIndicator color={t.colors.primary} /></View>
         ) : feed.isError && !feed.data ? (
           <View style={{ height: 260 }}><Empty icon="cloud-offline-outline" title={fx('fxh.loadFailed')} message={fx('fxh.loadFailedHint')} actionTitle={fx('fxh.retry')} onAction={() => void feed.refetch()} /></View>
         ) : groups.length === 0 ? (
-          <>
-            <View style={{ alignItems: 'center', paddingTop: 6, gap: 6 }}>
-              <EmptyOrbit />
-              <Txt size="md" weight="800" style={{ textAlign: 'center' }}>{lk('lk.st.noneTitle')}</Txt>
-              <Txt size="sm" muted style={{ textAlign: 'center', paddingHorizontal: 10 }}>{lk('lk.st.noneBody')}</Txt>
-            </View>
-            <Pressable onPress={() => router.push('/invite' as never)} accessibilityRole="button" style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 16, backgroundColor: t.colors.glassCard, borderWidth: 1, borderColor: t.colors.glassBorder }, pressed && { opacity: 0.8 }]}>
-              <View style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: t.colors.accentSoft, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="person-add" size={19} color={BRAND.purple} /></View>
-              <View style={{ flex: 1 }}><Txt weight="800" size="md">{lk('lk.st.inviteTitle')}</Txt><Txt size="sm" muted>{lk('lk.st.inviteBody')}</Txt></View>
-              <LinearGradient colors={t.colors.accentGradient} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={{ height: 34, paddingHorizontal: 16, borderRadius: 17, justifyContent: 'center' }}><Txt size="sm" weight="800" color="#fff">{lk('lk.invite.btn')}</Txt></LinearGradient>
-            </Pressable>
-            {!anyStatus && quickRow}
-          </>
+          // 30 Dec (owner): with no status at all only "Add status" stays - no picture, Invite or Photo/Video/Text/Voice.
+          null
         ) : (
           <>
             {recent.length > 0 && <>
@@ -284,7 +272,6 @@ export function StatusList({ header, onCompose, menu = 'inline' }: { header?: Re
                 <Txt size="sm" muted>{lk('lk.st.tapHint')}</Txt>
               </View>
             </>}
-            {!anyStatus && quickRow}
             {seen.length > 0 && <>
               {sectionHead(lk('lk.st.viewed'), () => setAllSeen((v) => !v), allSeen)}
               {allSeen ? seen.map(renderGroup) : ringRow(seen)}
@@ -311,22 +298,17 @@ export function StatusList({ header, onCompose, menu = 'inline' }: { header?: Re
       </View>
     </ScrollView>
     <ComposeStatus visible={!!channelCompose} channel={channelCompose ?? undefined} initialMode="image" onClose={() => setChannelCompose(null)}
-      onPosted={() => { setChannelCompose(null); void channelFeed.refetch() }} />
+      onPosted={() => { const posted = channelCompose?.id; setChannelCompose(null); void channelFeed.refetch(); if (posted) void qc.invalidateQueries({ queryKey: ['channel-status-own', posted] }) }} />
     </View>
   )
 }
 
-/** The empty-state picture: glowing dashed rings around a person, like the reference. */
-function EmptyOrbit() {
-  const t = useTheme()
-  return (
-    // 23 Dec (owner: Status looked much bigger than the rest of the app): a smaller empty-state picture.
-    <View style={{ width: 96, height: 96, alignItems: 'center', justifyContent: 'center' }}>
-      <View style={{ position: 'absolute', width: 94, height: 94, borderRadius: 47, borderWidth: 2, borderStyle: 'dashed', borderColor: 'rgba(168,85,247,0.75)' }} />
-      <View style={{ position: 'absolute', width: 72, height: 72, borderRadius: 36, borderWidth: 1, borderStyle: 'dashed', borderColor: 'rgba(168,85,247,0.45)' }} />
-      <View style={{ width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(76,29,149,0.35)', borderWidth: 2, borderColor: BRAND.purple, shadowColor: BRAND.violet, shadowOpacity: 0.8, shadowRadius: 14, elevation: 8 }}>
-        <Ionicons name="person-outline" size={26} color={t.colors.text} />
-      </View>
-    </View>
-  )
+/** 30 Dec: the newest live status of my channel — from the feed or from the channel's own list (expired ones don't count). */
+export function latestLiveStatus(feedLatest: string | null, statuses: { createdAt: string; expiresAt: string }[] | undefined, now: number): string | null {
+  let best = feedLatest
+  for (const st of statuses ?? []) {
+    if (Date.parse(st.expiresAt) <= now) continue
+    if (!best || Date.parse(st.createdAt) > Date.parse(best)) best = st.createdAt
+  }
+  return best
 }

@@ -115,7 +115,7 @@ assert.deepEqual(tabMenuItems('groups'), ['createGroup', 'groupSettings', 'group
 assert.equal(tabMenuRoute('createGroup'), '/new-group'); assert.equal(tabMenuRoute('groupInvites'), '/group-invites')
 const ch = read('src/app/channels.tsx')
 assert.ok(ch.includes("'/channel-new'") && ch.includes("'/settings/channels'"), 'Channels ⋮ → Create Channel, Channels Settings')
-assert.ok(ch.includes('categoryFilter(prefs.categories)') && ch.includes('sortChannels(') && ch.includes('numColumns={card ? 2 : 1}') && ch.includes('useState<Tab>(prefs.view)'))
+assert.ok(ch.includes('categoryFilter(prefs.categories)') && ch.includes('sortChannels(') && ch.includes('numColumns={card ? 2 : 1}') && ch.includes("useState<Tab>(ownedOnly ? 'mine' : prefs.view)"))
 const home = read('src/app/(tabs)/index.tsx')
 assert.ok(home.includes('sortGroups(') && home.includes('groupPrefs.showMembers') && home.includes('key="group-cards"') && home.includes("circlePrefs.view === 'all'") && home.includes("list={circlePrefs.display === 'list'}"))
 assert.ok(read('src/features/chat/attachments.ts').includes('spaceAllowsAutoDownload(useSpacePrefs.getState()[space].autoDl, network)'))

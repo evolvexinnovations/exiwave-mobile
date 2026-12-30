@@ -16,8 +16,10 @@ const read = (p: string) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8
   for (const id of ['general', 'chats', 'account', 'storage', 'help']) assert.ok(sec.includes(`case '${id}':`), id)
   const rows = ["'settings.gamesEntertainment'", "'settings.professionalMode'", "'settings.saveMedia'", "'settings.blockScreenshots'", "'/settings/appearance'", "'/settings/language'", "'/stickers'",
     "'/settings/change-number'", "'/settings/accounts'", "'/settings/passkeys'", "'/settings/transfer'",
-    "'/settings/backup'", "'/settings/storage'", "'/settings/media'", 'exportData()', 'privacy.html', 'terms.html', 'contact.html', 'deleteAccount', 'cv.review']
+    "'/settings/backup'", "'/settings/storage'", "'/settings/media'", 'privacy.html', 'terms.html', 'contact.html', 'deleteAccount', 'cv.review']
   for (const r of rows) assert.ok(sec.includes(r), 'still there: ' + r)
+  // 30 Dec (owner): "Export my data" removed from Settings → Storage.
+  assert.ok(!sec.includes("settings.exportData") && !sec.includes('exportData()'), 'Export my data is gone')
   // 21 Dec (tester row 12): Edit profile left the Account page; the Settings profile card opens it.
   assert.ok(!sec.includes("'/settings/profile'") && read('src/app/settings/index.tsx').includes("router.push('/settings/profile')"))
   // 21 Dec (tester row 13): Username moved into Edit Profile (below Name); the screen route still works.

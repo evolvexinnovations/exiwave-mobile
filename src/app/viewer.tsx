@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { useExiAvailable } from '../features/exi/useExiAvailable'
 import { deleteLocal } from '../features/chat/localMedia'
 import { View, Image, Pressable, Animated, PanResponder, Dimensions, Share, StatusBar, Modal, Platform, ToastAndroid, Alert, FlatList, ActivityIndicator, useWindowDimensions } from 'react-native'
 import * as MediaLibrary from 'expo-media-library/legacy'
@@ -59,7 +60,9 @@ export default function MediaViewer() {
   useEffect(() => () => { if (viewOnce && tid) { try { deleteLocal(tid, fname || undefined) } catch { /* already gone */ } } }, [viewOnce, tid, fname])
   const isVideo = (mime ?? '').startsWith('video/')
   const isImage = !isVideo
-  const items = plainPic ? [] : viewerMenu({ image: isImage, mine: !!msg?.fromMe, hasMessage: !!msg, viewOnce })
+  // 30 Dec (owner): "Ask Exi" only for people who have Exi.
+  const exiOn = useExiAvailable().shown
+  const items = (plainPic ? [] : viewerMenu({ image: isImage, mine: !!msg?.fromMe, hasMessage: !!msg, viewOnce })).filter((k) => exiOn || k !== 'exi')
   const toast = (t: string) => { if (Platform.OS === 'android') ToastAndroid.show(t, ToastAndroid.SHORT); else Alert.alert(t) }
   const back = (action: ViewerAction) => { setMenuOpen(false); if (ck && mid) useViewerAction.getState().request(ck, mid, action); router.back() }
   async function share() {

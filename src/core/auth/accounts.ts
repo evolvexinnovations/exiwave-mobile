@@ -32,14 +32,37 @@ export async function listAccounts(): Promise<SavedAccount[]> {
 }
 async function saveList(list: SavedAccount[]) { await SecureStore.setItemAsync(LIST_KEY, JSON.stringify(list.slice(0, MAX_ACCOUNTS)), opts) }
 
+/** 30 Dec: the account to open when this one signs out (the other saved one), if any (pure; tested). */
+export function otherAccount(list: SavedAccount[], currentUserId: string | null | undefined): SavedAccount | null {
+  return list.find((a) => a.userId !== currentUserId) ?? null
+}
+
 /** Called after every successful sign-in: remember this account in the list. */
 export async function rememberAccount(a: SavedAccount): Promise<void> {
   const list = (await listAccounts()).filter((x) => x.userId !== a.userId)
   await saveList([a, ...list])
 }
 export async function updateAccountName(userId: string, name: string): Promise<void> {
-  const list = await listAccounts()
-  if (list.some((x) => x.userId === userId && x.name !== name)) await saveList(list.map((x) => (x.userId === userId ? { ...x, name } : x)))
+  await updateAccountInfo(userId, { name })
+}
+
+/**
+ * 30 Dec (owner: "when i change my number … number is not changing" on Settings → Accounts): the list keeps the
+ * number from sign-in, so after Change number it must be updated too. The changed list, or null when nothing changed
+ * (pure; tested).
+ */
+export function withAccountInfo(list: SavedAccount[], userId: string, info: { name?: string; phone?: string }): SavedAccount[] | null {
+  const name = info.name?.trim() || undefined, phone = info.phone?.trim() || undefined
+  const i = list.findIndex((x) => x.userId === userId)
+  if (i < 0) return null
+  const cur = list[i]
+  const next = { ...cur, ...(name ? { name } : {}), ...(phone ? { phone } : {}) }
+  if (next.name === cur.name && next.phone === cur.phone) return null
+  return list.map((x, j) => (j === i ? next : x))
+}
+export async function updateAccountInfo(userId: string, info: { name?: string; phone?: string }): Promise<void> {
+  const next = withAccountInfo(await listAccounts(), userId, info)
+  if (next) await saveList(next)
 }
 export async function forgetAccount(userId: string): Promise<void> {
   await saveList((await listAccounts()).filter((x) => x.userId !== userId))
@@ -61,10 +84,11 @@ async function park(uid: string): Promise<void> {
   await AsyncStorage.setItem(OWNER_KEY, '').catch(() => {})
 }
 
-/** Bring an account back: its data first, then its tokens into the main slot. */
-async function unpark(uid: string): Promise<boolean> {
-  const refresh = await SecureStore.getItemAsync(slot(uid, 'refresh'), opts)
-  if (!refresh) return false
+/**
+ * An account's parked chats and settings back into the main slot (no tokens). 30 Dec: also used when an account that
+ * was signed out while the other one stayed open signs in again, so its chats come back as after a normal sign-out.
+ */
+export async function restoreParkedData(uid: string): Promise<void> {
   const pairs = await AsyncStorage.multiGet(PER_ACCOUNT_KEYS.map((k) => stashKey(uid, k))).catch(() => [] as readonly [string, string | null][])
   const back = pairs.filter(([, v]) => v != null).map(([k, v]) => [k.slice(stashKey(uid, '').length), v as string] as [string, string])
   if (back.length) await AsyncStorage.multiSet(back)
@@ -72,6 +96,13 @@ async function unpark(uid: string): Promise<boolean> {
   const { restoreMessages } = await import('../../features/chat/persistence')
   await restoreMessages(uid).catch(() => {})
   await AsyncStorage.setItem(OWNER_KEY, uid).catch(() => {})
+}
+
+/** Bring an account back: its data first, then its tokens into the main slot. */
+async function unpark(uid: string): Promise<boolean> {
+  const refresh = await SecureStore.getItemAsync(slot(uid, 'refresh'), opts)
+  if (!refresh) return false
+  await restoreParkedData(uid)
   await tokenStorage.save({ refreshToken: refresh, accessToken: await SecureStore.getItemAsync(slot(uid, 'access'), opts), userId: uid, deviceId: await SecureStore.getItemAsync(slot(uid, 'device'), opts) })
   return true
 }

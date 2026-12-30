@@ -442,6 +442,14 @@ export function openFromPush(data: PushData | undefined) {
       router.push(channelId ? ({ pathname: '/channel-status', params: { id: channelId } } as never) : ('/channels' as never))
       return
     }
+    case 'channel.admin-invite': {
+      // 30 Dec (owner): "Channel admin invite" → the invite (Accept invite / View channel).
+      const inviteId = (data as { inviteId?: string }).inviteId
+      router.push(inviteId ? ({ pathname: '/channel-admin-invite', params: { id: inviteId } } as never) : ('/channels' as never))
+      return
+    }
+    case 'channel.admin-accepted':
+    case 'channel.ownership':
     case 'channel.post': {
       const channelId = (data as { channelId?: string }).channelId
       router.push(channelId ? ({ pathname: '/channel/[id]', params: { id: channelId } } as never) : ('/channels' as never))

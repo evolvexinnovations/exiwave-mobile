@@ -6,7 +6,7 @@ import { useTheme, FEATURE, BRAND } from '../../ui/theme'
 import { useAppPrefs } from '../../core/prefs/appPrefs'
 import { useExiT, type ExiKey } from '../../core/i18n/extra/exi'
 import { useCapabilities, CAP_ORDER, type CapId, type CapState } from './capabilities'
-import { heyExiChecks, openOverlaySettings, requestBatteryExemption } from './wake'
+import { heyExiChecks, openOverlaySettings, requestBatteryExemption, HEY_EXI_OFFERED } from './wake'
 import { openExactAlarmSettings } from './alarms'
 
 /**
@@ -103,7 +103,7 @@ export function SetupPanel({ onDone, firstRun, name }: { onDone?: () => void; fi
         <CapRow cap={caps.chats} busy={busy === 'chats'} onEnable={() => run('chats', true)} onDisable={() => run('chats', false)} />
         {caps.heyExi.implemented && (
           <>
-            <CapRow cap={caps.heyExi} busy={busy === 'heyExi'} onEnable={() => run('heyExi', true)} onDisable={() => run('heyExi', false)} />
+            {HEY_EXI_OFFERED && <CapRow cap={caps.heyExi} busy={busy === 'heyExi'} onEnable={() => run('heyExi', true)} onDisable={() => run('heyExi', false)} />}
             {heyPct !== null && <Txt size="xs" muted style={{ paddingBottom: 8 }}>{x('exi.heyExi.downloading')} {heyPct}%</Txt>}
             {caps.heyExi.enabled && (
               <View style={{ gap: 8, paddingBottom: 10 }}>

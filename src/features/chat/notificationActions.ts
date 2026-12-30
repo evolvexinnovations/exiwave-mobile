@@ -30,6 +30,7 @@ export function handleChatNotificationResponse(r: ResponseLike): boolean {
 
 async function run(action: NonNullable<ReturnType<typeof parseChatAction>>, notificationId: string): Promise<void> {
   try {
+    if (useAuthStore.getState().status === 'switching') return
     if (useAuthStore.getState().status !== 'signedIn') await bootstrapSession()
     if (useAuthStore.getState().status !== 'signedIn') return
     const store = useMessageStore.getState()

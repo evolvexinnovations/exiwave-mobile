@@ -245,7 +245,8 @@ export const useCallStore = create<CallState>((set, get) => ({
       if (on && !(Platform.OS === 'android' && Number(Platform.Version) >= 34)) ExiCalls.startScreenShareService(parNow('par.call.sharing'))
       const r = await lk.setScreenShare(on)
       if (r !== 'on') ExiCalls.stopScreenShareService()
-      set({ screenSharing: r === 'on' })
+      // 30 Dec (owner screenshot): an earlier "couldn't start" note stayed up while sharing worked - cleared once it's on.
+      set(r === 'on' ? { screenSharing: true, notice: null } : { screenSharing: false })
       // TC-126: say why sharing didn't start (never a silent failure).
       if (on && r === 'denied') set({ notice: callNow('share.denied') })
       else if (on && r === 'failed') set({ notice: callNow('share.failed') })
@@ -434,6 +435,8 @@ export const useCallStore = create<CallState>((set, get) => ({
   },
 
   async hangUp() {
+    // 30 Dec (owner: "Call declined" stayed on screen): End on a call that has already ended just closes the screen.
+    if (get().phase === 'ended') { get().reset(); return }
     const { call, session, lk, group } = get()
     void sendQualityReport(get)
     stopStats()
@@ -627,6 +630,7 @@ function stopNativeRinging(callId: string) {
  */
 let incomingTimer: ReturnType<typeof setInterval> | null = null
 let incomingSub: { remove: () => void } | null = null
+let phoneTimer: ReturnType<typeof setInterval> | null = null
 function startIncomingWatch(callId: string) {
   stopIncomingWatch()
   const check = () => {
@@ -640,9 +644,22 @@ function startIncomingWatch(callId: string) {
   }
   incomingTimer = setInterval(check, INCOMING_CHECK_MS)
   incomingSub = AppState.addEventListener('change', (st) => { if (st === 'active') check() })
+  // 30 Dec (owner: after a normal phone call the ExiWave ring was still heard): a phone call answered while this
+  // rings → stop ringing at once and tell the caller "On another call" (it used to ring on silently underneath).
+  phoneTimer = setInterval(() => {
+    const s = useCallStore.getState()
+    if (s.phase !== 'incoming' || s.call?.id !== callId) return
+    if (incomingWhile(ExiCalls.phoneCallState()) !== 'busy') return
+    stopIncomingWatch()
+    callAudio.stop()
+    void dismissCallNotifications(callId)
+    callsApi.decline(callId, 'BUSY').catch(() => {})
+    s.reset()
+  }, 1000)
 }
 function stopIncomingWatch() {
   if (incomingTimer) { clearInterval(incomingTimer); incomingTimer = null }
+  if (phoneTimer) { clearInterval(phoneTimer); phoneTimer = null }
   incomingSub?.remove(); incomingSub = null
 }
 

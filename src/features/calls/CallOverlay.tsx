@@ -1,4 +1,4 @@
-import { createElement, useEffect, useRef, useState } from 'react'
+import { createContext, createElement, useContext, useEffect, useRef, useState } from 'react'
 import { useR5T } from '../../core/i18n/extra/r1205'
 import { View, Pressable, ActivityIndicator, Modal, ScrollView, Platform, useWindowDimensions, Animated, AppState, Dimensions, PanResponder, Easing, type LayoutChangeEvent } from 'react-native'
 import { LinearGradient } from 'expo-linear-gradient'
@@ -151,10 +151,18 @@ export function CallOverlay() {
   }, [pip])
   if (phase === 'idle') return null
   if (phase === 'incoming') {
+    // 30 Dec (owner: phone off → a call showed the chat list for a second before the call): the call screen appears
+    // at once (no slide-in), and the app itself is covered with the call's background in case the popup window
+    // comes up a moment after the app over the lock screen — the chat list never shows in between.
     return (
-      <Modal visible animationType="slide" presentationStyle="fullScreen" onRequestClose={() => {}}>
-        <IncomingCall />
-      </Modal>
+      <>
+        <View pointerEvents="none" style={[FILL, { zIndex: 5000, elevation: 60 }]}>
+          <LinearGradient colors={['#1A1142', '#0B0B22', '#05040F']} style={FILL} />
+        </View>
+        <Modal visible animationType="none" presentationStyle="fullScreen" onRequestClose={() => {}}>
+          <IncomingCall />
+        </Modal>
+      </>
     )
   }
   // The call keeps running while minimised; a bar on top of the app brings it back. Captions live
@@ -477,6 +485,25 @@ function PipOffNote() {
 const ROUTE_ICON: Record<AudioRoute, keyof typeof Ionicons.glyphMap> = { earpiece: 'phone-portrait-outline', speaker: 'volume-high', headset: 'headset', bluetooth: 'bluetooth' }
 const GRADIENT = ['#0B0B22', '#1A1142', '#0A0A17'] as const
 const SHADOW = { textShadowColor: 'rgba(0,0,0,0.6)', textShadowRadius: 8 } as const
+/**
+ * 30 Dec (owner: "group calls ui is not updated yet, voice and video calls as well"; "when screen is shared ui is
+ * changing"): every call screen uses the approved voice-call look — the app's Light / Dark colours and round
+ * buttons with a label. Over a full-screen video the buttons stay dark glass so they read on any picture.
+ */
+type CallSurface = 'theme' | 'video'
+const CallSurfaceContext = createContext<CallSurface>('video')
+function useCallLook(surface: CallSurface) {
+  const th = useTheme()
+  const light = !th.dark && surface === 'theme'
+  return {
+    light,
+    fg: surface === 'video' ? '#fff' : th.colors.text,
+    sub: surface === 'video' ? '#CBD5E1' : th.colors.textMuted,
+    gradient: (light ? ['#EAE4FF', '#F6F3FF', '#FFFFFF'] : ['#1A1142', '#0B0B22', '#05040F']) as unknown as readonly [string, string, string],
+    tileBg: light ? 'rgba(20,16,60,0.06)' : 'rgba(255,255,255,0.06)',
+    chipBg: light ? 'rgba(20,16,60,0.06)' : 'rgba(255,255,255,0.12)'
+  }
+}
 /** A shared screen's own box: between the header and the controls, never under them. */
 /** The middle region of the screen-share layout: everything between the header and the controls (TC-341). */
 const SHARE_AREA = { flex: 1, marginHorizontal: 8, marginTop: 8, marginBottom: 10, alignItems: 'center', justifyContent: 'center' } as const
@@ -699,13 +726,17 @@ function GroupCallScreen() {
   const main = other ? participantVideos[other] ?? null : null
   const mode = other ? mainVideoMode(main?.source) : 'none'
   const selfRef = media === 'VIDEO' && cameraOn ? localVideo : null
+  // 30 Dec: the approved call look (theme colours) unless a video fills the screen.
+  const surface: CallSurface = mode === 'fill' ? 'video' : 'theme'
+  const look = useCallLook(surface)
   return (
+    <CallSurfaceContext.Provider value={surface}>
     <View style={{ flex: 1, backgroundColor: '#0A0A17' }}>
-      {mode === 'fill' && main ? <LkVideo trackRef={main} zOrder={0} style={FILL} fullScreen /> : <LinearGradient colors={GRADIENT} style={FILL} />}
-      <MinimizeButton />
+      {mode === 'fill' && main ? <LkVideo trackRef={main} zOrder={0} style={FILL} fullScreen /> : <LinearGradient colors={look.gradient} style={FILL} />}
+      <MinimizeButton light={look.light} />
       <View style={{ paddingTop: 54, paddingHorizontal: 64, alignItems: 'center', gap: 4 }}>
-        <Txt size="xl" weight="800" color="#fff" numberOfLines={1} style={mode === 'fill' ? SHADOW : undefined}>{group?.title ?? g.data?.name ?? tr('call.groupIncoming')}</Txt>
-        <Txt color="#CBD5E1" size="sm" style={mode === 'fill' ? SHADOW : undefined}>{error ? error : phase === 'ended' ? tr('call.ended') : `${elapsed} · ${others.length + 1} ${tr('call.inCall')}`}</Txt>
+        <Txt size="xl" weight="800" color={look.fg} numberOfLines={1} style={mode === 'fill' ? SHADOW : undefined}>{group?.title ?? g.data?.name ?? tr('call.groupIncoming')}</Txt>
+        <Txt color={look.sub} size="sm" style={mode === 'fill' ? SHADOW : undefined}>{error ? error : phase === 'ended' ? tr('call.ended') : `${elapsed} · ${others.length + 1} ${tr('call.inCall')}`}</Txt>
         {groupOnHold && phase === 'active' && <Txt size="xs" weight="700" color="#FBBF24">{cxNow('cx.onHoldMe')}</Txt>}
         {!!groupNotice && phase === 'active' && <Txt size="xs" color="#FBBF24" style={{ textAlign: 'center' }}>{groupNotice}</Txt>}
       </View>
@@ -715,14 +746,14 @@ function GroupCallScreen() {
             // Their camera is off or not there yet: their photo instead of a black area.
             <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 }}>
               <AvatarWithReactions name={nameOf(other)} id={other} size={120} who={other} me={selfRef ? undefined : me} />
-              <Txt size="lg" weight="700" color="#fff" numberOfLines={1}>{nameOf(other)}</Txt>
+              <Txt size="lg" weight="700" color={look.fg} numberOfLines={1}>{nameOf(other)}</Txt>
               {media === 'VIDEO' && <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}><Ionicons name="videocam-off-outline" size={14} color="#94A3B8" /><Txt size="xs" color="#94A3B8">{rc('rcall.cameraOff')}</Txt></View>}
             </View>
           )}
           {!other && (
             <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 }}>
-              <ActivityIndicator color="#CBD5E1" />
-              <Txt size="sm" color="#CBD5E1">{rc('rcall.waiting')}</Txt>
+              <ActivityIndicator color={look.sub} />
+              <Txt size="sm" color={look.sub}>{rc('rcall.waiting')}</Txt>
             </View>
           )}
           {mode === 'boxed' && main && <ShareStage trackRef={main} who={other} name={other ? nameOf(other) : ''} />}
@@ -737,7 +768,7 @@ function GroupCallScreen() {
             const ref = mine ? selfRef : participantVideos[id]
             const label = mine ? tr('call.you') : nameOf(id)
             return (
-              <View key={id} style={{ width: cols === 1 ? '100%' : '48%', height: tiles.length <= 4 ? '48%' : '31%', borderRadius: 18, overflow: 'hidden', backgroundColor: 'rgba(255,255,255,0.06)', alignItems: 'center', justifyContent: 'center' }}>
+              <View key={id} style={{ width: cols === 1 ? '100%' : '48%', height: tiles.length <= 4 ? '48%' : '31%', borderRadius: 18, overflow: 'hidden', backgroundColor: look.tileBg, borderWidth: 1, borderColor: look.light ? 'rgba(91,33,182,0.12)' : 'rgba(255,255,255,0.08)', alignItems: 'center', justifyContent: 'center' }}>
                 {ref ? <LkVideo trackRef={ref} mirror={mine} style={FILL} /> : <PeerAvatar name={label} id={id} size={72} />}
                 <View style={{ position: 'absolute', left: 10, bottom: 8, backgroundColor: 'rgba(0,0,0,0.45)', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3 }}>
                   <Txt size="xs" color="#fff" weight="600">{label}</Txt>
@@ -766,6 +797,7 @@ function GroupCallScreen() {
       <RouteSheet visible={routeSheet} routes={routes} current={route} onPick={(r) => { setRoute(r); setRouteSheet(false) }} onClose={() => setRouteSheet(false)} />
       <AvatarReactionLayer />
     </View>
+    </CallSurfaceContext.Provider>
   )
 }
 
@@ -805,22 +837,28 @@ function OneToOneCall() {
   const offerMessage = phase === 'ended' && !error && !!peerId && canLeaveMessage({ outgoing: isOutgoing, isGroup: false, endReason, connected: connectedOnce || remoteJoined })
   const boxed = mode === 'boxed'
   const overVideo = mode === 'fill' ? SHADOW : undefined
+  // 30 Dec: the approved call look (theme colours) unless a video fills the screen.
+  const surface: CallSurface = mode === 'fill' ? 'video' : 'theme'
+  const look = useCallLook(surface)
 
   // 29 Dec (tester rows 52–53): a voice call (no video showing) has its own screen in the app's theme.
-  if (media !== 'VIDEO' && mode === 'none') {
+  // 30 Dec (owner: "when screen is shared ui is changing"): it stays that screen when the other person shares their
+  // screen — the shared screen takes the photo's place.
+  if (media !== 'VIDEO' && (mode === 'none' || (boxed && !!remoteVideo))) {
     return <VoiceCallScreen name={name} subtitle={who.subtitle} status={status} peerId={peerId} myId={myId} connected={connected} offerMessage={offerMessage}
-      routeSheet={routeSheet} setRouteSheet={setRouteSheet} multiRoute={multiRoute} />
+      routeSheet={routeSheet} setRouteSheet={setRouteSheet} multiRoute={multiRoute} share={boxed ? remoteVideo : null} />
   }
 
   return (
+    <CallSurfaceContext.Provider value={surface}>
     <View style={{ flex: 1, backgroundColor: '#0A0A17' }}>
       {mode === 'fill'
         ? (lk && remoteVideo
             ? <LkVideo trackRef={remoteVideo} zOrder={0} style={FILL} fullScreen />
             : <RtcVideo url={remoteStreamUrl!} zOrder={0} style={FILL} />)
-        : <CallBackdrop peerId={peerId} />}
+        : <LinearGradient colors={look.gradient} style={FILL} />}
 
-      <MinimizeButton />
+      <MinimizeButton light={look.light} />
 
       {/* Call area between the top and the controls */}
       <View style={{ flex: 1 }}>
@@ -830,11 +868,11 @@ function OneToOneCall() {
           : { alignItems: 'center', paddingTop: boxed ? insets.top + 14 : Math.max(60, insets.top + 16), gap: boxed ? 4 : 10, paddingHorizontal: 64 }}>
           {mode === 'none' && <AvatarWithReactions name={name} id={peerId ?? 'x'} size={140} who={peerId ?? 'x'} me={myId} />}
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, maxWidth: '90%' }}>
-            <Txt size={boxed ? 'lg' : 'xxl'} weight="800" color="#fff" numberOfLines={1} style={[overVideo, { flexShrink: 1 }]}>{name}</Txt>
+            <Txt size={boxed ? 'lg' : 'xxl'} weight="800" color={look.fg} numberOfLines={1} style={[overVideo, { flexShrink: 1 }]}>{name}</Txt>
             <VerifiedMark userId={peerId} size={boxed ? BADGE_SIZE.header : BADGE_SIZE.profile} />
           </View>
-          {!boxed && !!who.subtitle && <Txt size="sm" color="#94A3B8" numberOfLines={1}>{who.subtitle}</Txt>}
-          <Txt color="#CBD5E1" size={boxed ? 'sm' : undefined} style={overVideo}>{status}</Txt>
+          {!boxed && !!who.subtitle && <Txt size="sm" color={look.sub} numberOfLines={1}>{who.subtitle}</Txt>}
+          <Txt color={look.sub} size={boxed ? 'sm' : undefined} style={overVideo}>{status}</Txt>
           {!!notice && phase === 'active' && <Txt size="xs" color="#FBBF24" style={{ textAlign: 'center' }}>{notice}</Txt>}
           {phase === 'active' && connected && (quality === 'weak' || quality === 'poor') && (
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -844,8 +882,8 @@ function OneToOneCall() {
           )}
           {phase === 'active' && !boxed && (
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <Ionicons name="lock-closed" size={13} color="#94A3B8" />
-              <Txt size="xs" color="#94A3B8">{tr(lk ? 'call.encLiveKit' : 'call.encDtls')}</Txt>
+              <Ionicons name="lock-closed" size={13} color={look.sub} />
+              <Txt size="xs" color={look.sub} style={overVideo}>{tr(lk ? 'call.encLiveKit' : 'call.encDtls')}</Txt>
             </View>
           )}
           {!!hold && phase === 'active' && (
@@ -877,7 +915,7 @@ function OneToOneCall() {
         {selfVisible && <SelfPreview trackRef={lk ? localVideo : null} url={lk ? null : localStreamUrl} who={myId} small={boxed} top={mode === 'fill' ? Math.max(60, insets.top + 16) + 96 : insets.top + 64} />}
       </View>
 
-      {offerMessage && <LeaveMessage peerId={peerId!} />}
+      {offerMessage && <LeaveMessage peerId={peerId!} light={look.light} />}
 
       {/* Controls: their own region at the bottom, above the system navigation bar (TC-341). */}
       <View style={{ paddingBottom: Math.max(insets.bottom + 16, 32), paddingTop: boxed ? 0 : 8, gap: boxed ? 18 : 26 }}>
@@ -901,6 +939,7 @@ function OneToOneCall() {
       <RouteSheet visible={routeSheet} routes={routes} current={route} onPick={(r) => { setRoute(r); setRouteSheet(false) }} onClose={() => setRouteSheet(false)} />
       <AvatarReactionLayer />
     </View>
+    </CallSurfaceContext.Provider>
   )
 }
 
@@ -909,9 +948,11 @@ function OneToOneCall() {
  * six controls in two rows (Mute, React, Video call / Speaker, Share screen, Message) and End call at the bottom.
  * Colours follow the app's Light / Dark theme; the layout stays the same in both.
  */
-function VoiceCallScreen({ name, subtitle, status, peerId, myId, connected, offerMessage, routeSheet, setRouteSheet, multiRoute }: {
+function VoiceCallScreen({ name, subtitle, status, peerId, myId, connected, offerMessage, routeSheet, setRouteSheet, multiRoute, share }: {
   name: string; subtitle?: string | null; status: string; peerId: string | null; myId: string; connected: boolean; offerMessage: boolean
   routeSheet: boolean; setRouteSheet: (v: boolean) => void; multiRoute: boolean
+  /** 30 Dec: the other person's shared screen — shown where the photo was; the rest of the screen stays the same. */
+  share?: TrackRef | null
 }) {
   const th = useTheme()
   const t9 = useT1229()
@@ -921,6 +962,9 @@ function VoiceCallScreen({ name, subtitle, status, peerId, myId, connected, offe
   const insets = useSafeAreaInsets()
   const { phase, lk, muted, speakerOn, toggleMute, toggleSpeaker, hangUp, routes, route, setRoute, screenSharing, toggleScreenShare, switchToVideo, setMinimized, notice } = useCallStore()
   const [reacting, setReacting] = useState(false)
+  // 30 Dec: while I share one app and it isn't on my screen, the other person sees nothing - say so here too.
+  const shareHidden = useCallStore((st) => st.shareHidden)
+  const c1201 = useCall1201T()
   const light = !th.dark
   const fg = th.colors.text
   const sub = th.colors.textMuted
@@ -946,6 +990,19 @@ function VoiceCallScreen({ name, subtitle, status, peerId, myId, connected, offe
     <View style={{ flex: 1, backgroundColor: th.colors.bg }}>
       <LinearGradient colors={light ? ['#EAE4FF', '#F6F3FF', '#FFFFFF'] : ['#1A1142', '#0B0B22', '#05040F']} style={FILL} />
       <MinimizeButton light={light} />
+      {share ? (
+        <View style={{ flex: 1, paddingTop: insets.top + 24 }}>
+          <View style={{ alignItems: 'center', gap: 4, paddingHorizontal: 72 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, maxWidth: '100%' }}>
+              <Txt size="lg" weight="800" color={fg} numberOfLines={1} style={{ flexShrink: 1 }}>{name}</Txt>
+              <VerifiedMark userId={peerId} size={BADGE_SIZE.header} />
+            </View>
+            <Txt size="sm" color={sub} weight="600">{status}</Txt>
+            {phase === 'active' && <ShareChip trackRef={share} name={name} />}
+          </View>
+          <ShareStage trackRef={share} who={peerId} name={name} />
+        </View>
+      ) : (
       <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, paddingHorizontal: 24, paddingTop: insets.top + 40 }}>
         <View style={{ padding: 5, borderRadius: 999, borderWidth: 2, borderColor: th.colors.glassBorder, backgroundColor: th.colors.accentSoft }}>
           <AvatarWithReactions name={name} id={peerId ?? 'x'} size={132} who={peerId ?? 'x'} me={myId} />
@@ -957,6 +1014,7 @@ function VoiceCallScreen({ name, subtitle, status, peerId, myId, connected, offe
         {!!subtitle && <Txt size="sm" color={sub} numberOfLines={1}>{subtitle}</Txt>}
         <Txt color={sub} weight="600">{status}</Txt>
         {!!notice && phase === 'active' && <Txt size="xs" color="#B45309" style={{ textAlign: 'center' }}>{notice}</Txt>}
+        {screenSharing && shareHidden && <Txt size="xs" weight="700" color="#B45309" style={{ textAlign: 'center' }}>{c1201('ss.meHidden')}</Txt>}
         {/* Owner's picture: "End-to-end encrypted call" in a pill with a line on each side. */}
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, alignSelf: 'stretch', marginTop: 4 }}>
           <View style={{ flex: 1, height: 1, backgroundColor: th.colors.glassBorder }} />
@@ -969,6 +1027,7 @@ function VoiceCallScreen({ name, subtitle, status, peerId, myId, connected, offe
         <ConnectionCard name={name.split(' ')[0]} />
         {!!peerId && <TileReactions who={peerId} />}
       </View>
+      )}
 
       {offerMessage && <LeaveMessage peerId={peerId!} light={light} />}
 
@@ -1029,15 +1088,22 @@ function RouteSheet({ visible, routes, current, onPick, onClose }: { visible: bo
 
 function CallAction({ icon, label, color, onPress, rotate, active, small }:
   { icon: keyof typeof Ionicons.glyphMap; label: string; color?: string; onPress: () => void; rotate?: boolean; active?: boolean; small?: boolean }) {
-  const size = small ? 56 : 68
-  const bg = color ?? (active ? '#fff' : 'rgba(255,255,255,0.14)')
-  const fg = color ? '#fff' : active ? '#0F172A' : '#fff'
+  // 30 Dec: same round buttons as the voice call screen (theme colours; dark glass over a full-screen video).
+  const th = useTheme()
+  const surface = useContext(CallSurfaceContext)
+  const look = useCallLook(surface)
+  const size = small ? 60 : 72
+  const bg = color ?? (active ? th.colors.primary : look.light ? '#FFFFFF' : 'rgba(255,255,255,0.14)')
+  const fg = color || active ? '#fff' : look.fg
   return (
-    <Pressable onPress={onPress} style={{ alignItems: 'center', gap: 8 }}>
-      <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: bg, alignItems: 'center', justifyContent: 'center' }}>
-        <Ionicons name={icon} size={small ? 24 : 30} color={fg} style={rotate ? { transform: [{ rotate: '135deg' }] } : undefined} />
+    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: !!active }}
+      style={({ pressed }) => [{ alignItems: 'center', gap: 8, minWidth: 72 }, pressed && { opacity: 0.7 }]}>
+      <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: bg, alignItems: 'center', justifyContent: 'center',
+        borderWidth: color ? 0 : 1, borderColor: active ? th.colors.primary : surface === 'video' ? 'rgba(255,255,255,0.18)' : th.colors.glassBorder,
+        shadowColor: color ?? '#5B21B6', shadowOpacity: color ? 0.45 : look.light ? 0.12 : 0, shadowRadius: color ? 12 : 8, shadowOffset: { width: 0, height: 3 }, elevation: color ? 6 : look.light ? 3 : 0 }}>
+        <Ionicons name={icon} size={small ? 26 : 32} color={fg} style={rotate ? { transform: [{ rotate: '135deg' }] } : undefined} />
       </View>
-      <Txt size="xs" color="#CBD5E1">{label}</Txt>
+      <Txt size="sm" weight={color ? '700' : '600'} color={look.fg} numberOfLines={1} style={surface === 'video' ? SHADOW : undefined}>{label}</Txt>
     </Pressable>
   )
 }
@@ -1049,31 +1115,32 @@ function ReactionBar() {
   const handUp = useCallReactions((s) => !!s.hands[myId])
   const r8 = useR8T()
   const [open, setOpen] = useState(false)
+  const look = useCallLook(useContext(CallSurfaceContext))
   if (!lk) return null
   return (
     <View style={{ flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 10, paddingHorizontal: 16 }}>
       {open
         ? CALL_REACTIONS.map((e) => (
           <Pressable key={e} onPress={() => sendCallData(lk, myId, { t: 'react', emoji: e })} accessibilityRole="button" accessibilityLabel={`${r8('r8.cr.react')} ${e}`} hitSlop={4}
-            style={({ pressed }) => [{ width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.12)' }, pressed && { transform: [{ scale: 1.15 }] }]}>
+            style={({ pressed }) => [{ width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center', backgroundColor: look.chipBg }, pressed && { transform: [{ scale: 1.15 }] }]}>
             <Txt style={{ fontSize: 22 }}>{e}</Txt>
           </Pressable>
         ))
         : (
           <Pressable onPress={() => setOpen(true)} accessibilityRole="button" accessibilityLabel={r8('r8.cr.react')}
-            style={{ flexDirection: 'row', alignItems: 'center', gap: 6, height: 40, paddingHorizontal: 14, borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.12)' }}>
-            <Ionicons name="happy-outline" size={20} color="#fff" />
-            <Txt size="sm" weight="700" color="#fff">{r8('r8.cr.react')}</Txt>
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 6, height: 40, paddingHorizontal: 14, borderRadius: 20, backgroundColor: look.chipBg }}>
+            <Ionicons name="happy-outline" size={20} color={look.fg} />
+            <Txt size="sm" weight="700" color={look.fg}>{r8('r8.cr.react')}</Txt>
           </Pressable>
         )}
       {open && (
         <Pressable onPress={() => setOpen(false)} accessibilityRole="button" accessibilityLabel={r8('r8.mc.close')} hitSlop={6}
           style={{ width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' }}>
-          <Ionicons name="close" size={18} color="#CBD5E1" />
+          <Ionicons name="close" size={18} color={look.sub} />
         </Pressable>
       )}
       <Pressable onPress={() => sendCallData(lk, myId, { t: 'hand', up: !handUp })} accessibilityRole="button" accessibilityState={{ selected: handUp }} accessibilityLabel={r8(handUp ? 'r8.cr.lower' : 'r8.cr.raise')}
-        style={{ width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center', backgroundColor: handUp ? '#FBBF24' : 'rgba(255,255,255,0.12)' }}>
+        style={{ width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center', backgroundColor: handUp ? '#FBBF24' : look.chipBg }}>
         <Txt style={{ fontSize: 20 }}>✋</Txt>
       </Pressable>
     </View>

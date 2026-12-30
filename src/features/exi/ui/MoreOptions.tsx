@@ -3,7 +3,7 @@ import { View, Pressable, Switch, ActivityIndicator, Text, useWindowDimensions }
 import { Ionicons } from '@expo/vector-icons'
 import { EXI } from './exiTheme'
 import { useCapabilities, type CapId } from '../capabilities'
-import { heyExiChecks, openOverlaySettings, requestBatteryExemption } from '../wake'
+import { heyExiChecks, openOverlaySettings, requestBatteryExemption, HEY_EXI_OFFERED } from '../wake'
 import { useExi1212T } from '../../../core/i18n/extra/exi1212'
 import { useExiT } from '../../../core/i18n/extra/exi'
 
@@ -77,8 +77,8 @@ export function MoreOptions({ collapsible, onAllSettings }: { collapsible?: bool
         {error === 'chats' && <Text style={{ color: EXI.danger, fontSize: 12 }}>{s('x12.failed')}</Text>}
       </OptionCard>
 
-      {/* B. Hey Exi - always listening */}
-      <OptionCard icon="ear" tint={EXI.blue} title={s('x12.hey.title')} body={s('x12.hey.body')}
+      {/* B. Hey Exi - always listening (30 Dec: not offered, see HEY_EXI_OFFERED) */}
+      {HEY_EXI_OFFERED && <OptionCard icon="ear" tint={EXI.blue} title={s('x12.hey.title')} body={s('x12.hey.body')}
         badge={heySupported ? <StatusBadge on={heyOn} label={heyOn ? s('x12.on') : s('x12.off')} /> : null}
         right={!heySupported ? null : busy === 'heyExi' ? <ActivityIndicator color={EXI.electric} /> : (
           <Switch value={heyOn} onValueChange={(v) => { void toggle('heyExi', v) }} accessibilityLabel={s('x12.hey.title')}
@@ -94,7 +94,7 @@ export function MoreOptions({ collapsible, onAllSettings }: { collapsible?: bool
         )}
         {heyOn && !checks.overlay && <FixRow icon="warning-outline" color={EXI.danger} label={x('exi.heyExi.overlay')} onPress={openOverlaySettings} />}
         {heyOn && !checks.battery && <FixRow icon="battery-half-outline" color="#F59E0B" label={x('exi.heyExi.batteryFix')} onPress={requestBatteryExemption} />}
-      </OptionCard>
+      </OptionCard>}
 
       <Pressable onPress={onAllSettings} accessibilityRole="button" accessibilityLabel={s('x12.allSettings')} hitSlop={6}
         style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 6, paddingVertical: 4, paddingHorizontal: 2 }, pressed && { opacity: 0.6 }]}>

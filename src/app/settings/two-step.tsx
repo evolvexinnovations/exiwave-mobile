@@ -305,18 +305,18 @@ export default function TwoStepSettings() {
           </View>
         ) : mode === 'off' ? (
           <View style={{ flex: 1, gap: 16, alignItems: 'center', paddingTop: 12 }}>
-            {iconCircle('lock-closed-outline', '#fff', t.colors.primary, 84)}
+            {iconCircle('lock-closed-outline', '#fff', t.colors.primary, 64)}
             <Txt weight="800" size="xl" accessibilityRole="header">{par('par.2sv.enterPin')}</Txt>
             <Txt muted style={{ textAlign: 'center' }}>{u('u22.2sv.offHint')}</Txt>
             <View style={{ alignSelf: 'stretch' }}><PinInput value={pin} onChange={setPin} label={par('par.2sv.enterPin')} /></View>
-            <Pressable onPress={startRecover} accessibilityRole="button" style={{ padding: 6 }}>
-              <Txt weight="700" color={t.colors.primary}>{lk('lk.2sv.forgot')}</Txt>
-            </Pressable>
             {noteView}
-            <View style={{ flex: 1 }} />
+            {/* 30 Dec (owner): Verify sits right under the PIN - at the bottom of the screen the keyboard covered it. */}
             <View style={{ alignSelf: 'stretch', gap: 6 }}>
               {primary(u('u22.2sv.verify'), () => void offWithPin(), pin.length < PIN_LENGTH)}
-              <Pressable onPress={reset} accessibilityRole="button" style={{ alignSelf: 'center', padding: 12 }}><Txt weight="700">{tr('common.cancel')}</Txt></Pressable>
+              <Pressable onPress={startRecover} accessibilityRole="button" style={{ alignSelf: 'center', padding: 6 }}>
+                <Txt weight="700" color={t.colors.primary}>{lk('lk.2sv.forgot')}</Txt>
+              </Pressable>
+              <Pressable onPress={reset} accessibilityRole="button" style={{ alignSelf: 'center', padding: 10 }}><Txt weight="700">{tr('common.cancel')}</Txt></Pressable>
             </View>
           </View>
         ) : mode !== 'idle' ? (

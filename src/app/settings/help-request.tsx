@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { View, ScrollView, Pressable, Switch, TextInput, ActivityIndicator } from 'react-native'
-import { useRouter } from 'expo-router'
+import { useRouter, useNavigation } from 'expo-router'
 import { Ionicons } from '@expo/vector-icons'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Screen, Txt, Header, Card, Button, Field, Avatar } from '../../ui/components'
@@ -39,6 +39,20 @@ export default function HelpRequestScreen() {
   const step = stepOf(d)
 
   const goBack = () => { if (sent) return router.back(); const prev = back(d); setError(null); if (prev) setD(prev); else router.back() }
+  // 30 Dec (tester row 2: Android Back on "Select a chat" left Help altogether): the phone's Back button and the back
+  // gesture go one step back inside this flow too, like the ← in the header; only from the first step do they leave.
+  const navigation = useNavigation()
+  const latest = useRef({ d, sent })
+  useEffect(() => { latest.current = { d, sent } }, [d, sent])
+  useEffect(() => navigation.addListener('beforeRemove', (e) => {
+    const { d: cur, sent: done } = latest.current
+    if (done) return
+    const prev = back(cur)
+    if (!prev) return
+    e.preventDefault()
+    setError(null)
+    setD(prev)
+  }), [navigation])
   async function send() {
     if (!canSend(d) || busy) return
     setBusy(true); setError(null)

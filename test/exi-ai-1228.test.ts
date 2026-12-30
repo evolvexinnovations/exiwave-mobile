@@ -18,7 +18,7 @@ for (const l of ['en', 'te', 'ta', 'hi'] as const) {
   assert.ok(t28Strings[l]['t28.exi.reached'].includes('{limit}'), l)
 }
 
-assert.ok(read('src/modules/assistant.ts').includes("apiGet<{ questions: { limit: number; used: number; remaining: number } | null"), 'allowances API')
+assert.ok(read('src/modules/assistant.ts').includes("apiGet<{ available?: boolean; questions: { limit: number; used: number; remaining: number } | null"), 'allowances API')
 const tab = read('src/app/(tabs)/exi.tsx')
 assert.ok(tab.includes("usage={exiUsage.label ? { label: exiUsage.label, reached: exiUsage.usage.kind === 'reached' } : null}"), 'Exi tab shows usage')
 assert.ok(tab.includes('refreshAllowance() // 28 Dec'), 'Exi tab refreshes it after each answer')

@@ -28,6 +28,7 @@ const path = require('path')
 
 const GUM = 'node_modules/@livekit/react-native-webrtc/android/src/main/java/com/oney/WebRTCModule/GetUserMediaImpl.java'
 const SCC = 'node_modules/@livekit/react-native-webrtc/android/src/main/java/com/oney/WebRTCModule/ScreenCaptureController.java'
+const MPS = 'node_modules/@livekit/react-native-webrtc/android/src/main/java/com/oney/WebRTCModule/MediaProjectionService.java'
 
 const ORIGINAL_INTENT = 'mediaProjectionManager.createScreenCaptureIntent(), PERMISSION_REQUEST_CODE);'
 const TC126_INTENT =
@@ -123,6 +124,76 @@ const patches = [
     replace:
       '            public void onOrientationChanged(int orientation) {\n' +
       '                if (contentSized) return; // EXIWAVE-PATCH app-capture-orientation (TC-342)\n'
+  },
+  // 30 Dec (owner: "single window screen share is not working"): with "share one app", Android opens that app right
+  // after the person picks it, so ExiWave is in the background by the time the library started the screen-capture
+  // foreground service (on a worker thread) - Android refuses that from the background, and without the service the
+  // capture can't start ("Screen sharing couldn't start"). Sharing the entire screen kept ExiWave in front, so it
+  // worked. Now the service is started at once, on the main thread, while ExiWave is still in front, and the capture
+  // waits (up to 3 s) until the service is really in the foreground.
+  {
+    name: 'webrtc: start the screen-capture service at once (single-app share)',
+    file: GUM,
+    marker: 'EXIWAVE-PATCH fgs-now',
+    find:
+      '                    ThreadUtils.runOnExecutor(() -> {\n' +
+      '                        MediaProjectionService.launch(activity);\n' +
+      '                        createScreenStream();\n' +
+      '                    });\n',
+    replace:
+      '                    // EXIWAVE-PATCH fgs-now (30 Dec): start the foreground service now, while ExiWave is still in front.\n' +
+      '                    MediaProjectionService.launch(activity);\n' +
+      '                    ThreadUtils.runOnExecutor(() -> {\n' +
+      '                        MediaProjectionService.awaitForeground(3000);\n' +
+      '                        createScreenStream();\n' +
+      '                    });\n'
+  },
+  {
+    name: 'webrtc: the screen-capture service says when it is in the foreground',
+    file: MPS,
+    marker: 'EXIWAVE-PATCH fgs-flag',
+    find: '    public static void launch(Context context) {\n',
+    replace:
+      '    // EXIWAVE-PATCH fgs-flag (30 Dec): set once startForeground() ran; the capture waits for it.\n' +
+      '    static volatile boolean inForeground = false;\n' +
+      '\n' +
+      '    static void awaitForeground(long maxMs) {\n' +
+      '        if (!WebRTCModuleOptions.getInstance().enableMediaProjectionService) return;\n' +
+      '        long end = System.currentTimeMillis() + maxMs;\n' +
+      '        while (!inForeground && System.currentTimeMillis() < end) {\n' +
+      '            try { Thread.sleep(50); } catch (InterruptedException e) { return; }\n' +
+      '        }\n' +
+      '    }\n' +
+      '\n' +
+      '    public static void launch(Context context) {\n'
+  },
+  {
+    name: 'webrtc: mark the screen-capture service as in the foreground',
+    file: MPS,
+    marker: 'EXIWAVE-PATCH fgs-set',
+    find:
+      '            startForeground(NOTIFICATION_ID, notification);\n' +
+      '        }\n' +
+      '\n' +
+      '        return START_NOT_STICKY;\n',
+    replace:
+      '            startForeground(NOTIFICATION_ID, notification);\n' +
+      '        }\n' +
+      '        inForeground = true; // EXIWAVE-PATCH fgs-set\n' +
+      '\n' +
+      '        return START_NOT_STICKY;\n'
+  },
+  {
+    name: 'webrtc: the flag clears when the service stops',
+    file: MPS,
+    marker: 'EXIWAVE-PATCH fgs-clear',
+    find:
+      '        Intent intent = new Intent(context, MediaProjectionService.class);\n' +
+      '        context.stopService(intent);\n',
+    replace:
+      '        inForeground = false; // EXIWAVE-PATCH fgs-clear\n' +
+      '        Intent intent = new Intent(context, MediaProjectionService.class);\n' +
+      '        context.stopService(intent);\n'
   }
 ]
 

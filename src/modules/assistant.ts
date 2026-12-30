@@ -43,7 +43,7 @@ export const assistantApi = {
   imageQuota: () => apiGet<{ enabled: boolean; limit: number; used: number; remaining: number; period: string }>('/assistant/images/quota'),
   confirm: (confirmationId: string) => apiPost<AssistantResult>(`/assistant/confirm/${confirmationId}`),
   /** 28 Dec: today's allowances - Exi questions (e.g. 8 of 20 used) and pictures. limit 0 = no limit. */
-  allowances: () => apiGet<{ questions: { limit: number; used: number; remaining: number } | null; images: { enabled: boolean; limit: number; used: number; remaining: number } | null }>('/assistant/allowances'),
+  allowances: () => apiGet<{ available?: boolean; questions: { limit: number; used: number; remaining: number } | null; images: { enabled: boolean; limit: number; used: number; remaining: number } | null }>('/assistant/allowances'),
   dates: {
     list: () => apiGet<ImportantDateView[]>('/assistant/dates'),
     create: (body: ImportantDateBody) => apiPost<ImportantDateView>('/assistant/dates', body),
