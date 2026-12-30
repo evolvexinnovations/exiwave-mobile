@@ -1,0 +1,27 @@
+// Expo 57 module setup (same as Expo's own modules): applies Kotlin, the expo-modules-core dependency, the default
+// SDK versions AND the "pika" compiler plugin. Without pika, Expo's module definitions keep unresolved
+// reified-type markers and the app crashed on start-up (seen on a phone, 1 Dec: ExiCallsModule.definition →
+// "This function has a reified type parameter…", for a function returning a Double).
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.evolvex.exiwave.wake'
+version = '1.0.0'
+
+android {
+  namespace "com.evolvex.exiwave.wake"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+  }
+  lintOptions { abortOnError false }
+}
+
+dependencies {
+  // Offline keyword spotting (Apache-2.0). The small Indian-English model is downloaded on first enable.
+  implementation 'com.alphacephei:vosk-android:0.3.47'
+  implementation 'net.java.dev.jna:jna:5.13.0@aar'
+  implementation 'androidx.core:core-ktx:1.13.1'
+}

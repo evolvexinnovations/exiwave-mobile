@@ -1,0 +1,82 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+  <!-- 18 Dec: lets an incoming call open ExiWave's call screen while the phone is in use (the person allows it). -->
+  <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <uses-permission android:name="android.permission.VIBRATE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+  <!-- TC-322: ring incoming calls from a short foreground service (type phoneCall) while ExiWave is in the
+       background or closed. MANAGE_OWN_CALLS is a normal (install-time) permission; no prompt. -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
+  <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
+  <!-- TC-128/129: is a normal phone call going on? (read-only call STATE; never call audio, numbers or logs) -->
+  <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+  <!-- Reminders that ring like a call (Exi, 16 Nov): exact alarm, ringing service, re-set after reboot. -->
+  <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+  <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+  <!-- ExiScan: see which installed apps can open a scanned upi://pay link (Android 11+ package visibility).
+       Only apps that handle upi:// are visible — no QUERY_ALL_PACKAGES. -->
+  <queries>
+    <intent>
+      <action android:name="android.intent.action.VIEW" />
+      <data android:scheme="upi" />
+    </intent>
+  </queries>
+
+  <application>
+    <!-- Crash recorder: starts first so even a crash at launch is saved (see ExiCallsPackage.kt). -->
+    <provider
+      android:name="com.evolvex.exiwave.calls.CrashRecorderProvider"
+      android:authorities="${applicationId}.exicrash"
+      android:exported="false"
+      android:initOrder="10000" />
+    <!-- Incoming-call pushes, also when the app is closed (rings, or answers "busy" during a phone call).
+         Priority 1 beats expo-notifications' own service (-1); everything else is passed on to it. -->
+    <service
+      android:name="com.evolvex.exiwave.calls.ExiCallMessagingService"
+      android:exported="false">
+      <intent-filter android:priority="1">
+        <action android:name="com.google.firebase.MESSAGING_EVENT" />
+      </intent-filter>
+    </service>
+    <!-- TC-322: rings an incoming call while ExiWave isn't on screen (IncomingCallService.kt). -->
+    <service
+      android:name="com.evolvex.exiwave.calls.IncomingCallService"
+      android:exported="false"
+      android:foregroundServiceType="phoneCall|mediaPlayback" />
+    <service
+      android:name="com.evolvex.exiwave.calls.ScreenShareService"
+      android:exported="false"
+      android:foregroundServiceType="mediaProjection" />
+
+    <!-- ==== Reminders that ring like a call (ReminderAlarm.kt / ReminderAlertActivity.kt; Exi, 16 Nov) ==== -->
+    <receiver
+      android:name="com.evolvex.exiwave.calls.ReminderAlarmReceiver"
+      android:exported="false">
+      <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED" />
+        <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+        <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+      </intent-filter>
+    </receiver>
+    <service
+      android:name="com.evolvex.exiwave.calls.ReminderRingService"
+      android:exported="false"
+      android:foregroundServiceType="mediaPlayback" />
+    <activity
+      android:name="com.evolvex.exiwave.calls.ReminderAlertActivity"
+      android:exported="false"
+      android:excludeFromRecents="true"
+      android:launchMode="singleInstance"
+      android:taskAffinity="com.evolvex.exiwave.reminderalert"
+      android:showWhenLocked="true"
+      android:turnScreenOn="true"
+      android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+    <!-- ==== end reminders ==== -->
+  </application>
+</manifest>

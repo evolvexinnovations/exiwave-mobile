@@ -1,0 +1,8 @@
+9291a64eabaf161ba36f066ec8640fec  package.json
+1453b1955d9149ad4f28c06b43229abb  src/app/(tabs)/_layout.tsx
+ec20dbc9b9aa007c9e329bc6550945b7  src/app/channels.tsx
+8763d93547c5ddaffdd74e2a44edba02  src/app/settings/appearance.tsx
+3a6fd9eea5b67f6b736ca7d51e13bcdb  src/app/settings/media.tsx
+c03eb0af375a791743462b1ca2d393b5  src/core/i18n/strings.ts
+3b28cb133f4ea83c379cb260c8e5e4ac  src/ui/components.tsx
+e2bc09b94d6986afbb6aab220bcb9175  test/theme-1221.test.ts

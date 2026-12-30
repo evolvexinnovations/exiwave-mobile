@@ -1,0 +1,5 @@
+7c0dc22eb28d6ff71e9462aa4c71281e  src/app/(tabs)/exi.tsx
+88fd9886cc7c11a4fdc03e3bbba48ab2  src/core/i18n/extra/exi.ts
+c9fe005872e103504955450d522509b1  src/features/exi/ui/InputBar.tsx
+68a2989f2c6234699e7deb8fd3b09913  src/features/exi/ui/TurnBubble.tsx
+dc3bd7e6bb482cdd527c4b8d0442b903  test/tester-1217c.test.ts

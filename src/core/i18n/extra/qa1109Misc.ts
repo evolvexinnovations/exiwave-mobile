@@ -1,0 +1,118 @@
+import { useCallback } from 'react'
+import { useAppPrefs } from '../../prefs/appPrefs'
+
+/** Strings for the 9 Nov tester fixes: Ludo dice, Play solo setup, Wave code / received files, in-app status camera. */
+const en = {
+  'qmisc.ludo.youRolled': 'You rolled {n}',
+  'qmisc.ludo.rolled': '{name} rolled {n}',
+  'qmisc.ludo.noMove': 'no move possible',
+  'qmisc.ludo.threeSixes': 'three sixes, turn passes',
+  'qmisc.games.soloSetupSub': 'vs computer · choose your game',
+  'qmisc.games.soloSetupHint': 'Opens the setup for a new game against the computer',
+  'qmisc.games.chooseGame': 'Choose a game',
+  'qmisc.cam.photo': 'Photo',
+  'qmisc.cam.video': 'Video',
+  'qmisc.cam.takePhoto': 'Take photo',
+  'qmisc.cam.record': 'Start recording',
+  'qmisc.cam.stop': 'Stop recording',
+  'qmisc.cam.flip': 'Switch camera',
+  'qmisc.cam.flash': 'Flash',
+  'qmisc.cam.cancel': 'Close',
+  'qmisc.cam.hintPhoto': 'Tap to take a photo',
+  'qmisc.cam.hintVideo': 'Tap to record (up to {n} seconds)',
+  'qmisc.cam.hintStop': 'Tap to stop',
+  'qmisc.cam.failed': 'The camera couldn’t take that. Please try again.',
+  'qmisc.cam.tooShort': 'That video was too short. Tap once to start and again to stop.',
+  'qmisc.cam.micNeeded': 'Allow the microphone to record videos with sound.',
+  'qmisc.cam.permBody': 'Allow ExiWave to use the camera to take photos and videos for your status.',
+  'qmisc.cam.allow': 'Allow camera',
+  'qmisc.cam.openSettings': 'Open settings',
+}
+export type QMiscKey = keyof typeof en
+const te: Record<QMiscKey, string> = {
+  'qmisc.ludo.youRolled': 'మీకు {n} వచ్చింది',
+  'qmisc.ludo.rolled': '{name}కి {n} వచ్చింది',
+  'qmisc.ludo.noMove': 'కదపడానికి వీలు లేదు',
+  'qmisc.ludo.threeSixes': 'మూడు ఆరులు, వంతు మారింది',
+  'qmisc.games.soloSetupSub': 'కంప్యూటర్‌తో · ఆట ఎంచుకోండి',
+  'qmisc.games.soloSetupHint': 'కంప్యూటర్‌తో కొత్త ఆట కోసం సెటప్ తెరుస్తుంది',
+  'qmisc.games.chooseGame': 'ఆట ఎంచుకోండి',
+  'qmisc.cam.photo': 'ఫోటో',
+  'qmisc.cam.video': 'వీడియో',
+  'qmisc.cam.takePhoto': 'ఫోటో తీయి',
+  'qmisc.cam.record': 'రికార్డింగ్ మొదలుపెట్టు',
+  'qmisc.cam.stop': 'రికార్డింగ్ ఆపు',
+  'qmisc.cam.flip': 'కెమెరా మార్చు',
+  'qmisc.cam.flash': 'ఫ్లాష్',
+  'qmisc.cam.cancel': 'మూసివేయి',
+  'qmisc.cam.hintPhoto': 'ఫోటో తీయడానికి నొక్కండి',
+  'qmisc.cam.hintVideo': 'రికార్డ్ చేయడానికి నొక్కండి ({n} సెకన్ల వరకు)',
+  'qmisc.cam.hintStop': 'ఆపడానికి నొక్కండి',
+  'qmisc.cam.failed': 'కెమెరా దాన్ని తీయలేకపోయింది. మళ్లీ ప్రయత్నించండి.',
+  'qmisc.cam.tooShort': 'వీడియో చాలా చిన్నది. మొదలుపెట్టడానికి ఒకసారి, ఆపడానికి మళ్లీ నొక్కండి.',
+  'qmisc.cam.micNeeded': 'శబ్దంతో వీడియోలు రికార్డ్ చేయడానికి మైక్రోఫోన్‌ను అనుమతించండి.',
+  'qmisc.cam.permBody': 'మీ స్టేటస్ కోసం ఫోటోలు, వీడియోలు తీయడానికి ExiWave కెమెరాను వాడేందుకు అనుమతించండి.',
+  'qmisc.cam.allow': 'కెమెరాను అనుమతించు',
+  'qmisc.cam.openSettings': 'సెట్టింగ్‌లు తెరువు',
+}
+const ta: Record<QMiscKey, string> = {
+  'qmisc.ludo.youRolled': 'உங்களுக்கு {n} விழுந்தது',
+  'qmisc.ludo.rolled': '{name}க்கு {n} விழுந்தது',
+  'qmisc.ludo.noMove': 'நகர்த்த முடியாது',
+  'qmisc.ludo.threeSixes': 'மூன்று ஆறுகள், முறை மாறுகிறது',
+  'qmisc.games.soloSetupSub': 'கணினியுடன் · விளையாட்டைத் தேர்ந்தெடுக்கவும்',
+  'qmisc.games.soloSetupHint': 'கணினியுடன் புதிய விளையாட்டுக்கான அமைப்பைத் திறக்கும்',
+  'qmisc.games.chooseGame': 'விளையாட்டைத் தேர்ந்தெடுக்கவும்',
+  'qmisc.cam.photo': 'புகைப்படம்',
+  'qmisc.cam.video': 'வீடியோ',
+  'qmisc.cam.takePhoto': 'புகைப்படம் எடு',
+  'qmisc.cam.record': 'பதிவைத் தொடங்கு',
+  'qmisc.cam.stop': 'பதிவை நிறுத்து',
+  'qmisc.cam.flip': 'கேமராவை மாற்று',
+  'qmisc.cam.flash': 'ஃபிளாஷ்',
+  'qmisc.cam.cancel': 'மூடு',
+  'qmisc.cam.hintPhoto': 'புகைப்படம் எடுக்கத் தட்டவும்',
+  'qmisc.cam.hintVideo': 'பதிவு செய்யத் தட்டவும் ({n} வினாடிகள் வரை)',
+  'qmisc.cam.hintStop': 'நிறுத்தத் தட்டவும்',
+  'qmisc.cam.failed': 'கேமராவால் அதை எடுக்க முடியவில்லை. மீண்டும் முயலவும்.',
+  'qmisc.cam.tooShort': 'வீடியோ மிகக் குறுகியது. தொடங்க ஒருமுறை, நிறுத்த மீண்டும் தட்டவும்.',
+  'qmisc.cam.micNeeded': 'ஒலியுடன் வீடியோ பதிவு செய்ய மைக்ரோஃபோனை அனுமதிக்கவும்.',
+  'qmisc.cam.permBody': 'உங்கள் நிலைக்குப் புகைப்படங்கள், வீடியோக்கள் எடுக்க ExiWave கேமராவைப் பயன்படுத்த அனுமதிக்கவும்.',
+  'qmisc.cam.allow': 'கேமராவை அனுமதி',
+  'qmisc.cam.openSettings': 'அமைப்புகளைத் திற',
+}
+const hi: Record<QMiscKey, string> = {
+  'qmisc.ludo.youRolled': 'आपका {n} आया',
+  'qmisc.ludo.rolled': '{name} का {n} आया',
+  'qmisc.ludo.noMove': 'कोई चाल संभव नहीं',
+  'qmisc.ludo.threeSixes': 'तीन छक्के, बारी आगे गई',
+  'qmisc.games.soloSetupSub': 'कंप्यूटर के साथ · गेम चुनें',
+  'qmisc.games.soloSetupHint': 'कंप्यूटर के साथ नए गेम की सेटिंग खोलता है',
+  'qmisc.games.chooseGame': 'गेम चुनें',
+  'qmisc.cam.photo': 'फ़ोटो',
+  'qmisc.cam.video': 'वीडियो',
+  'qmisc.cam.takePhoto': 'फ़ोटो लें',
+  'qmisc.cam.record': 'रिकॉर्डिंग शुरू करें',
+  'qmisc.cam.stop': 'रिकॉर्डिंग रोकें',
+  'qmisc.cam.flip': 'कैमरा बदलें',
+  'qmisc.cam.flash': 'फ़्लैश',
+  'qmisc.cam.cancel': 'बंद करें',
+  'qmisc.cam.hintPhoto': 'फ़ोटो लेने के लिए टैप करें',
+  'qmisc.cam.hintVideo': 'रिकॉर्ड करने के लिए टैप करें ({n} सेकंड तक)',
+  'qmisc.cam.hintStop': 'रोकने के लिए टैप करें',
+  'qmisc.cam.failed': 'कैमरा यह नहीं ले सका। कृपया फिर से कोशिश करें।',
+  'qmisc.cam.tooShort': 'वीडियो बहुत छोटा था। शुरू करने के लिए एक बार और रोकने के लिए फिर से टैप करें।',
+  'qmisc.cam.micNeeded': 'आवाज़ के साथ वीडियो रिकॉर्ड करने के लिए माइक्रोफ़ोन की अनुमति दें।',
+  'qmisc.cam.permBody': 'अपने स्टेटस के लिए फ़ोटो और वीडियो लेने हेतु ExiWave को कैमरा इस्तेमाल करने की अनुमति दें।',
+  'qmisc.cam.allow': 'कैमरा की अनुमति दें',
+  'qmisc.cam.openSettings': 'सेटिंग्स खोलें',
+}
+export const qMiscStrings: Record<'en' | 'te' | 'ta' | 'hi', Record<QMiscKey, string>> = { en, te, ta, hi }
+export function useQMiscT(): (k: QMiscKey) => string {
+  const lang = useAppPrefs((s) => s.language)
+  return useCallback((k: QMiscKey) => (qMiscStrings as Record<string, Record<QMiscKey, string>>)[lang]?.[k] ?? en[k], [lang])
+}
+export function qMiscNow(k: QMiscKey): string {
+  const lang = useAppPrefs.getState().language
+  return (qMiscStrings as Record<string, Record<QMiscKey, string>>)[lang]?.[k] ?? en[k]
+}

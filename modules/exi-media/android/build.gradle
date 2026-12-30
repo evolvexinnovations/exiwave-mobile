@@ -1,0 +1,29 @@
+// Expo 57 module setup (same as Expo's own modules): applies Kotlin, the expo-modules-core dependency, the default
+// SDK versions AND the "pika" compiler plugin. Without pika, Expo's module definitions keep unresolved
+// reified-type markers and the app crashed on start-up (seen on a phone, 1 Dec: ExiCallsModule.definition →
+// "This function has a reified type parameter…", for a function returning a Double).
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.evolvex.exiwave.media'
+version = '1.0.0'
+
+android {
+  namespace "com.evolvex.exiwave.media"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+  }
+  lintOptions { abortOnError false }
+}
+
+dependencies {
+  // Photo / video editor (crop, rotate, filters, text, drawing, stickers, trim, HD). Media3 MUST stay on the
+  // same version as expo-video (node_modules/expo-video/android/build.gradle: androidxMedia3Version) and
+  // modules/exi-calls, or Gradle mixes two Media3 versions in one app.
+  implementation 'androidx.media3:media3-transformer:1.9.0'
+  implementation 'androidx.media3:media3-effect:1.9.0'
+  implementation 'androidx.media3:media3-common:1.9.0'
+}

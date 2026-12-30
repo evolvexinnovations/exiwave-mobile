@@ -1,0 +1,33 @@
+// Expo 57 module setup (same as Expo's own modules): applies Kotlin, the expo-modules-core dependency, the default
+// SDK versions AND the "pika" compiler plugin. Without pika, Expo's module definitions keep unresolved
+// reified-type markers and the app crashed on start-up (seen on a phone, 1 Dec: ExiCallsModule.definition →
+// "This function has a reified type parameter…", for a function returning a Double).
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.evolvex.exiwave.calls'
+version = '1.0.0'
+
+android {
+  namespace "com.evolvex.exiwave.calls"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+  }
+  lintOptions { abortOnError false }
+}
+
+dependencies {
+  // NotificationCompat.CallStyle (full-screen incoming call) needs androidx.core 1.9+.
+  implementation 'androidx.core:core-ktx:1.13.1'
+  // Incoming-call pushes (ExiCallMessagingService passes everything else on to expo-notifications).
+  implementation 'com.google.firebase:firebase-messaging:25.0.1'
+  // Status videos: cut to 30 s and re-encode to fit (same Media3 version as expo-video).
+  implementation 'androidx.media3:media3-transformer:1.9.0'
+  implementation 'androidx.media3:media3-effect:1.9.0'
+  implementation 'androidx.media3:media3-common:1.9.0'
+  // Automatic OTP reading (SMS User Consent; also pulled in by firebase-auth).
+  implementation 'com.google.android.gms:play-services-auth-api-phone:18.1.0'
+}

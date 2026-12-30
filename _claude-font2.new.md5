@@ -1,0 +1,8 @@
+4b583116c5e427ae4a940c60ad152a2f  package.json
+4c856d9dee4c6a14a65663d03cf00065  src/features/chat/mediaPrefs.ts
+e79764ea56340560ac5138a700ae6987  src/features/chat/parityUi.tsx
+3b28cb133f4ea83c379cb260c8e5e4ac  src/ui/components.tsx
+e8b72b438640c03aaca927d11697bfb2  test/tester-1217c.test.ts
+d3da161fecd287a7f330d7403b98ec98  test/tester-1221c.test.ts
+68316283726bcef8ed10fe72abdcf7c2  test/tester-1221d.test.ts
+aac3473d4138534caf74ec5fea9f5920  test/owner-1222-font.test.ts

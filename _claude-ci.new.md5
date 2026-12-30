@@ -1,0 +1,8 @@
+b914448465d4d458912a0973f9ce1739  package.json
+aae442aefa38bb26da1a3f597f32f58b  src/app/(tabs)/index.tsx
+a9e7f967d84615f3724241d37edb2269  src/core/i18n/extra/look1221.ts
+49f8323333bac6617a42434ad9b20a62  src/features/communities/CommunityUi.tsx
+64a02d79faaba7a26366218befa333b3  test/look-1221.test.ts
+2afd9c6dbd2ca2106ff4ac3658d98fb6  test/owner-1223-compact.test.ts
+956a222a038f17b1155938f9ba53cee7  test/tester-1217b.test.ts
+e48bd833de16f7deda93c92917c70b72  test/owner-1223-circles.test.ts

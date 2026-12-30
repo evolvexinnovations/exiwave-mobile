@@ -1,0 +1,9 @@
+c7a03856288246a8b969836cb637bfb2  package.json
+22cf593dcbdcb81fd80f223401b0773b  src/app/(tabs)/_layout.tsx
+948e541f5ff36bb8dc12bb6e9bea1a4d  src/app/channels.tsx
+8a4186918f2e2bf3711f4a6ade233735  src/app/settings/appearance.tsx
+5373b217a401db0fdc5e22218a4b972e  src/app/settings/media.tsx
+ba7736cc68485688fe29fcb6392d4243  src/core/i18n/strings.ts
+c7a4360d27f443b4154d5a835e1ff44d  src/ui/components.tsx
+2b9920b1ce9f77fc08c3b193364dde3c  test/theme-1221.test.ts
+265d55f5622319857635345cad3f6087  test/phone-1223b.test.ts

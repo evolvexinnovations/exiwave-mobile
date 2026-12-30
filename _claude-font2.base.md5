@@ -1,0 +1,7 @@
+f412cb812506a071d3341907f17b5a0f  package.json
+e4ccefb454660487565cc5f1dfbe6c2a  src/features/chat/mediaPrefs.ts
+4859ec9d6093500b9efae94d086859c8  src/features/chat/parityUi.tsx
+7efbc1725f666704f3e1cd340e31f2d4  src/ui/components.tsx
+c854f7fb7261bcbd1c09bf7acf825651  test/tester-1217c.test.ts
+9f0c1d428f2708f2346b7cb87f9d99cb  test/tester-1221c.test.ts
+ec1641e345b407cfee449b9b122d4133  test/tester-1221d.test.ts
