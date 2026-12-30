@@ -38,6 +38,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
@@ -295,7 +296,7 @@ class StatusServiceTest {
         when(liker.getDisplayName()).thenReturn("Asha");
         when(users.findById(friend)).thenReturn(Optional.of(liker));
         when(views.existsById(any())).thenReturn(false);
-        when(likes.insertIfAbsent(eq(p.getId()), eq(friend), any())).thenReturn(1);
+        when(likes.insertReactionIfAbsent(eq(p.getId()), eq(friend), any(), isNull())).thenReturn(1);
         when(likes.countByStatusId(p.getId())).thenReturn(3L);
 
         var res = service.like(friendPrincipal, p.getId());
@@ -329,7 +330,7 @@ class StatusServiceTest {
     void like_again_isIdempotent_noSecondNotification_noDuplicateView() {
         StatusPost p = myStatus();
         when(views.existsById(any())).thenReturn(true);
-        when(likes.insertIfAbsent(eq(p.getId()), eq(friend), any())).thenReturn(0);
+        when(likes.insertReactionIfAbsent(eq(p.getId()), eq(friend), any(), isNull())).thenReturn(0);
         when(likes.countByStatusId(p.getId())).thenReturn(1L);
         var res = service.like(friendPrincipal, p.getId());
         assertThat(res.liked()).isTrue();
@@ -383,7 +384,7 @@ class StatusServiceTest {
         assertThat(own.viewCount()).isEqualTo(2);
         assertThat(own.viewers()).containsExactly(stranger, friend);
         assertThat(own.likeCount()).isEqualTo(1);
-        assertThat(own.views()).containsExactly(new StatusService.ViewEntry(friend, t1, true), new StatusService.ViewEntry(stranger, t2, false));
+        assertThat(own.views()).containsExactly(new StatusService.ViewEntry(friend, t1, true, null), new StatusService.ViewEntry(stranger, t2, false, null));
     }
 
     @Test
@@ -391,7 +392,18 @@ class StatusServiceTest {
         UUID s = UUID.randomUUID();
         Instant at = clock.instant();
         assertThat(StatusService.viewEntries(List.of(), List.of(new StatusLike(s, friend, at))))
-                .containsExactly(new StatusService.ViewEntry(friend, at, true));
+                .containsExactly(new StatusService.ViewEntry(friend, at, true, null));
+    }
+
+    @Test
+    void cleanEmoji_acceptsOneEmoji_rejectsText() {
+        assertThat(StatusService.cleanEmoji(null)).isNull();
+        assertThat(StatusService.cleanEmoji(" 😍 ")).isEqualTo("😍");
+        assertThat(StatusService.cleanEmoji("❤️")).isEqualTo("❤️");
+        assertThat(StatusService.cleanEmoji("👍🏽")).isEqualTo("👍🏽");
+        assertThat(StatusService.cleanEmoji("👩‍💻")).isEqualTo("👩‍💻");
+        for (String bad : new String[]{"hi", "a😍", "😍 😍", "<b>", "1"})
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> StatusService.cleanEmoji(bad)).isInstanceOf(com.exiwave.common.error.ApiException.class);
     }
 
     @Test
@@ -400,12 +412,13 @@ class StatusServiceTest {
         StatusPost other = new StatusPost(friend, "text", new byte[]{1}, "CONTACTS", clock.instant(), clock.instant().plus(Duration.ofHours(24)));
         when(relationships.isContact(friend, me)).thenReturn(true);
         when(posts.activeByAuthors(anyList(), any(), any())).thenReturn(List.of(liked, other));
-        when(likes.likedAmong(eq(me), anyList())).thenReturn(List.of(liked.getId()));
+        when(likes.reactionsAmong(eq(me), anyList())).thenReturn(List.of(new StatusLike(liked.getId(), me, clock.instant(), "😂")));
         var feed = service.feed(principal, 50);
         assertThat(feed).extracting(StatusService.StatusItem::liked).containsExactly(true, false);
+        assertThat(feed).extracting(StatusService.StatusItem::reaction).containsExactly("😂", null);
 
         when(posts.findById(liked.getId())).thenReturn(Optional.of(liked));
-        when(likes.existsById(new StatusLike.Key(liked.getId(), me))).thenReturn(true);
+        when(likes.findById(new StatusLike.Key(liked.getId(), me))).thenReturn(Optional.of(new StatusLike(liked.getId(), me, clock.instant())));
         assertThat(service.view(principal, liked.getId()).liked()).isTrue();
     }
 

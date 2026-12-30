@@ -75,6 +75,17 @@ public final class StatusRepositories {
         @Query(nativeQuery = true, value = "INSERT INTO status_like (status_id, user_id, liked_at) VALUES (:statusId, :userId, :likedAt) ON CONFLICT DO NOTHING")
         int insertIfAbsent(UUID statusId, UUID userId, Instant likedAt);
 
+        /** 30 Dec: react with an emoji. 1 = a new reaction, 0 = this person already liked/reacted (then {@link #setEmoji}). */
+        @Modifying
+        @Query(nativeQuery = true, value = "INSERT INTO status_like (status_id, user_id, liked_at, emoji) VALUES (:statusId, :userId, :likedAt, :emoji) ON CONFLICT DO NOTHING")
+        int insertReactionIfAbsent(UUID statusId, UUID userId, Instant likedAt, String emoji);
+
+        @Modifying @Query("update StatusLike l set l.emoji = :emoji where l.statusId = :statusId and l.userId = :userId")
+        int setEmoji(UUID statusId, UUID userId, String emoji);
+
+        @Query("select l from StatusLike l where l.userId = :userId and l.statusId in :statusIds")
+        List<StatusLike> reactionsAmong(UUID userId, List<UUID> statusIds);
+
         @Modifying @Query("delete from StatusLike l where l.statusId = :statusId and l.userId = :userId")
         int deleteLike(UUID statusId, UUID userId);
 

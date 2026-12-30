@@ -113,7 +113,7 @@ public class StatusService implements AccountDataEraser {
      * ciphertext and media are then the ORIGINAL's.
      */
     public record StatusItem(UUID id, UUID authorId, String contentType, String ciphertext, Instant createdAt, Instant expiresAt, boolean viewed, UUID mediaTransferId,
-                             boolean liked, boolean allowShare, UUID reshareOf, UUID originalAuthorId, Instant originalCreatedAt) {}
+                             boolean liked, boolean allowShare, UUID reshareOf, UUID originalAuthorId, Instant originalCreatedAt, String reaction) {}
     /**
      * The author's view: includes the ciphertext so the author's own devices can render their status (it is their own content).
      * {@code viewers} (ids only) stays for older apps; {@code views} carries when each person viewed it and whether they liked it.
@@ -121,8 +121,21 @@ public class StatusService implements AccountDataEraser {
     public record OwnStatus(UUID id, String contentType, String ciphertext, String audience, Instant createdAt, Instant expiresAt, int viewCount, List<UUID> viewers, UUID mediaTransferId,
                             int likeCount, List<ViewEntry> views,
                             boolean allowShare, UUID reshareOf, UUID originalAuthorId, Instant originalCreatedAt) {}
-    public record ViewEntry(UUID userId, Instant viewedAt, boolean liked) {}
+    /** {@code emoji}: 30 Dec — the viewer's emoji reaction (null for a heart or no reaction); last, so older apps ignore it. */
+    public record ViewEntry(UUID userId, Instant viewedAt, boolean liked, String emoji) {}
     public record LikeResult(boolean liked, long likeCount) {}
+    /** 30 Dec: optional body of POST /status/{id}/like — an emoji reaction instead of the heart. */
+    public record LikeRequest(@Size(max = 32) String emoji) {}
+
+    /** A reaction is one short emoji: up to 8 code points, no letters, digits, spaces or control characters. */
+    static String cleanEmoji(String e) {
+        if (e == null || e.isBlank()) return null;
+        String t = e.strip();
+        if (t.length() > 32 || t.codePointCount(0, t.length()) > 8) throw ApiException.badRequest("Pick one emoji");
+        boolean bad = t.codePoints().anyMatch(c -> Character.isLetterOrDigit(c) || Character.isWhitespace(c) || Character.isISOControl(c) || c < 0x2000 && c != 0x00A9 && c != 0x00AE);
+        if (bad) throw ApiException.badRequest("Pick one emoji");
+        return t;
+    }
 
     static final String LIKE_TYPE = "status.like";
 
@@ -318,10 +331,12 @@ public class StatusService implements AccountDataEraser {
             }
         }
         if (shown.isEmpty()) return List.of();
-        Set<UUID> liked = new HashSet<>(likes.likedAmong(me.userId(), shown.stream().map(StatusPost::getId).toList()));
+        Map<UUID, StatusLike> liked = new HashMap<>();
+        likes.reactionsAmong(me.userId(), shown.stream().map(StatusPost::getId).toList()).forEach(l -> liked.put(l.getStatusId(), l));
         List<StatusItem> out = new ArrayList<>();
         for (StatusPost p : shown) {
-            out.add(item(p, views.existsById(new StatusView.Key(p.getId(), me.userId())), liked.contains(p.getId())));
+            StatusLike mine = liked.get(p.getId());
+            out.add(item(p, views.existsById(new StatusView.Key(p.getId(), me.userId())), mine != null, mine == null ? null : mine.getEmoji()));
         }
         return out;
     }
@@ -330,16 +345,17 @@ public class StatusService implements AccountDataEraser {
     public StatusItem view(AuthenticatedUser me, UUID statusId) {
         StatusPost p = visibleTo(me, statusId);
         if (!p.getAuthorId().equals(me.userId())) recordView(p.getId(), me.userId());
-        return item(p, true, likes.existsById(new StatusLike.Key(p.getId(), me.userId())));
+        StatusLike mine = likes.findById(new StatusLike.Key(p.getId(), me.userId())).orElse(null);
+        return item(p, true, mine != null, mine == null ? null : mine.getEmoji());
     }
 
     /** A feed item; a reshare carries the original's content, media and attribution. */
-    private StatusItem item(StatusPost p, boolean viewed, boolean liked) {
+    private StatusItem item(StatusPost p, boolean viewed, boolean liked, String reaction) {
         StatusPost src = p.isReshare() ? liveOriginal(p).orElse(null) : p;
         if (src == null) throw ApiException.notFound("Status");
         return new StatusItem(p.getId(), p.getAuthorId(), src.getContentType(), Base64.getEncoder().encodeToString(src.getCiphertext()),
                 p.getCreatedAt(), p.getExpiresAt(), viewed, src.getMediaTransferId(), liked,
-                src.isAllowShare(), p.getReshareOf(), p.getOriginalAuthorId(), p.isReshare() ? src.getCreatedAt() : null);
+                src.isAllowShare(), p.getReshareOf(), p.getOriginalAuthorId(), p.isReshare() ? src.getCreatedAt() : null, reaction);
     }
 
     /**
@@ -347,12 +363,18 @@ public class StatusService implements AccountDataEraser {
      * a push (generic text — the app shows who from the ids) and a realtime frame to each of the author's devices.
      */
     @Transactional
-    public LikeResult like(AuthenticatedUser me, UUID statusId) {
+    public LikeResult like(AuthenticatedUser me, UUID statusId) { return like(me, statusId, null); }
+
+    /** 30 Dec: like with an emoji reaction (null = heart). Changing the emoji updates it without a second notification. */
+    @Transactional
+    public LikeResult like(AuthenticatedUser me, UUID statusId, String emoji) {
         rateLimiter.check("status:like:" + me.userId(), 500, Duration.ofDays(1));
+        String e = cleanEmoji(emoji);
         StatusPost p = likeable(me, statusId);
         Instant now = clock.instant();
         recordView(p.getId(), me.userId());
-        boolean added = likes.insertIfAbsent(p.getId(), me.userId(), now) == 1;
+        boolean added = likes.insertReactionIfAbsent(p.getId(), me.userId(), now, e) == 1;
+        if (!added) likes.setEmoji(p.getId(), me.userId(), e); // a heart after an emoji goes back to the heart, and vice versa
         if (added) notifyLike(p, me.userId());
         return new LikeResult(true, likes.countByStatusId(p.getId()));
     }
@@ -446,12 +468,13 @@ public class StatusService implements AccountDataEraser {
 
     /** Viewers (oldest first) with whether each liked; a like whose view row is missing still shows (as viewed when liked). */
     static List<ViewEntry> viewEntries(List<StatusView> v, List<StatusLike> l) {
-        Map<UUID, Instant> liked = new HashMap<>();
-        l.forEach(x -> liked.put(x.getUserId(), x.getLikedAt()));
+        Map<UUID, StatusLike> liked = new HashMap<>();
+        l.forEach(x -> liked.put(x.getUserId(), x));
         Map<UUID, ViewEntry> out = new LinkedHashMap<>();
         v.stream().sorted(Comparator.comparing(StatusView::getViewedAt))
-                .forEach(x -> out.put(x.getViewerId(), new ViewEntry(x.getViewerId(), x.getViewedAt(), liked.containsKey(x.getViewerId()))));
-        liked.forEach((u, at) -> out.putIfAbsent(u, new ViewEntry(u, at, true)));
+                .forEach(x -> { StatusLike k = liked.get(x.getViewerId());
+                    out.put(x.getViewerId(), new ViewEntry(x.getViewerId(), x.getViewedAt(), k != null, k == null ? null : k.getEmoji())); });
+        liked.forEach((u, k) -> out.putIfAbsent(u, new ViewEntry(u, k.getLikedAt(), true, k.getEmoji())));
         return List.copyOf(out.values());
     }
 
