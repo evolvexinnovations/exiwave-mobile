@@ -37,6 +37,14 @@ public class RealtimeController {
         router.heartbeat(user(principal));
     }
 
+    /** 30 Dec: {"state":"background"|"active"} - the phone's app left the screen or came back (notifications). */
+    public record AppStateRequest(String state) {}
+
+    @MessageMapping("/presence/app-state")
+    public void appState(@Payload AppStateRequest req, Principal principal) {
+        router.appState(user(principal), req == null ? null : req.state());
+    }
+
     /** Delivery acknowledgements over the socket (same semantics as POST /api/v1/messages/ack). */
     @MessageMapping("/messages/ack")
     public void ack(@Payload @Valid MessagingDtos.AckRequest req, Principal principal) {

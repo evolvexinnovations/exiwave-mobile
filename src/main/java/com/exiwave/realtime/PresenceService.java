@@ -70,8 +70,22 @@ public class PresenceService {
         markOnline(userId, deviceId);
     }
 
+    /**
+     * 30 Dec (owner: "when i am in home screen of my mobile i am not getting notification of groups and chats"): the
+     * phone says so the moment its app leaves the screen. Android (vivo especially) often freezes the app before it
+     * can close its socket, so the socket stayed open, the phone looked online and got only a silent wake-up that a
+     * frozen app never turned into a banner. A backgrounded device counts as offline for notifications.
+     */
+    public void markBackground(UUID deviceId, boolean background) {
+        try {
+            if (background) redis.opsForValue().set(bgKey(deviceId), "1", java.time.Duration.ofDays(2));
+            else redis.delete(bgKey(deviceId));
+        } catch (RuntimeException ignored) {}
+    }
+
     public void markOffline(UUID userId, UUID deviceId) {
         try {
+            redis.delete(bgKey(deviceId));
             redis.delete(deviceKey(deviceId));
             redis.opsForSet().remove(userKey(userId), deviceId.toString());
         } catch (RuntimeException ignored) {}
@@ -86,8 +100,14 @@ public class PresenceService {
         }
     }
 
+    /** Online for notifications: an open socket, and the app on screen (not reported as in the background). */
     public boolean isDeviceOnline(UUID deviceId) {
-        return instanceFor(deviceId) != null;
+        if (instanceFor(deviceId) == null) return false;
+        try {
+            return !Boolean.TRUE.equals(redis.hasKey(bgKey(deviceId)));
+        } catch (RuntimeException e) {
+            return true;
+        }
     }
 
     public boolean isUserOnline(UUID userId) {
@@ -106,4 +126,5 @@ public class PresenceService {
     private static String deviceKey(UUID deviceId) { return "presence:device:" + deviceId; }
     private static String userKey(UUID userId) { return "presence:user:" + userId; }
     private static String connKey(UUID userId) { return "presence:conn:" + userId; }
+    private static String bgKey(UUID deviceId) { return "presence:bg:" + deviceId; }
 }

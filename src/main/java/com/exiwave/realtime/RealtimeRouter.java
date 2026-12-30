@@ -179,6 +179,7 @@ public class RealtimeRouter {
             sessionUsers.put(h.getSessionId(), u);
             connections.set(sessionUsers.size());
             presence.markOnline(u.userId(), u.deviceId());
+            presence.markBackground(u.deviceId(), false); // the phone connects when its app opens
         }
     }
 
@@ -200,6 +201,12 @@ public class RealtimeRouter {
     /** Heartbeat from the client keeps presence alive; also refreshed by the broker heartbeat timer. */
     public void heartbeat(AuthenticatedUser u) {
         presence.refresh(u.userId(), u.deviceId());
+    }
+
+    /** 30 Dec: the app left the screen ("background") or came back ("active"); see PresenceService.markBackground. */
+    public void appState(AuthenticatedUser u, String state) {
+        if ("background".equals(state)) presence.markBackground(u.deviceId(), true);
+        else if ("active".equals(state)) presence.markBackground(u.deviceId(), false);
     }
 
     void refreshPresence() {
