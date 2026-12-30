@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useExiAvailable } from '../../features/exi/useExiAvailable'
 import { useSec1228T } from '../../core/i18n/extra/sec1228'
 import { ringsByAuthor, ringFor } from '../../features/status/statusRingModel'
 import { mentionedChats, mentionMessages } from '../../features/home/mentionsModel'
@@ -104,6 +105,7 @@ import { useT7 } from '../../core/i18n/extra/tester1223'
 import { errorMessage } from '../../shared/errors'
 import { latestCallsByPeer, byActivity, callPreviewOf } from '../../features/home/callActivityModel'
 import { useClearedCalls } from '../../features/chat/clearedCalls'
+import { buildActivityYears, type MonthGroup as DMonthGroup, type YearGroup as DYearGroup } from '../../features/home/dateGroups'
 
 // Secondary filters (the segmented control above handles Chats / Groups / Circle).
 type Filter = 'All' | 'Unread' | 'Favorites' | 'Unknown' | 'Mentions' | `list:${string}`
@@ -118,39 +120,9 @@ const DATE_MODES: { mode: DateMode; label: StringKey; icon: keyof typeof Ionicon
   { mode: 'month', label: 'home.dateMode.month', icon: 'calendar' }
 ]
 
-type MonthGroup = { month: number; count: number; convs: Conversation[] }
-type YearGroup = { year: number; monthsActive: number; count: number; convs: Conversation[]; months: MonthGroup[] }
-
-/**
- * Group conversations by the year & month of their latest activity (lastMessage.sentAt), newest
- * first. This is a VIEW over the one conversation list — a conversation is never duplicated or moved
- * between records; it simply appears under the year/month of its most recent message. Counts come
- * from the real data. Used only by the optional By-year / By-month modes.
- */
-function buildYears(convs: Conversation[], createdAt: (c: Conversation) => string | undefined = () => undefined): YearGroup[] {
-  const byYear = new Map<number, Map<number, Conversation[]>>()
-  // A group with no messages yet is placed by when it was created (otherwise date views hid it).
-  const when = (c: Conversation) => c.lastMessage?.sentAt ?? createdAt(c) ?? ''
-  for (const c of convs) {
-    const at = when(c)
-    const d = at ? new Date(at) : null
-    if (!d || isNaN(d.getTime())) continue
-    const y = d.getFullYear()
-    const m = d.getMonth()
-    let months = byYear.get(y)
-    if (!months) { months = new Map(); byYear.set(y, months) }
-    const arr = months.get(m)
-    if (arr) arr.push(c); else months.set(m, [c])
-  }
-  const byActivityDesc = (a: Conversation, b: Conversation) => when(b).localeCompare(when(a))
-  return [...byYear.keys()].sort((a, b) => b - a).map((year) => {
-    const monthsMap = byYear.get(year)!
-    const months = [...monthsMap.keys()].sort((a, b) => b - a)
-      .map((month) => ({ month, count: monthsMap.get(month)!.length, convs: [...monthsMap.get(month)!].sort(byActivityDesc) }))
-    const convs = months.flatMap((m) => m.convs)
-    return { year, monthsActive: months.length, count: convs.length, convs, months }
-  })
-}
+// 30 Dec: groups come from features/home/dateGroups (a chat appears in every month/year it has messages in).
+type MonthGroup = DMonthGroup<Conversation>
+type YearGroup = DYearGroup<Conversation>
 
 // Session-persisted view state so switching tabs doesn't reset the user's choices.
 const persisted: { mode: DateMode; segment: Segment } = { mode: 'all', segment: 'chats' }
@@ -238,6 +210,7 @@ export default function ChatsScreen() {
   const fixed = fixedFilterFor(homeTab)
   const h14 = useHome1214T()
   const gamesVisible = useGamesVisible()
+  const exiOn = useExiAvailable().shown
   const filter: Filter = fixed ?? chipFilter
   const [segmentState, setSegment] = useState<Segment>(persisted.segment)
   const segment: Segment = fixed ? 'chats' : segmentState
@@ -477,8 +450,11 @@ export default function ChatsScreen() {
 
   const years = useMemo(() => {
     const created = new Map(memberGroups(groupDir, groups.data).map((g) => [g.id, g.createdAt]))
-    return buildYears(filtered, (c) => (c.kind === 'group' ? created.get(c.peerId) ?? groupDir[c.peerId]?.createdAt : undefined))
-  }, [filtered, groups.data, groupDir])
+    // 30 Dec (owner): a chat shows under every month/year it has messages in (not only its last message's month),
+    // so previous months and years can be browsed.
+    const fallback = (c: Conversation) => c.lastMessage?.sentAt ?? (c.kind === 'group' ? created.get(c.peerId) ?? groupDir[c.peerId]?.createdAt : undefined)
+    return buildActivityYears(filtered, (c) => (byConversation[c.key] ?? []).map((m) => m.sentAt), fallback)
+  }, [filtered, groups.data, groupDir, byConversation])
   const dateView = !searching && dateMode !== 'all'
 
   // When first entering a date view, open the most recent year (and, in By-month, its latest month).
@@ -646,7 +622,8 @@ export default function ChatsScreen() {
         </Pressable>
       )}
       {segment === 'chats' && <BackupNudge />}
-      {segment !== 'communities' && segment !== 'status' && !searching && !showArchived && inviteCount > 0 && (
+      {/* 30 Dec (owner): group invites show on the Groups tab only, not on Chats. */}
+      {segment === 'groups' && !searching && !showArchived && inviteCount > 0 && (
         <Pressable onPress={() => router.push('/group-invites' as never)} accessibilityRole="button" style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: t.spacing.lg, paddingVertical: 10 }, pressed && { backgroundColor: t.colors.surfaceAlt }]}>
           <View style={{ width: AVATAR, alignItems: 'center' }}><Ionicons name="mail-unread-outline" size={22} color={t.colors.primary} /></View>
           <Txt weight="700" style={{ flex: 1 }}>{par('par.invites.banner', { n: inviteCount })}</Txt>
@@ -1031,12 +1008,15 @@ export default function ChatsScreen() {
               <Ionicons name="game-controller" size={24} color={BRAND.pink} />
             </Pressable>
           )}
+          {/* 30 Dec (owner): the Exi button only for people who have Exi (beta draw / owner's numbers). */}
+          {exiOn && (
           <Pressable onPress={() => router.push('/(tabs)/exi' as Href)} accessibilityRole="button" accessibilityLabel={h14('h14.exi')}
             style={({ pressed }) => [{ width: 48, height: 48, borderRadius: 16, overflow: 'hidden', elevation: 6, shadowColor: '#000', shadowOpacity: 0.25, shadowRadius: 8, shadowOffset: { width: 0, height: 3 } }, pressed && { opacity: 0.8 }]}>
             <LinearGradient colors={t.colors.accentGradient} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
               <Ionicons name="sparkles" size={24} color="#fff" />
             </LinearGradient>
           </Pressable>
+          )}
         </View>
       )}
       {/* 21 Dec (owner's reference): circles are created from the "Create circle" button under the list. */}
