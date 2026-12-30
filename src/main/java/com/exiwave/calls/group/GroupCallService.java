@@ -106,6 +106,15 @@ public class GroupCallService {
         call.notePeak((int) participants.countByCallIdAndLeftAtIsNull(callId));
         calls.save(call);
         broadcast(call, "call.group-updated");
+        // 30 Dec (owner: "if i pick call in laptop ie exiwave web ring should stop in mobile, if i pick in mobile it should
+        // stop in web"): my other devices stop ringing for this call - over the socket, and by push for a phone whose app
+        // is in the background or closed (its ringing screen is shown by the push).
+        Map<String, String> stop = Map.of("callId", callId.toString(), "groupId", call.getGroupId().toString());
+        for (Device d : devices.findByUserIdAndRevokedAtIsNullOrderByCreatedAtAsc(me.userId())) {
+            if (d.getId() == null || d.getId().equals(me.deviceId())) continue;
+            events.publishEvent(new DomainEvents.RealtimeFrame(me.userId(), d.getId(), "call.answered-elsewhere", stop));
+            events.publishEvent(new DomainEvents.PushRequested(me.userId(), d.getId(), "call.cancelled", "gcall:" + callId + ":answered:" + d.getId(), stop, true, true));
+        }
         return new JoinResult(view(call), callService.mintLiveKit("gcall-" + call.getId(), me.userId().toString()));
     }
 

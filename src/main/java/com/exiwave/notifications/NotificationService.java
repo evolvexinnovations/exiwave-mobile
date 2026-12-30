@@ -85,6 +85,32 @@ public class NotificationService implements AccountDataEraser {
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void onPushRequested(DomainEvents.PushRequested e) {
         enqueue(e);
+        // 30 Dec (owner: "when i initiate any call … the opposite person is receiving call very late"): a call push
+        // waited for the next 2-second dispatch round; it now goes out as soon as it's saved (this background thread).
+        if (e.type() != null && e.type().startsWith("call.")) {
+            if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+                org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                        new org.springframework.transaction.support.TransactionSynchronization() {
+                            @Override public void afterCommit() { dispatchCallsNow(); }
+                        });
+            } else {
+                dispatchCallsNow(); // no surrounding transaction: the push row is already saved
+            }
+        }
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false) @org.springframework.context.annotation.Lazy
+    private NotificationService self;
+
+    /** Runs one dispatch round now (through the proxy, in a NEW transaction: this runs right after another one committed,
+     *  whose resources are still bound - joining it would never write). Safe beside the scheduled round: rows are claimed
+     *  with FOR UPDATE SKIP LOCKED. */
+    void dispatchCallsNow() {
+        try {
+            if (self != null) self.dispatchBatchInNewTransaction();
+        } catch (RuntimeException ex) {
+            log.warn("immediate call push dispatch failed: {}", ex.getClass().getSimpleName());
+        }
     }
 
     /**
@@ -270,7 +296,7 @@ public class NotificationService implements AccountDataEraser {
 
     // ------------------------------------------------------------------ dispatch
 
-    @Scheduled(fixedDelayString = "PT2S", initialDelayString = "PT10S")
+    @Scheduled(fixedDelayString = "${exiwave.push.dispatch-interval:PT2S}", initialDelayString = "${exiwave.push.dispatch-initial-delay:PT10S}")
     public void dispatch() {
         try {
             dispatchBatch();
@@ -278,6 +304,9 @@ public class NotificationService implements AccountDataEraser {
             log.error("push dispatch failed", e);
         }
     }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public int dispatchBatchInNewTransaction() { return dispatchBatch(); }
 
     @Transactional
     public int dispatchBatch() {
